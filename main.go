@@ -42,6 +42,7 @@ func main() {
 			application.NewService(rt.Suppliers),
 			application.NewService(rt.Items),
 			application.NewService(rt.Shipments),
+			application.NewService(rt.ShipmentWizard),
 			application.NewService(rt.Invoices),
 			application.NewService(rt.InvoiceWizard),
 			application.NewService(rt.PaymentPO),

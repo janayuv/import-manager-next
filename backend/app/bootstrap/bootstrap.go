@@ -43,6 +43,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/settings"
 	"github.com/janayuv/import-manager-next/backend/services/shipment"
+	"github.com/janayuv/import-manager-next/backend/services/shipment_wizard"
 	"github.com/janayuv/import-manager-next/backend/services/supplier"
 	"github.com/janayuv/import-manager-next/backend/services/updater"
 	"github.com/janayuv/import-manager-next/backend/services/workflow"
@@ -63,6 +64,7 @@ type Runtime struct {
 	Suppliers          *supplier.Service
 	Items              *item_master.Service
 	Shipments          *shipment.Service
+	ShipmentWizard     *shipment_wizard.Service
 	Invoices           *invoice.Service
 	InvoiceWizard      *invoice_wizard.Service
 	PaymentPO          *payment_po.Service
@@ -167,6 +169,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	supplierSvc := supplier.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	itemSvc := item_master.NewService(dbMgr.DB(), securitySvc, auditSvc, cfg.Paths.AttachmentsDir)
 	shipSvc := shipment.NewService(dbMgr.DB(), securitySvc, auditSvc)
+	shipWizSvc := shipment_wizard.NewService(dbMgr.DB(), securitySvc, auditSvc, cfg.Paths.AttachmentsDir)
 	invSvc := invoice.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	wizSvc := invoice_wizard.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	paymentPOSvc := payment_po.NewService(dbMgr.DB(), securitySvc, auditSvc)
@@ -227,6 +230,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		Suppliers:          supplierSvc,
 		Items:              itemSvc,
 		Shipments:          shipSvc,
+		ShipmentWizard:     shipWizSvc,
 		Invoices:           invSvc,
 		InvoiceWizard:      wizSvc,
 		PaymentPO:          paymentPOSvc,
@@ -379,6 +383,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.Shipments != nil {
 		r.Shipments.SetDB(newDB)
+	}
+	if r.ShipmentWizard != nil {
+		r.ShipmentWizard.SetDB(newDB)
 	}
 	if r.Invoices != nil {
 		r.Invoices.SetDB(newDB)

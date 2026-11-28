@@ -34,7 +34,7 @@ export function Delete(id: string): $CancellablePromise<void> {
 }
 
 /**
- * DeleteAttachment removes a BOE attachment DB record cleanly.
+ * DeleteAttachment removes a BOE attachment DB record and underlying file after checking linked shipment freeze state.
  */
 export function DeleteAttachment(id: string): $CancellablePromise<void> {
     return $Call.ByID(18277246, id);
@@ -75,10 +75,19 @@ export function List(search: string): $CancellablePromise<models$0.BOEDetail[]> 
 }
 
 /**
- * ListAttachments returns stored file attachments for a boe_calculations ID.
+ * ListAttachments returns stored file attachments for a boe_calculations ID (including any attachments linked to its BOE).
  */
 export function ListAttachments(calcID: string): $CancellablePromise<models$0.BOEAttachment[]> {
     return $Call.ByID(613385498, calcID).then(($result: any) => {
+        return $$createType4($result);
+    });
+}
+
+/**
+ * ListAttachmentsByBOE returns stored file attachments linked to a boe_details ID (directly or via boe_calculations).
+ */
+export function ListAttachmentsByBOE(boeID: string): $CancellablePromise<models$0.BOEAttachment[]> {
+    return $Call.ByID(4040747171, boeID).then(($result: any) => {
         return $$createType4($result);
     });
 }
@@ -88,6 +97,15 @@ export function ListAttachments(calcID: string): $CancellablePromise<models$0.BO
  */
 export function SaveAttachment(calcID: string, fileName: string, content: string): $CancellablePromise<models$0.BOEAttachment> {
     return $Call.ByID(940008296, calcID, fileName, content).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * SaveAttachmentWithCategory writes a categorized BOE attachment linked to a calculation and/or directly to a BOE detail.
+ */
+export function SaveAttachmentWithCategory(calcID: string, boeID: string, docCategory: string, fileName: string, content: string): $CancellablePromise<models$0.BOEAttachment> {
+    return $Call.ByID(2661166584, calcID, boeID, docCategory, fileName, content).then(($result: any) => {
         return $$createType3($result);
     });
 }

@@ -3,6 +3,7 @@ package shipment_wizard
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/boe"
 	"github.com/janayuv/import-manager-next/backend/services/security"
+	"github.com/janayuv/import-manager-next/backend/validation"
 )
 
 type milestoneDef struct {
@@ -156,6 +158,10 @@ type canonicalSnapshot struct {
 
 func nowTimestamp() string {
 	return time.Now().UTC().Format("2006-01-02 15:04:05")
+}
+
+func localContainerTimestamp() string {
+	return time.Now().Format("2006-01-02 15:04:05")
 }
 
 func (s *Service) requirePerm(perm string) (security.SessionInfo, error) {
@@ -1895,4 +1901,1859 @@ func nullIfBlank(s string) any {
 		return nil
 	}
 	return t
+}
+
+var allowedWizardShipmentStatuses = map[string]string{
+	"docs-rcvd":           "docs-rcvd",
+	"docu-received":       "docs-rcvd",
+	"in-transit":          "in-transit",
+	"customs-clearance":   "customs-clearance",
+	"ready-dly":           "ready-dly",
+	"in-warehouse":        "in-warehouse",
+	"partially-delivered": "partially-delivered",
+	"delivered":           "delivered",
+	"cancelled":           "cancelled",
+	"finalized":           "finalized",
+	"closed":              "closed",
+	"completed":           "completed",
+}
+
+// SaveStepInvoiceHeader creates a new shipment (when shipmentId is empty) or updates Milestone 1
+// supplier invoice header fields on an existing non-frozen shipment.
+func (s *Service) SaveStepInvoiceHeader(req models.SaveWizardInvoiceHeaderRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	supplierID := strings.TrimSpace(req.SupplierID)
+	if supplierID == "" && strings.TrimSpace(req.SupplierName) != "" {
+		resolved, rErr := s.resolveSupplierIDByName(req.SupplierName)
+		if rErr != nil {
+			return models.ShipmentWizardState{}, rErr
+		}
+		supplierID = resolved
+	}
+	if supplierID == "" {
+		return models.ShipmentWizardState{}, errors.New("supplierId is required")
+	}
+	var supCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM suppliers WHERE id = ? AND deleted_at IS NULL`, supplierID).Scan(&supCount); err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if supCount == 0 {
+		return models.ShipmentWizardState{}, fmt.Errorf("supplier %q not found", supplierID)
+	}
+
+	invoiceNumber := strings.TrimSpace(req.InvoiceNumber)
+	if invoiceNumber == "" {
+		return models.ShipmentWizardState{}, errors.New("invoiceNumber is required")
+	}
+	invoiceDate, err := validation.NormalizeDate(req.InvoiceDate)
+	if err != nil || invoiceDate == "" {
+		return models.ShipmentWizardState{}, errors.New("valid invoiceDate is required")
+	}
+	if req.InvoiceValue < 0 {
+		return models.ShipmentWizardState{}, errors.New("invoiceValue cannot be negative")
+	}
+
+	goodsCategory := strings.TrimSpace(req.GoodsCategory)
+	if goodsCategory == "" {
+		goodsCategory = "General"
+	}
+	invoiceCurrency := strings.ToUpper(strings.TrimSpace(req.InvoiceCurrency))
+	if invoiceCurrency == "" {
+		invoiceCurrency = "USD"
+	}
+	incoterm := strings.ToUpper(strings.TrimSpace(req.Incoterm))
+	if incoterm == "" {
+		incoterm = "CIF"
+	}
+
+	rawStatus := strings.ToLower(strings.TrimSpace(req.Status))
+	var normStatus string
+	if rawStatus != "" {
+		canon, ok := allowedWizardShipmentStatuses[rawStatus]
+		if !ok {
+			return models.ShipmentWizardState{}, fmt.Errorf("invalid shipment status %q", req.Status)
+		}
+		normStatus = canon
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	now := nowTimestamp()
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+
+	if cleanID == "" {
+		if dup, dupErr := s.shipRepo.FindDuplicate(supplierID, invoiceNumber, ""); dupErr != nil {
+			return models.ShipmentWizardState{}, dupErr
+		} else if dup != nil {
+			return models.ShipmentWizardState{}, fmt.Errorf("duplicate shipment detected: invoice %q already exists for supplier %s (%s)", invoiceNumber, dup.SupplierName, dup.ID)
+		}
+		if normStatus == "" {
+			normStatus = "docs-rcvd"
+		}
+		nextID, idErr := s.shipRepo.NextID()
+		if idErr != nil {
+			return models.ShipmentWizardState{}, idErr
+		}
+		cleanID = nextID
+
+		err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+			if _, iErr := tx.Exec(`
+				INSERT INTO shipments (
+					id, supplier_id, invoice_number, invoice_date, goods_category,
+					invoice_value, invoice_currency, incoterm,
+					do_status, freight_liner_charge_status,
+					status, is_frozen, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'PENDING', ?, 0, ?)`,
+				cleanID, supplierID, invoiceNumber, invoiceDate, goodsCategory,
+				req.InvoiceValue, invoiceCurrency, incoterm, normStatus, createdAt,
+			); iErr != nil {
+				return fmt.Errorf("insert shipment %s: %w", cleanID, iErr)
+			}
+			wf, _, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
+			if provErr != nil {
+				return provErr
+			}
+			if s.audit != nil {
+				after := map[string]any{
+					"id":              cleanID,
+					"supplierId":      supplierID,
+					"invoiceNumber":   invoiceNumber,
+					"invoiceDate":     invoiceDate,
+					"goodsCategory":   goodsCategory,
+					"invoiceValue":    req.InvoiceValue,
+					"invoiceCurrency": invoiceCurrency,
+					"incoterm":        incoterm,
+					"status":          normStatus,
+					"workflowId":      wf.ID,
+				}
+				if aErr := s.audit.RecordTableAuditTx(tx, "shipments", cleanID, "INSERT", sess.UserID, nil, after, map[string]any{"source": "shipment_wizard"}); aErr != nil {
+					return aErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+	} else {
+		before, getErr := s.shipRepo.GetByID(cleanID)
+		if getErr != nil {
+			return models.ShipmentWizardState{}, getErr
+		}
+		if before.IsFrozen {
+			return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", before.ID)
+		}
+		if dup, dupErr := s.shipRepo.FindDuplicate(supplierID, invoiceNumber, cleanID); dupErr != nil {
+			return models.ShipmentWizardState{}, dupErr
+		} else if dup != nil {
+			return models.ShipmentWizardState{}, fmt.Errorf("duplicate shipment detected: invoice %q already belongs to shipment %s (%s)", invoiceNumber, dup.ID, dup.SupplierName)
+		}
+		if normStatus == "" {
+			normStatus = before.Status
+			if normStatus == "" {
+				normStatus = "docs-rcvd"
+			}
+		}
+
+		err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+			wf, _, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
+			if provErr != nil {
+				return provErr
+			}
+			if _, uErr := tx.Exec(`
+				UPDATE shipments
+				SET supplier_id = ?, invoice_number = ?, invoice_date = ?,
+				    goods_category = ?, invoice_value = ?, invoice_currency = ?,
+				    incoterm = ?, status = ?
+				WHERE id = ? AND deleted_at IS NULL`,
+				supplierID, invoiceNumber, invoiceDate,
+				goodsCategory, req.InvoiceValue, invoiceCurrency,
+				incoterm, normStatus, cleanID,
+			); uErr != nil {
+				return fmt.Errorf("update shipment invoice header %s: %w", cleanID, uErr)
+			}
+			if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+				return tErr
+			}
+			if s.audit != nil {
+				after := map[string]any{
+					"id":              cleanID,
+					"supplierId":      supplierID,
+					"invoiceNumber":   invoiceNumber,
+					"invoiceDate":     invoiceDate,
+					"goodsCategory":   goodsCategory,
+					"invoiceValue":    req.InvoiceValue,
+					"invoiceCurrency": invoiceCurrency,
+					"incoterm":        incoterm,
+					"status":          normStatus,
+				}
+				if aErr := s.audit.RecordTableAuditTx(tx, "shipments", cleanID, "UPDATE", sess.UserID, before, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneReceivedInvoice}); aErr != nil {
+					return aErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_invoice_header", "shipment", cleanID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":    cleanID,
+			"invoiceNumber": invoiceNumber,
+		})
+	}
+	return s.GetWizardState(cleanID)
+}
+
+// SaveStepBLAWB updates Milestone 2 BL/AWB, forwarder, vessel, transit dates, and upserts containers
+// without deleting existing container movement history.
+func (s *Service) SaveStepBLAWB(req models.SaveWizardBLAWBRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	before, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if before.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", before.ID)
+	}
+	if req.GrossWeightKg < 0 {
+		return models.ShipmentWizardState{}, errors.New("grossWeightKg cannot be negative")
+	}
+
+	for _, ptr := range []*string{
+		&req.BLAWBDate,
+		&req.ETD,
+		&req.ETA,
+		&req.PlannedETD,
+		&req.ActualETD,
+		&req.PlannedETA,
+		&req.RevisedETA,
+		&req.ActualETA,
+		&req.VesselDischargeDate,
+	} {
+		norm, dErr := validation.NormalizeDate(*ptr)
+		if dErr != nil {
+			return models.ShipmentWizardState{}, dErr
+		}
+		*ptr = norm
+	}
+
+	plannedETD := req.PlannedETD
+	if plannedETD == "" {
+		plannedETD = req.ETD
+	}
+	legacyETD := req.ETD
+	if legacyETD == "" {
+		legacyETD = plannedETD
+	}
+	plannedETA := req.PlannedETA
+	if plannedETA == "" {
+		plannedETA = req.ETA
+	}
+	legacyETA := req.ETA
+	if legacyETA == "" {
+		legacyETA = plannedETA
+	}
+
+	blNumber := strings.TrimSpace(req.BLAWBNumber)
+	forwarder := strings.TrimSpace(req.ForwarderName)
+	vessel := strings.TrimSpace(req.VesselName)
+	mode := strings.TrimSpace(req.ShipmentMode)
+	shipType := strings.TrimSpace(req.ShipmentType)
+	contSummary := strings.TrimSpace(req.ContainerNumber)
+
+	newStatus := before.Status
+	curLower := strings.ToLower(strings.TrimSpace(before.Status))
+	if (curLower == "" || curLower == "docs-rcvd" || curLower == "docu-received") &&
+		(blNumber != "" || legacyETD != "" || req.ActualETD != "") {
+		newStatus = "in-transit"
+	}
+
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		if len(req.Containers) > 0 {
+			summary, cErr := upsertWizardContainersTx(tx, cleanID, req.Containers, localContainerTimestamp())
+			if cErr != nil {
+				return cErr
+			}
+			if summary != "" {
+				contSummary = summary
+			}
+		}
+
+		if _, uErr := tx.Exec(`
+			UPDATE shipments
+			SET shipment_mode = ?, shipment_type = ?, bl_awb_number = ?, bl_awb_date = ?,
+			    forwarder_name = ?, vessel_name = ?, container_number = ?, gross_weight_kg = ?,
+			    etd = ?, eta = ?, planned_etd = ?, actual_etd = ?,
+			    planned_eta = ?, revised_eta = ?, actual_eta = ?, vessel_discharge_date = ?,
+			    status = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			nullIfBlank(mode), nullIfBlank(shipType), nullIfBlank(blNumber), nullIfBlank(req.BLAWBDate),
+			forwarder, nullIfBlank(vessel), nullIfBlank(contSummary), req.GrossWeightKg,
+			nullIfBlank(legacyETD), nullIfBlank(legacyETA), nullIfBlank(plannedETD), nullIfBlank(req.ActualETD),
+			nullIfBlank(plannedETA), nullIfBlank(req.RevisedETA), nullIfBlank(req.ActualETA), nullIfBlank(req.VesselDischargeDate),
+			newStatus, cleanID,
+		); uErr != nil {
+			return fmt.Errorf("update shipment BL/AWB %s: %w", cleanID, uErr)
+		}
+
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		if s.audit != nil {
+			after := map[string]any{
+				"shipmentMode":        mode,
+				"shipmentType":        shipType,
+				"blAwbNumber":         blNumber,
+				"blAwbDate":           req.BLAWBDate,
+				"forwarderName":       forwarder,
+				"vesselName":          vessel,
+				"containerNumber":     contSummary,
+				"grossWeightKg":       req.GrossWeightKg,
+				"etd":                 legacyETD,
+				"eta":                 legacyETA,
+				"status":              newStatus,
+				"upsertedContainers":  len(req.Containers),
+			}
+			if aErr := s.audit.RecordTableAuditTx(tx, "shipments", cleanID, "UPDATE", sess.UserID, before, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneBLAWB}); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_bl_awb", "shipment", cleanID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":  cleanID,
+			"blAwbNumber": blNumber,
+			"containers":  len(req.Containers),
+		})
+	}
+	return s.GetWizardState(cleanID)
+}
+
+// SaveStepBOEFirstCopy creates or links a strict 1:1 boe_details record (boe_stage='FIRST_COPY')
+// requiring only BE Number & BE Date, sets shipments.boe_id, and transitions shipment status to customs-clearance.
+func (s *Service) SaveStepBOEFirstCopy(req models.SaveWizardBOEFirstCopyRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if sh.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+
+	reqBOEID := strings.TrimSpace(req.BOEID)
+	beNumber := strings.TrimSpace(req.BENumber)
+	beDate, err := validation.NormalizeDate(req.BEDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	firstCopyDate, err := validation.NormalizeDate(req.FirstCopyDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if reqBOEID == "" || beNumber != "" || beDate != "" {
+		if beNumber == "" {
+			return models.ShipmentWizardState{}, errors.New("beNumber is required")
+		}
+		if beDate == "" {
+			return models.ShipmentWizardState{}, errors.New("valid beDate is required")
+		}
+	}
+
+	var linkedBOEID string
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		boeID, boeErr := s.upsertBOEForShipmentTx(tx, boeUpsertParams{
+			Shipment:      sh,
+			ReqBOEID:      reqBOEID,
+			BENumber:      beNumber,
+			BEDate:        beDate,
+			Location:      strings.TrimSpace(req.Location),
+			CHAName:       strings.TrimSpace(req.CHAName),
+			FirstCopyDate: firstCopyDate,
+			TargetStage:   "FIRST_COPY",
+			UserID:        sess.UserID,
+		})
+		if boeErr != nil {
+			return boeErr
+		}
+		linkedBOEID = boeID
+
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_boe_first_copy", "boe_details", linkedBOEID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId": sh.ID,
+			"boeId":      linkedBOEID,
+			"beNumber":   beNumber,
+			"beDate":     beDate,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+// UnlinkBOE clears the 1:1 BOE reference on shipments.boe_id and active boe_calculations.boe_id
+// for a non-frozen shipment without deleting the underlying boe_details record.
+func (s *Service) UnlinkBOE(shipmentID string) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(shipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if sh.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+
+	now := nowTimestamp()
+	prevBOEID := sh.BOEID
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		if prevBOEID == "" {
+			_ = tx.QueryRow(`
+				SELECT COALESCE(boe_id, '')
+				FROM boe_calculations
+				WHERE shipment_id = ? AND deleted_at IS NULL AND COALESCE(boe_id, '') != ''
+				ORDER BY created_at DESC, id DESC
+				LIMIT 1`, sh.ID).Scan(&prevBOEID)
+		}
+
+		if _, uErr := tx.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ? AND deleted_at IS NULL`, sh.ID); uErr != nil {
+			return fmt.Errorf("clear shipments.boe_id: %w", uErr)
+		}
+		if _, uErr := tx.Exec(`UPDATE boe_calculations SET boe_id = NULL WHERE shipment_id = ? AND deleted_at IS NULL`, sh.ID); uErr != nil {
+			return fmt.Errorf("clear boe_calculations.boe_id: %w", uErr)
+		}
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		if s.audit != nil {
+			if aErr := s.audit.RecordTableAuditTx(
+				tx,
+				"shipments",
+				sh.ID,
+				"UPDATE",
+				sess.UserID,
+				map[string]any{"boeId": prevBOEID},
+				map[string]any{"boeId": ""},
+				map[string]any{"source": "shipment_wizard", "action": "unlink_boe"},
+			); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.unlink_boe", "shipment", sh.ID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":    sh.ID,
+			"previousBoeId": prevBOEID,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+// SaveStepDutyPayment records Milestone 3 customs duty payment fields on the linked boe_details row.
+func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if sh.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+	if req.DutyPaid < 0 {
+		return models.ShipmentWizardState{}, errors.New("dutyPaid cannot be negative")
+	}
+	payDate, err := validation.NormalizeDate(req.PaymentDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	challan := strings.TrimSpace(req.ChallanNumber)
+	refID := strings.TrimSpace(req.RefID)
+	txnID := strings.TrimSpace(req.TransactionID)
+	targetBOEID := strings.TrimSpace(req.BOEID)
+	now := nowTimestamp()
+
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+		if targetBOEID == "" {
+			var resolveErr error
+			targetBOEID, resolveErr = resolveShipmentBOEIDTx(tx, sh)
+			if resolveErr != nil {
+				return resolveErr
+			}
+		}
+		if targetBOEID == "" {
+			return fmt.Errorf("no BOE linked to shipment %s; save BOE First Copy before recording duty payment", sh.ID)
+		}
+		if bErr := repositories.EnsureActiveBOEAvailable(tx, targetBOEID, sh.ID); bErr != nil {
+			return bErr
+		}
+
+		before, getErr := loadBOEDetailTx(tx, targetBOEID)
+		if getErr != nil {
+			return getErr
+		}
+
+		if _, uErr := tx.Exec(`
+			UPDATE boe_details
+			SET payment_date = ?, duty_paid = ?, challan_number = ?, ref_id = ?, transaction_id = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			nullIfBlank(payDate), req.DutyPaid, nullIfBlank(challan), nullIfBlank(refID), nullIfBlank(txnID), targetBOEID,
+		); uErr != nil {
+			return fmt.Errorf("update BOE duty payment %s: %w", targetBOEID, uErr)
+		}
+		if sh.BOEID == "" {
+			if _, sErr := tx.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ? AND deleted_at IS NULL`, targetBOEID, sh.ID); sErr != nil {
+				return sErr
+			}
+		}
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		if s.audit != nil {
+			after, aLoadErr := loadBOEDetailTx(tx, targetBOEID)
+			if aLoadErr == nil {
+				if aErr := s.audit.RecordTableAuditTx(tx, "boe_details", targetBOEID, "UPDATE", sess.UserID, before, after, map[string]any{"source": "shipment_wizard", "step": models.WizardActivityCustomsDutyPayment}); aErr != nil {
+					return aErr
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_duty_payment", "boe_details", targetBOEID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":    sh.ID,
+			"boeId":         targetBOEID,
+			"dutyPaid":      req.DutyPaid,
+			"challanNumber": challan,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+// SaveStepBOEFinalCopy promotes the linked BOE to FINAL_COPY, persists Final Copy & OOC dates,
+// and syncs shipments.customs_ooc_date.
+func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if sh.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+
+	beDate, err := validation.NormalizeDate(req.BEDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	finalCopyDate, err := validation.NormalizeDate(req.FinalCopyDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	oocDate, err := validation.NormalizeDate(req.OOCDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if req.TotalAssessmentValue != nil && *req.TotalAssessmentValue < 0 {
+		return models.ShipmentWizardState{}, errors.New("totalAssessmentValue cannot be negative")
+	}
+	if req.DutyAmount != nil && *req.DutyAmount < 0 {
+		return models.ShipmentWizardState{}, errors.New("dutyAmount cannot be negative")
+	}
+
+	var linkedBOEID string
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		boeID, boeErr := s.upsertBOEForShipmentTx(tx, boeUpsertParams{
+			Shipment:             sh,
+			ReqBOEID:             strings.TrimSpace(req.BOEID),
+			BENumber:             strings.TrimSpace(req.BENumber),
+			BEDate:               beDate,
+			Location:             strings.TrimSpace(req.Location),
+			FinalCopyDate:        finalCopyDate,
+			OOCDate:              oocDate,
+			TotalAssessmentValue: req.TotalAssessmentValue,
+			DutyAmount:           req.DutyAmount,
+			TargetStage:          "FINAL_COPY",
+			UserID:               sess.UserID,
+		})
+		if boeErr != nil {
+			return boeErr
+		}
+		linkedBOEID = boeID
+
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_boe_final_copy", "boe_details", linkedBOEID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":    sh.ID,
+			"boeId":         linkedBOEID,
+			"finalCopyDate": finalCopyDate,
+			"oocDate":       oocDate,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+// SaveStepFreightAndDO updates Milestone 4 Freight/Liner charges and Delivery Order (DO) tracking on shipments.
+func (s *Service) SaveStepFreightAndDO(req models.SaveWizardFreightAndDORequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	before, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if before.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", before.ID)
+	}
+
+	flPaidDate, err := validation.NormalizeDate(req.FreightLinerPaidDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	doReleaseDate, err := validation.NormalizeDate(req.DOReleaseDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	rawFLStatus := strings.ToUpper(strings.TrimSpace(req.FreightLinerChargeStatus))
+	if rawFLStatus != "" {
+		switch rawFLStatus {
+		case "PENDING", "PAID", "NOT_REQUIRED":
+		default:
+			return models.ShipmentWizardState{}, fmt.Errorf("invalid freightLinerChargeStatus %q (expected PENDING, PAID, or NOT_REQUIRED)", req.FreightLinerChargeStatus)
+		}
+	}
+
+	rawDOStatus := strings.ToUpper(strings.TrimSpace(req.DOStatus))
+	if rawDOStatus != "" {
+		switch rawDOStatus {
+		case "PENDING", "HOLD_CHARGES", "RELEASED", "NOT_REQUIRED":
+		default:
+			return models.ShipmentWizardState{}, fmt.Errorf("invalid doStatus %q (expected PENDING, HOLD_CHARGES, RELEASED, or NOT_REQUIRED)", req.DOStatus)
+		}
+	}
+
+	flNotes := strings.TrimSpace(req.FreightLinerNotes)
+	doNumber := strings.TrimSpace(req.DONumber)
+
+	updateFreight := rawFLStatus != "" || flPaidDate != "" || flNotes != ""
+	updateDO := rawDOStatus != "" || doNumber != "" || doReleaseDate != ""
+	if !updateFreight && !updateDO {
+		return models.ShipmentWizardState{}, errors.New("at least freight/liner or delivery order status or detail is required")
+	}
+
+	finalFLStatus := before.FreightLinerChargeStatus
+	if finalFLStatus == "" {
+		finalFLStatus = "PENDING"
+	}
+	finalFLDate := before.FreightLinerPaidDate
+	finalFLNotes := before.FreightLinerNotes
+	if updateFreight {
+		if rawFLStatus != "" {
+			finalFLStatus = rawFLStatus
+			finalFLDate = flPaidDate
+			finalFLNotes = flNotes
+		} else {
+			if flPaidDate != "" {
+				finalFLDate = flPaidDate
+			}
+			if flNotes != "" {
+				finalFLNotes = flNotes
+			}
+		}
+	}
+
+	finalDOStatus := before.DOStatus
+	if finalDOStatus == "" {
+		finalDOStatus = "PENDING"
+	}
+	finalDONum := before.DONumber
+	finalDODate := before.DOReleaseDate
+	if updateDO {
+		if rawDOStatus != "" {
+			finalDOStatus = rawDOStatus
+			finalDONum = doNumber
+			finalDODate = doReleaseDate
+		} else {
+			if doNumber != "" {
+				finalDONum = doNumber
+			}
+			if doReleaseDate != "" {
+				finalDODate = doReleaseDate
+			}
+		}
+	}
+
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, persisted, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		if _, uErr := tx.Exec(`
+			UPDATE shipments
+			SET freight_liner_charge_status = ?, freight_liner_paid_date = ?, freight_liner_notes = ?,
+			    do_status = ?, do_number = ?, do_release_date = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			finalFLStatus, finalFLDate, finalFLNotes,
+			finalDOStatus, finalDONum, finalDODate,
+			cleanID,
+		); uErr != nil {
+			return fmt.Errorf("update freight/DO %s: %w", cleanID, uErr)
+		}
+
+		if updateFreight {
+			if err := clearActivityPinTx(tx, persisted, models.WizardActivityFreightLinerCharges, sess.UserID, now); err != nil {
+				return err
+			}
+		}
+		if updateDO {
+			if err := clearActivityPinTx(tx, persisted, models.WizardActivityDeliveryOrder, sess.UserID, now); err != nil {
+				return err
+			}
+		}
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		if s.audit != nil {
+			after := map[string]any{
+				"freightLinerChargeStatus": finalFLStatus,
+				"freightLinerPaidDate":     finalFLDate,
+				"freightLinerNotes":        finalFLNotes,
+				"doStatus":                 finalDOStatus,
+				"doNumber":                 finalDONum,
+				"doReleaseDate":            finalDODate,
+			}
+			if aErr := s.audit.RecordTableAuditTx(tx, "shipments", cleanID, "UPDATE", sess.UserID, before, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneBOEFinalCopy}); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_freight_do", "shipment", cleanID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":               cleanID,
+			"freightLinerChargeStatus": finalFLStatus,
+			"doStatus":                 finalDOStatus,
+		})
+	}
+	return s.GetWizardState(cleanID)
+}
+
+// SaveStepDeliveryOrWarehouse executes Milestone 5 Direct Delivery, Move to Warehouse (auto-provisioning
+// LOT-<id>-01 for LCL/Air shipments without containers), or Dispatch from Warehouse via ContainerRepository.ProcessMovement.
+func (s *Service) SaveStepDeliveryOrWarehouse(req models.SaveWizardDeliveryRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(req.ShipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if sh.IsFrozen {
+		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+
+	actionType := strings.ToUpper(strings.TrimSpace(req.ActionType))
+	switch actionType {
+	case "DIRECT_DELIVER", "MOVE_TO_WAREHOUSE", "DISPATCH_FROM_WAREHOUSE":
+	default:
+		return models.ShipmentWizardState{}, fmt.Errorf("invalid actionType %q (expected DIRECT_DELIVER, MOVE_TO_WAREHOUSE, or DISPATCH_FROM_WAREHOUSE)", req.ActionType)
+	}
+	if req.FreeDaysAllowed < 0 {
+		return models.ShipmentWizardState{}, errors.New("freeDaysAllowed cannot be negative")
+	}
+	if req.StorageRatePerDay < 0 {
+		return models.ShipmentWizardState{}, errors.New("storageRatePerDay cannot be negative")
+	}
+
+	gateInDate, err := validation.NormalizeDate(req.GateInDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	gateOutDate, err := validation.NormalizeDate(req.GateOutDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	dateOfDelivery, err := validation.NormalizeDate(req.DateOfDelivery)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	factoryDeliveryDate, err := validation.NormalizeDate(req.FactoryDeliveryDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	emptyReturnDate, err := validation.NormalizeDate(req.EmptyReturnDate)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if dateOfDelivery == "" && factoryDeliveryDate != "" {
+		dateOfDelivery = factoryDeliveryDate
+	}
+	if actionType == "DISPATCH_FROM_WAREHOUSE" && gateOutDate == "" && dateOfDelivery != "" {
+		gateOutDate = dateOfDelivery
+	}
+
+	existingContainers, err := s.containerRepo.ListByShipment(sh.ID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	byID := make(map[string]models.ShipmentContainer, len(existingContainers))
+	for _, c := range existingContainers {
+		byID[c.ID] = c
+	}
+
+	var targetIDs []string
+	if len(req.ContainerIDs) > 0 {
+		seen := make(map[string]bool, len(req.ContainerIDs))
+		for _, cid := range req.ContainerIDs {
+			cleanCID := strings.TrimSpace(cid)
+			if cleanCID == "" || seen[cleanCID] {
+				continue
+			}
+			if _, ok := byID[cleanCID]; !ok {
+				return models.ShipmentWizardState{}, fmt.Errorf("container %q does not belong to active shipment %s", cleanCID, sh.ID)
+			}
+			seen[cleanCID] = true
+			targetIDs = append(targetIDs, cleanCID)
+		}
+		if len(targetIDs) == 0 {
+			return models.ShipmentWizardState{}, errors.New("containerIds contained no valid container IDs")
+		}
+	} else if len(existingContainers) > 0 {
+		for _, c := range existingContainers {
+			if actionType == "DISPATCH_FROM_WAREHOUSE" {
+				if strings.EqualFold(c.DeliveryStatus, "IN_WAREHOUSE") {
+					targetIDs = append(targetIDs, c.ID)
+				}
+			} else {
+				targetIDs = append(targetIDs, c.ID)
+			}
+		}
+		if len(targetIDs) == 0 && actionType == "DISPATCH_FROM_WAREHOUSE" {
+			return models.ShipmentWizardState{}, fmt.Errorf("no containers currently in warehouse to dispatch for shipment %s", sh.ID)
+		}
+	} else {
+		if actionType == "DISPATCH_FROM_WAREHOUSE" {
+			return models.ShipmentWizardState{}, fmt.Errorf("no containers or cargo lots in warehouse to dispatch for shipment %s", sh.ID)
+		}
+		lotID, lotNum, lotErr := s.nextAutoLotIdentity(sh.ID)
+		if lotErr != nil {
+			return models.ShipmentWizardState{}, lotErr
+		}
+		sizeType := "LCL"
+		if strings.EqualFold(strings.TrimSpace(sh.ShipmentMode), "AIR") {
+			sizeType = "AIR"
+		}
+		routeType := "DIRECT"
+		if actionType == "MOVE_TO_WAREHOUSE" {
+			routeType = "WAREHOUSE"
+		}
+		createdLot, cErr := s.containerRepo.Create(models.ShipmentContainerInput{
+			ID:                lotID,
+			ShipmentID:        sh.ID,
+			ContainerNumber:   lotNum,
+			ContainerSizeType: sizeType,
+			RouteType:         routeType,
+			FreeDaysAllowed:   req.FreeDaysAllowed,
+			StorageRatePerDay: req.StorageRatePerDay,
+			DeliveryStatus:    "PENDING",
+		})
+		if cErr != nil {
+			return models.ShipmentWizardState{}, cErr
+		}
+		targetIDs = []string{createdLot.ID}
+	}
+
+	if actionType == "MOVE_TO_WAREHOUSE" && (req.FreeDaysAllowed > 0 || req.StorageRatePerDay > 0) {
+		contNow := localContainerTimestamp()
+		if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+			for _, cid := range targetIDs {
+				if _, uErr := tx.Exec(`
+					UPDATE shipment_containers
+					SET free_days_allowed = CASE WHEN ? > 0 THEN ? ELSE free_days_allowed END,
+					    storage_rate_per_day = CASE WHEN ? > 0 THEN ? ELSE storage_rate_per_day END,
+					    warehouse_storage_rate_per_day = CASE WHEN ? > 0 THEN ? ELSE warehouse_storage_rate_per_day END,
+					    updated_at = ?
+					WHERE id = ? AND shipment_id = ? AND deleted_at IS NULL`,
+					req.FreeDaysAllowed, req.FreeDaysAllowed,
+					req.StorageRatePerDay, req.StorageRatePerDay,
+					req.StorageRatePerDay, req.StorageRatePerDay,
+					contNow, cid, sh.ID,
+				); uErr != nil {
+					return uErr
+				}
+			}
+			return nil
+		}); err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+	}
+
+	if err := s.containerRepo.ProcessMovement(models.ContainerMovementAction{
+		ShipmentID:      sh.ID,
+		ContainerIDs:    targetIDs,
+		ActionType:      actionType,
+		WarehouseName:   strings.TrimSpace(req.WarehouseName),
+		GateInDate:      gateInDate,
+		GateOutDate:     gateOutDate,
+		DateOfDelivery:  dateOfDelivery,
+		TransporterName: strings.TrimSpace(req.TransporterName),
+		VehicleNumber:   strings.TrimSpace(req.VehicleNumber),
+		LRNumber:        strings.TrimSpace(req.LRNumber),
+		EmptyReturnDate: emptyReturnDate,
+		Remarks:         strings.TrimSpace(req.Remarks),
+	}); err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	shAfter, err := s.shipRepo.GetByID(sh.ID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, persisted, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+
+		facDate := factoryDeliveryDate
+		if facDate == "" && strings.EqualFold(shAfter.Status, "delivered") {
+			facDate = shAfter.DateOfDelivery
+		}
+		if facDate != "" {
+			if _, uErr := tx.Exec(`UPDATE shipments SET factory_delivery_date = ? WHERE id = ? AND deleted_at IS NULL`, facDate, sh.ID); uErr != nil {
+				return uErr
+			}
+		}
+		if emptyReturnDate != "" {
+			if _, uErr := tx.Exec(`UPDATE shipments SET empty_return_date = ? WHERE id = ? AND deleted_at IS NULL`, emptyReturnDate, sh.ID); uErr != nil {
+				return uErr
+			}
+		}
+		if err := clearActivityPinTx(tx, persisted, models.WizardActivityCargoRoutingAndDelivery, sess.UserID, now); err != nil {
+			return err
+		}
+		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+			return tErr
+		}
+		if s.audit != nil {
+			after := map[string]any{
+				"actionType":          actionType,
+				"containerIds":        targetIDs,
+				"status":              shAfter.Status,
+				"dateOfDelivery":      shAfter.DateOfDelivery,
+				"factoryDeliveryDate": facDate,
+				"warehouseName":       strings.TrimSpace(req.WarehouseName),
+			}
+			if aErr := s.audit.RecordTableAuditTx(tx, "shipments", sh.ID, "UPDATE", sess.UserID, map[string]any{"status": sh.Status, "dateOfDelivery": sh.DateOfDelivery}, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneDeliveryWarehouse}); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_delivery_warehouse", "shipment", sh.ID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":   sh.ID,
+			"actionType":   actionType,
+			"containerIds": targetIDs,
+			"status":       shAfter.Status,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+// UploadBOEStageAttachment decodes a base64 document (FIRST_COPY, FINAL_COPY, CHALLAN, DO_COPY, OTHER)
+// and stores it against the shipment's linked BOE via boe.Service.SaveAttachmentWithCategory.
+func (s *Service) UploadBOEStageAttachment(shipmentID, docCategory, fileName, base64Content string) (models.BOEAttachment, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.BOEAttachment{}, err
+	}
+	if s.boeSvc == nil {
+		return models.BOEAttachment{}, errors.New("boe service is not configured")
+	}
+
+	cleanID := strings.TrimSpace(shipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.BOEAttachment{}, err
+	}
+	if sh.IsFrozen {
+		return models.BOEAttachment{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+	}
+
+	boeID := strings.TrimSpace(sh.BOEID)
+	var calcID, calcBOEID string
+	_ = s.db.QueryRow(`
+		SELECT id, COALESCE(boe_id, '')
+		FROM boe_calculations
+		WHERE shipment_id = ? AND deleted_at IS NULL
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, sh.ID).Scan(&calcID, &calcBOEID)
+	if boeID == "" {
+		boeID = strings.TrimSpace(calcBOEID)
+	}
+	if boeID == "" && calcID == "" {
+		return models.BOEAttachment{}, fmt.Errorf("shipment %s has no linked BOE; save BOE First Copy before uploading attachments", sh.ID)
+	}
+
+	trimmed := strings.TrimSpace(base64Content)
+	if strings.HasPrefix(trimmed, "data:") {
+		if idx := strings.Index(trimmed, ";base64,"); idx >= 0 {
+			trimmed = trimmed[idx+len(";base64,"):]
+		}
+	}
+	payload, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return models.BOEAttachment{}, errors.New("invalid base64 attachment payload")
+	}
+	if len(payload) == 0 {
+		return models.BOEAttachment{}, errors.New("attachment payload is empty")
+	}
+
+	att, err := s.boeSvc.SaveAttachmentWithCategory(calcID, boeID, docCategory, fileName, payload)
+	if err != nil {
+		return models.BOEAttachment{}, err
+	}
+
+	now := nowTimestamp()
+	_ = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+		return touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now)
+	})
+	return att, nil
+}
+
+// GetFreezeReadiness returns the live readiness breakdown across operational, customs, and expense activities
+// prior to freezing (excluding informational SUPPLIER_PAYMENT).
+func (s *Service) GetFreezeReadiness(shipmentID string) (models.FreezeReadinessReport, error) {
+	state, err := s.GetWizardState(shipmentID)
+	if err != nil {
+		return models.FreezeReadinessReport{}, err
+	}
+	return state.FreezeReadiness, nil
+}
+
+// FreezeShipment freezes a shipment (is_frozen = 1) at Milestone 7, requiring ConfirmIncompleteFreeze=true
+// when operational/customs/expense items remain PENDING/IN_PROGRESS/BLOCKED (excluding SUPPLIER_PAYMENT).
+func (s *Service) FreezeShipment(req models.FreezeWizardRequest) (models.ShipmentWizardState, error) {
+	sess, err := s.requirePerm(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	state, err := s.GetWizardState(req.ShipmentID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+	if state.Shipment.IsFrozen {
+		return state, nil
+	}
+
+	if state.FreezeReadiness.RequiresOverride && !req.ConfirmIncompleteFreeze {
+		return models.ShipmentWizardState{}, fmt.Errorf(
+			"cannot freeze shipment %s: %d pending and %d blocked clearance items remain; confirmation required (confirmIncompleteFreeze=true)",
+			state.Shipment.ID, state.FreezeReadiness.PendingCount, state.FreezeReadiness.BlockedCount,
+		)
+	}
+
+	overrideConfirmed := 0
+	overrideReason := ""
+	if state.FreezeReadiness.RequiresOverride {
+		overrideConfirmed = 1
+		overrideReason = strings.TrimSpace(req.OverrideReason)
+	}
+
+	now := nowTimestamp()
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if _, uErr := tx.Exec(`UPDATE shipments SET is_frozen = 1 WHERE id = ? AND deleted_at IS NULL`, state.Shipment.ID); uErr != nil {
+			return fmt.Errorf("freeze shipment %s: %w", state.Shipment.ID, uErr)
+		}
+		if _, wErr := tx.Exec(`
+			UPDATE shipment_clearance_workflows
+			SET overall_status = ?, freeze_override_confirmed = ?, freeze_override_reason = ?,
+			    last_synced_at = ?, updated_by = ?, updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			models.WizardOverallFrozen, overrideConfirmed, nullIfBlank(overrideReason),
+			now, sess.UserID, now, state.WorkflowID,
+		); wErr != nil {
+			return fmt.Errorf("update workflow freeze state: %w", wErr)
+		}
+		if _, aErr := tx.Exec(`
+			UPDATE shipment_clearance_activities
+			SET status = ?, is_status_pinned = 0, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?
+			WHERE workflow_id = ? AND activity_code = ? AND deleted_at IS NULL`,
+			models.WizardStatusCompleted, now, sess.UserID, now, sess.UserID,
+			state.WorkflowID, models.WizardActivityShipmentFreeze,
+		); aErr != nil {
+			return fmt.Errorf("update SHIPMENT_FREEZE activity: %w", aErr)
+		}
+
+		if s.audit != nil {
+			if aErr := s.audit.RecordTableAuditTx(
+				tx,
+				"shipments",
+				state.Shipment.ID,
+				"UPDATE",
+				sess.UserID,
+				map[string]any{"isFrozen": false},
+				map[string]any{"isFrozen": true},
+				map[string]any{
+					"source":                  "shipment_wizard",
+					"freezeOverrideConfirmed": overrideConfirmed == 1,
+					"overrideReason":          overrideReason,
+				},
+			); aErr != nil {
+				return aErr
+			}
+			if aErr := s.audit.RecordTableAuditTx(
+				tx,
+				"shipment_clearance_workflows",
+				state.WorkflowID,
+				"UPDATE",
+				sess.UserID,
+				map[string]any{"overallStatus": state.OverallStatus, "freezeOverrideConfirmed": state.FreezeOverrideConfirmed},
+				map[string]any{"overallStatus": models.WizardOverallFrozen, "freezeOverrideConfirmed": overrideConfirmed == 1, "freezeOverrideReason": overrideReason},
+				nil,
+			); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment.freeze", "shipment", state.Shipment.ID, "SUCCESS", "INFO", map[string]any{
+			"isFrozen":                true,
+			"source":                  "shipment_wizard",
+			"freezeOverrideConfirmed": overrideConfirmed == 1,
+			"overrideReason":          overrideReason,
+			"completedCount":          state.FreezeReadiness.CompletedCount,
+			"optionalCount":           state.FreezeReadiness.OptionalCount,
+			"pendingCount":            state.FreezeReadiness.PendingCount,
+			"blockedCount":            state.FreezeReadiness.BlockedCount,
+		})
+	}
+	return s.GetWizardState(state.Shipment.ID)
+}
+
+// UnfreezeShipment lifts the commercial freeze lock on a shipment and restores workflow editability.
+func (s *Service) UnfreezeShipment(shipmentID string) (models.ShipmentWizardState, error) {
+	if s.sec == nil {
+		return models.ShipmentWizardState{}, errors.New("security service is not configured")
+	}
+	sess, err := s.sec.RequireAnyPermission(security.PermRoleWrite, security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	cleanID := strings.TrimSpace(shipmentID)
+	sh, err := s.shipRepo.GetByID(cleanID)
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	now := nowTimestamp()
+	var wfID string
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		if provErr != nil {
+			return provErr
+		}
+		wfID = wf.ID
+
+		if _, uErr := tx.Exec(`UPDATE shipments SET is_frozen = 0 WHERE id = ? AND deleted_at IS NULL`, sh.ID); uErr != nil {
+			return fmt.Errorf("unfreeze shipment %s: %w", sh.ID, uErr)
+		}
+		if _, wErr := tx.Exec(`
+			UPDATE shipment_clearance_workflows
+			SET overall_status = ?, freeze_override_confirmed = 0, freeze_override_reason = NULL,
+			    last_synced_at = ?, updated_by = ?, updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			models.WizardOverallInProgress, now, sess.UserID, now, wf.ID,
+		); wErr != nil {
+			return fmt.Errorf("update workflow unfreeze state: %w", wErr)
+		}
+		if _, aErr := tx.Exec(`
+			UPDATE shipment_clearance_activities
+			SET status = ?, is_status_pinned = 0, completed_at = NULL, completed_by = NULL, updated_at = ?, updated_by = ?
+			WHERE workflow_id = ? AND activity_code = ? AND deleted_at IS NULL`,
+			models.WizardStatusPending, now, sess.UserID, wf.ID, models.WizardActivityShipmentFreeze,
+		); aErr != nil {
+			return fmt.Errorf("reset SHIPMENT_FREEZE activity: %w", aErr)
+		}
+
+		if s.audit != nil {
+			if aErr := s.audit.RecordTableAuditTx(
+				tx,
+				"shipments",
+				sh.ID,
+				"UPDATE",
+				sess.UserID,
+				map[string]any{"isFrozen": sh.IsFrozen},
+				map[string]any{"isFrozen": false},
+				map[string]any{"source": "shipment_wizard"},
+			); aErr != nil {
+				return aErr
+			}
+			if aErr := s.audit.RecordTableAuditTx(
+				tx,
+				"shipment_clearance_workflows",
+				wf.ID,
+				"UPDATE",
+				sess.UserID,
+				map[string]any{"overallStatus": wf.OverallStatus, "freezeOverrideConfirmed": wf.FreezeOverrideConfirmed},
+				map[string]any{"overallStatus": models.WizardOverallInProgress, "freezeOverrideConfirmed": false},
+				nil,
+			); aErr != nil {
+				return aErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.ShipmentWizardState{}, err
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment.unfreeze", "shipment", sh.ID, "SUCCESS", "SECURITY", map[string]any{
+			"isFrozen":   false,
+			"source":     "shipment_wizard",
+			"workflowId": wfID,
+		})
+	}
+	return s.GetWizardState(sh.ID)
+}
+
+func (s *Service) resolveSupplierIDByName(name string) (string, error) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return "", nil
+	}
+	var id string
+	err := s.db.QueryRow(`
+		SELECT id FROM suppliers
+		WHERE deleted_at IS NULL
+		  AND (LOWER(TRIM(supplier_name)) = LOWER(?) OR LOWER(TRIM(COALESCE(short_name,''))) = LOWER(?))
+		LIMIT 1`, n, n).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+func touchWorkflowSyncTx(tx *sql.Tx, workflowID, userID, now string) error {
+	_, err := tx.Exec(`
+		UPDATE shipment_clearance_workflows
+		SET last_synced_at = ?, updated_by = ?, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL`,
+		now, nullIfBlank(userID), now, workflowID,
+	)
+	return err
+}
+
+func clearActivityPinTx(tx *sql.Tx, persisted map[string]persistedActivityRow, code, userID, now string) error {
+	row, ok := persisted[code]
+	if !ok || !row.IsStatusPinned {
+		return nil
+	}
+	_, err := tx.Exec(`
+		UPDATE shipment_clearance_activities
+		SET is_status_pinned = 0, blocker_reason = NULL, updated_by = ?, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL`,
+		nullIfBlank(userID), now, row.ID,
+	)
+	return err
+}
+
+func upsertWizardContainersTx(tx *sql.Tx, shipmentID string, inputs []models.ShipmentContainerInput, now string) (string, error) {
+	rows, err := tx.Query(`
+		SELECT id, container_number, container_size_type, COALESCE(seal_number,''),
+		       route_type, delivery_status, free_days_allowed, storage_rate_per_day,
+		       COALESCE(remarks,'')
+		FROM shipment_containers
+		WHERE shipment_id = ? AND deleted_at IS NULL
+		ORDER BY created_at ASC, id ASC`, shipmentID)
+	if err != nil {
+		return "", fmt.Errorf("load shipment containers: %w", err)
+	}
+	type existingCont struct {
+		ID         string
+		Number     string
+		SizeType   string
+		SealNumber string
+		RouteType  string
+		Status     string
+		FreeDays   int
+		Rate       float64
+		Remarks    string
+	}
+	var existingList []existingCont
+	byID := make(map[string]existingCont)
+	byNumber := make(map[string]existingCont)
+	for rows.Next() {
+		var c existingCont
+		if sErr := rows.Scan(&c.ID, &c.Number, &c.SizeType, &c.SealNumber, &c.RouteType, &c.Status, &c.FreeDays, &c.Rate, &c.Remarks); sErr != nil {
+			rows.Close()
+			return "", sErr
+		}
+		existingList = append(existingList, c)
+		byID[c.ID] = c
+		byNumber[strings.ToLower(strings.TrimSpace(c.Number))] = c
+	}
+	if rErr := rows.Err(); rErr != nil {
+		rows.Close()
+		return "", rErr
+	}
+	rows.Close()
+
+	seenInReq := make(map[string]bool, len(inputs))
+	for _, in := range inputs {
+		num := strings.TrimSpace(in.ContainerNumber)
+		if num == "" {
+			return "", errors.New("containerNumber is required for each container row")
+		}
+		numKey := strings.ToLower(num)
+		if seenInReq[numKey] {
+			return "", fmt.Errorf("duplicate container number %q in request", num)
+		}
+		seenInReq[numKey] = true
+
+		cleanCID := strings.TrimSpace(in.ID)
+		matched, hasMatch := byID[cleanCID]
+		if !hasMatch && cleanCID == "" {
+			matched, hasMatch = byNumber[numKey]
+		}
+
+		if hasMatch {
+			if other, clash := byNumber[numKey]; clash && other.ID != matched.ID {
+				return "", fmt.Errorf("container number %q already exists on shipment %s", num, shipmentID)
+			}
+			sizeType := strings.TrimSpace(in.ContainerSizeType)
+			if sizeType == "" {
+				sizeType = matched.SizeType
+			}
+			routeType := matched.RouteType
+			if strings.EqualFold(matched.Status, "PENDING") && strings.TrimSpace(in.RouteType) != "" {
+				routeType = strings.ToUpper(strings.TrimSpace(in.RouteType))
+			}
+			freeDays := matched.FreeDays
+			if in.FreeDaysAllowed > 0 || strings.EqualFold(matched.Status, "PENDING") {
+				freeDays = in.FreeDaysAllowed
+			}
+			rate := matched.Rate
+			if in.StorageRatePerDay > 0 || strings.EqualFold(matched.Status, "PENDING") {
+				rate = in.StorageRatePerDay
+			}
+			seal := strings.TrimSpace(in.SealNumber)
+			if seal == "" {
+				seal = matched.SealNumber
+			}
+			remarks := strings.TrimSpace(in.Remarks)
+			if remarks == "" {
+				remarks = matched.Remarks
+			}
+
+			if _, uErr := tx.Exec(`
+				UPDATE shipment_containers
+				SET container_number = ?, container_size_type = ?, seal_number = ?,
+				    route_type = ?, free_days_allowed = ?, storage_rate_per_day = ?,
+				    warehouse_storage_rate_per_day = ?, remarks = ?, updated_at = ?
+				WHERE id = ? AND shipment_id = ? AND deleted_at IS NULL`,
+				num, sizeType, nullIfBlank(seal),
+				routeType, freeDays, rate, rate, nullIfBlank(remarks), now,
+				matched.ID, shipmentID,
+			); uErr != nil {
+				return "", fmt.Errorf("update container %s: %w", matched.ID, uErr)
+			}
+			delete(byNumber, strings.ToLower(strings.TrimSpace(matched.Number)))
+			matched.Number = num
+			byNumber[numKey] = matched
+			continue
+		}
+
+		newID := cleanCID
+		if newID == "" {
+			newID = "CONT-" + uuid.New().String()[:8]
+		}
+		sizeType := strings.TrimSpace(in.ContainerSizeType)
+		if sizeType == "" {
+			sizeType = "40FT"
+		}
+		routeType := strings.ToUpper(strings.TrimSpace(in.RouteType))
+		if routeType == "" {
+			routeType = "DIRECT"
+		}
+		status := strings.ToUpper(strings.TrimSpace(in.DeliveryStatus))
+		if status == "" {
+			if strings.TrimSpace(in.DateOfDelivery) != "" {
+				status = "DELIVERED"
+			} else if routeType == "WAREHOUSE" && strings.TrimSpace(in.GateInDate) != "" {
+				status = "IN_WAREHOUSE"
+			} else {
+				status = "PENDING"
+			}
+		}
+
+		if _, iErr := tx.Exec(`
+			INSERT INTO shipment_containers (
+				id, shipment_id, container_number, container_size_type,
+				seal_number, route_type, warehouse_name, gate_in_date, gate_out_date,
+				free_days_allowed, storage_rate_per_day, warehouse_storage_rate_per_day,
+				delivery_status, date_of_delivery, remarks, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newID, shipmentID, num, sizeType,
+			nullIfBlank(in.SealNumber), routeType, nullIfBlank(in.WarehouseName), nullIfBlank(in.GateInDate), nullIfBlank(in.GateOutDate),
+			in.FreeDaysAllowed, in.StorageRatePerDay, in.StorageRatePerDay,
+			status, nullIfBlank(in.DateOfDelivery), nullIfBlank(in.Remarks), now, now,
+		); iErr != nil {
+			return "", fmt.Errorf("insert container %s: %w", num, iErr)
+		}
+		created := existingCont{ID: newID, Number: num}
+		existingList = append(existingList, created)
+		byID[newID] = created
+		byNumber[numKey] = created
+	}
+
+	sumRows, err := tx.Query(`
+		SELECT container_number
+		FROM shipment_containers
+		WHERE shipment_id = ? AND deleted_at IS NULL
+		ORDER BY created_at ASC, id ASC`, shipmentID)
+	if err != nil {
+		return "", err
+	}
+	defer sumRows.Close()
+
+	var numbers []string
+	for sumRows.Next() {
+		var n string
+		if sErr := sumRows.Scan(&n); sErr != nil {
+			return "", sErr
+		}
+		if strings.TrimSpace(n) != "" {
+			numbers = append(numbers, strings.TrimSpace(n))
+		}
+	}
+	return strings.Join(numbers, ", "), sumRows.Err()
+}
+
+type boeUpsertParams struct {
+	Shipment             models.Shipment
+	ReqBOEID             string
+	BENumber             string
+	BEDate               string
+	Location             string
+	CHAName              string
+	FirstCopyDate        string
+	FinalCopyDate        string
+	OOCDate              string
+	TotalAssessmentValue *float64
+	DutyAmount           *float64
+	TargetStage          string
+	UserID               string
+}
+
+func (s *Service) upsertBOEForShipmentTx(tx *sql.Tx, p boeUpsertParams) (string, error) {
+	sh := p.Shipment
+	targetBOEID := strings.TrimSpace(p.ReqBOEID)
+	beNumber := strings.TrimSpace(p.BENumber)
+	beDate := strings.TrimSpace(p.BEDate)
+
+	var (
+		before      *boeDetailRow
+		isNewBOE    bool
+		existingID  string
+		needLookup  = targetBOEID == "" && beNumber != "" && beDate != ""
+	)
+
+	if needLookup {
+		err := tx.QueryRow(`
+			SELECT id FROM boe_details
+			WHERE be_number = ? AND be_date = ? AND deleted_at IS NULL
+			LIMIT 1`, beNumber, beDate).Scan(&existingID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if existingID != "" {
+			targetBOEID = existingID
+		} else if sh.BOEID != "" {
+			targetBOEID = sh.BOEID
+		} else {
+			targetBOEID, err = resolveShipmentBOEIDTx(tx, sh)
+			if err != nil {
+				return "", err
+			}
+		}
+	} else if targetBOEID == "" {
+		var err error
+		targetBOEID, err = resolveShipmentBOEIDTx(tx, sh)
+		if err != nil {
+			return "", err
+		}
+		if targetBOEID == "" {
+			return "", fmt.Errorf("no BOE linked to shipment %s; save BOE First Copy or provide beNumber and beDate", sh.ID)
+		}
+	}
+
+	if targetBOEID != "" {
+		if err := repositories.EnsureActiveBOEAvailable(tx, targetBOEID, sh.ID); err != nil {
+			return "", err
+		}
+		loaded, err := loadBOEDetailTx(tx, targetBOEID)
+		if err != nil {
+			return "", err
+		}
+		before = &loaded
+
+		if beNumber != "" && beDate != "" {
+			var clashID string
+			cErr := tx.QueryRow(`
+				SELECT id FROM boe_details
+				WHERE be_number = ? AND be_date = ? AND id <> ? AND deleted_at IS NULL
+				LIMIT 1`, beNumber, beDate, targetBOEID).Scan(&clashID)
+			if cErr == nil && clashID != "" {
+				return "", fmt.Errorf("active BOE record already exists for BE Number %s and Date %s", beNumber, beDate)
+			}
+			if cErr != nil && !errors.Is(cErr, sql.ErrNoRows) {
+				return "", cErr
+			}
+		} else {
+			if beNumber == "" {
+				beNumber = loaded.BENumber
+			}
+			if beDate == "" {
+				beDate = loaded.BEDate
+			}
+		}
+
+		loc := strings.TrimSpace(p.Location)
+		if loc == "" {
+			loc = loaded.Location
+		}
+		if loc == "" {
+			loc = "INMAA4"
+		}
+
+		stage := loaded.BOEStage
+		if stage == "" {
+			stage = "FIRST_COPY"
+		}
+		if p.TargetStage == "FINAL_COPY" {
+			stage = "FINAL_COPY"
+		}
+
+		firstDt := loaded.FirstCopyDate
+		if p.FirstCopyDate != "" {
+			firstDt = p.FirstCopyDate
+		} else if firstDt == "" && stage == "FIRST_COPY" && p.TargetStage == "FIRST_COPY" {
+			firstDt = beDate
+		}
+
+		finalDt := loaded.FinalCopyDate
+		oocDt := loaded.OOCDate
+		if p.TargetStage == "FINAL_COPY" {
+			finalDt = p.FinalCopyDate
+			oocDt = p.OOCDate
+		}
+
+		assessVal := loaded.TotalAssessmentValue
+		if p.TotalAssessmentValue != nil {
+			assessVal = *p.TotalAssessmentValue
+		}
+		dutyAmt := loaded.DutyAmount
+		if p.DutyAmount != nil {
+			dutyAmt = *p.DutyAmount
+		}
+
+		if _, uErr := tx.Exec(`
+			UPDATE boe_details
+			SET be_number = ?, be_date = ?, location = ?,
+			    total_assessment_value = ?, duty_amount = ?,
+			    boe_stage = ?, first_copy_date = ?, final_copy_date = ?, ooc_date = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			beNumber, beDate, loc, assessVal, dutyAmt,
+			stage, firstDt, finalDt, oocDt, targetBOEID,
+		); uErr != nil {
+			return "", fmt.Errorf("update boe_details %s: %w", targetBOEID, uErr)
+		}
+	} else {
+		isNewBOE = true
+		if beNumber == "" || beDate == "" {
+			return "", errors.New("beNumber and beDate are required")
+		}
+		loc := strings.TrimSpace(p.Location)
+		if loc == "" {
+			loc = "INMAA4"
+		}
+		stage := p.TargetStage
+		if stage == "" {
+			stage = "FIRST_COPY"
+		}
+		firstDt := p.FirstCopyDate
+		if firstDt == "" && stage == "FIRST_COPY" {
+			firstDt = beDate
+		}
+		assessVal := 0.0
+		if p.TotalAssessmentValue != nil {
+			assessVal = *p.TotalAssessmentValue
+		}
+		dutyAmt := 0.0
+		if p.DutyAmount != nil {
+			dutyAmt = *p.DutyAmount
+		}
+
+		// Clean any unreferenced soft-deleted phantom matching UNIQUE(be_number, be_date)
+		if _, dErr := tx.Exec(`
+			DELETE FROM boe_details
+			WHERE be_number = ? AND be_date = ? AND deleted_at IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM shipments WHERE boe_id = boe_details.id)
+			  AND NOT EXISTS (SELECT 1 FROM boe_attachments WHERE boe_id = boe_details.id)`,
+			beNumber, beDate,
+		); dErr != nil {
+			return "", fmt.Errorf("purge phantom boe_details: %w", dErr)
+		}
+
+		targetBOEID = "BOE-" + strings.ToUpper(uuid.NewString()[:8])
+		if _, iErr := tx.Exec(`
+			INSERT INTO boe_details (
+				id, be_number, be_date, location, total_assessment_value, duty_amount,
+				boe_stage, first_copy_date, final_copy_date, ooc_date
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			targetBOEID, beNumber, beDate, loc, assessVal, dutyAmt,
+			stage, firstDt, p.FinalCopyDate, p.OOCDate,
+		); iErr != nil {
+			return "", fmt.Errorf("create boe_details %s: %w", targetBOEID, iErr)
+		}
+	}
+
+	newShipStatus := sh.Status
+	curLower := strings.ToLower(strings.TrimSpace(sh.Status))
+	if curLower == "" || curLower == "docs-rcvd" || curLower == "docu-received" || curLower == "in-transit" {
+		newShipStatus = "customs-clearance"
+	}
+
+	if p.TargetStage == "FINAL_COPY" {
+		if _, uErr := tx.Exec(`
+			UPDATE shipments
+			SET boe_id = ?, customs_ooc_date = ?, status = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			targetBOEID, nullIfBlank(p.OOCDate), newShipStatus, sh.ID,
+		); uErr != nil {
+			return "", fmt.Errorf("sync shipment BOE/OOC: %w", uErr)
+		}
+	} else {
+		if _, uErr := tx.Exec(`
+			UPDATE shipments
+			SET boe_id = ?,
+			    cha_name = COALESCE(NULLIF(?, ''), cha_name),
+			    status = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			targetBOEID, p.CHAName, newShipStatus, sh.ID,
+		); uErr != nil {
+			return "", fmt.Errorf("link shipment BOE: %w", uErr)
+		}
+	}
+
+	if _, uErr := tx.Exec(`
+		UPDATE boe_calculations
+		SET boe_id = ?
+		WHERE shipment_id = ? AND deleted_at IS NULL`,
+		targetBOEID, sh.ID,
+	); uErr != nil {
+		return "", fmt.Errorf("sync boe_calculations.boe_id: %w", uErr)
+	}
+
+	if s.audit != nil {
+		after, aErr := loadBOEDetailTx(tx, targetBOEID)
+		if aErr == nil {
+			if isNewBOE {
+				if err := s.audit.RecordTableAuditTx(tx, "boe_details", targetBOEID, "INSERT", p.UserID, nil, after, map[string]any{"source": "shipment_wizard", "shipmentId": sh.ID}); err != nil {
+					return "", err
+				}
+			} else if before != nil {
+				if err := s.audit.RecordTableAuditTx(tx, "boe_details", targetBOEID, "UPDATE", p.UserID, *before, after, map[string]any{"source": "shipment_wizard", "shipmentId": sh.ID}); err != nil {
+					return "", err
+				}
+			}
+		}
+		if err := s.audit.RecordTableAuditTx(
+			tx,
+			"shipments",
+			sh.ID,
+			"UPDATE",
+			p.UserID,
+			map[string]any{"boeId": sh.BOEID, "status": sh.Status, "customsOocDate": sh.CustomsOOCDate, "chaName": sh.CHAName},
+			map[string]any{"boeId": targetBOEID, "status": newShipStatus, "customsOocDate": p.OOCDate, "chaName": p.CHAName},
+			map[string]any{"source": "shipment_wizard"},
+		); err != nil {
+			return "", err
+		}
+	}
+	return targetBOEID, nil
+}
+
+func resolveShipmentBOEIDTx(tx *sql.Tx, sh models.Shipment) (string, error) {
+	if strings.TrimSpace(sh.BOEID) != "" {
+		return strings.TrimSpace(sh.BOEID), nil
+	}
+	var calcBOEID string
+	err := tx.QueryRow(`
+		SELECT COALESCE(boe_id, '')
+		FROM boe_calculations
+		WHERE shipment_id = ? AND deleted_at IS NULL AND COALESCE(boe_id, '') != ''
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, sh.ID).Scan(&calcBOEID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(calcBOEID), nil
+}
+
+func loadBOEDetailTx(tx *sql.Tx, boeID string) (boeDetailRow, error) {
+	var d boeDetailRow
+	err := tx.QueryRow(`
+		SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
+		       COALESCE(payment_date, ''), COALESCE(duty_paid, 0), COALESCE(challan_number, ''),
+		       COALESCE(ref_id, ''), COALESCE(transaction_id, ''),
+		       COALESCE(boe_stage, 'FIRST_COPY'), COALESCE(first_copy_date, ''),
+		       COALESCE(final_copy_date, ''), COALESCE(ooc_date, '')
+		FROM boe_details
+		WHERE id = ? AND deleted_at IS NULL`, boeID).Scan(
+		&d.ID, &d.BENumber, &d.BEDate, &d.Location,
+		&d.TotalAssessmentValue, &d.DutyAmount,
+		&d.PaymentDate, &d.DutyPaid, &d.ChallanNumber,
+		&d.RefID, &d.TransactionID,
+		&d.BOEStage, &d.FirstCopyDate, &d.FinalCopyDate, &d.OOCDate,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return boeDetailRow{}, fmt.Errorf("active BOE %q not found", boeID)
+	}
+	return d, err
+}
+
+func (s *Service) nextAutoLotIdentity(shipmentID string) (string, string, error) {
+	base := fmt.Sprintf("LOT-%s-01", shipmentID)
+	var idUsed int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM shipment_containers WHERE id = ?`, base).Scan(&idUsed); err != nil {
+		return "", "", err
+	}
+	if idUsed == 0 {
+		return base, base, nil
+	}
+	return "LOT-" + shipmentID + "-" + strings.ToUpper(uuid.NewString()[:4]), base, nil
 }

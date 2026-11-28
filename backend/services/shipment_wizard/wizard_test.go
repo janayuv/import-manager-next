@@ -3,6 +3,7 @@ package shipment_wizard_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -908,6 +909,9 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	if _, err := env.wiz.GetWizardState(sh.ID); err != nil {
 		t.Fatalf("expected viewer GetWizardState to succeed, got %v", err)
 	}
+	if _, err := env.wiz.GetFreezeReadiness(sh.ID); err != nil {
+		t.Fatalf("expected viewer GetFreezeReadiness to succeed, got %v", err)
+	}
 	if err := env.wiz.SetActiveStep(sh.ID, "bl_awb"); err == nil {
 		t.Fatalf("expected viewer SetActiveStep to fail PermDataWrite")
 	}
@@ -917,6 +921,41 @@ func TestRBACAndValidationErrors(t *testing.T) {
 		Status:       "OPTIONAL",
 	}); err == nil {
 		t.Fatalf("expected viewer SetActivityStatus to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		ShipmentID: sh.ID, SupplierID: sup.ID, InvoiceNumber: "INV-RBAC-01", InvoiceDate: "2026-11-15", InvoiceValue: 100,
+	}); err == nil {
+		t.Fatalf("expected viewer SaveStepInvoiceHeader to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{ShipmentID: sh.ID, BLAWBNumber: "BL-1", BLAWBDate: "2026-11-15"}); err == nil {
+		t.Fatalf("expected viewer SaveStepBLAWB to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{ShipmentID: sh.ID, BENumber: "BE-1", BEDate: "2026-11-15"}); err == nil {
+		t.Fatalf("expected viewer SaveStepBOEFirstCopy to fail PermDataWrite")
+	}
+	if _, err := env.wiz.UnlinkBOE(sh.ID); err == nil {
+		t.Fatalf("expected viewer UnlinkBOE to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepDutyPayment(models.SaveWizardDutyPaymentRequest{ShipmentID: sh.ID, DutyPaid: 100}); err == nil {
+		t.Fatalf("expected viewer SaveStepDutyPayment to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{ShipmentID: sh.ID, OOCDate: "2026-11-15"}); err == nil {
+		t.Fatalf("expected viewer SaveStepBOEFinalCopy to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{ShipmentID: sh.ID, DOStatus: "PENDING"}); err == nil {
+		t.Fatalf("expected viewer SaveStepFreightAndDO to fail PermDataWrite")
+	}
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{ShipmentID: sh.ID, ActionType: "DIRECT_DELIVER"}); err == nil {
+		t.Fatalf("expected viewer SaveStepDeliveryOrWarehouse to fail PermDataWrite")
+	}
+	if _, err := env.wiz.UploadBOEStageAttachment(sh.ID, "FIRST_COPY", "a.pdf", base64.StdEncoding.EncodeToString([]byte("pdf"))); err == nil {
+		t.Fatalf("expected viewer UploadBOEStageAttachment to fail PermDataWrite")
+	}
+	if _, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{ShipmentID: sh.ID, ConfirmIncompleteFreeze: true}); err == nil {
+		t.Fatalf("expected viewer FreezeShipment to fail PermDataWrite")
+	}
+	if _, err := env.wiz.UnfreezeShipment(sh.ID); err == nil {
+		t.Fatalf("expected viewer UnfreezeShipment to fail permission check")
 	}
 }
 
@@ -1006,5 +1045,499 @@ func TestCARGORouting_PartialDeliveryAndInTransitStaysInProgress(t *testing.T) {
 	}
 	if got := findActivity(t, stateDone, "CARGO_ROUTING_AND_DELIVERY").Status; got != "COMPLETED" {
 		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == COMPLETED once all containers delivered, got %s", got)
+	}
+}
+
+func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, item := createBaseSupplierAndItem(t, env)
+
+	// 1. SaveStepInvoiceHeader creates SHP-001 + workflow
+	state1, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-E2E-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    4000.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "FOB",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepInvoiceHeader create failed: %v", err)
+	}
+	if state1.Shipment.ID != "SHP-001" {
+		t.Fatalf("expected first shipment ID SHP-001, got %q", state1.Shipment.ID)
+	}
+	if !strings.HasPrefix(state1.WorkflowID, "SCW-") || len(state1.Activities) != 12 {
+		t.Fatalf("expected workflow + 12 activities created, got wf=%q acts=%d", state1.WorkflowID, len(state1.Activities))
+	}
+	if state1.Shipment.Status != "docs-rcvd" {
+		t.Fatalf("expected initial status docs-rcvd, got %q", state1.Shipment.Status)
+	}
+
+	// Duplicate (supplier_id, invoice_number) must be rejected
+	if _, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "  inv-e2e-001 ",
+		InvoiceDate:     "2026-11-02",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    1000.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+		t.Fatalf("expected duplicate shipment error, got %v", err)
+	}
+
+	// 2. Non-sequential skip: jump directly to Step 3 SaveStepBOEFirstCopy with ONLY beNumber and beDate
+	state2, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: state1.Shipment.ID,
+		BENumber:   "BE-E2E-101",
+		BEDate:     "2026-11-05",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBOEFirstCopy failed: %v", err)
+	}
+	if state2.BOE == nil || state2.BOE.BOEID == "" || state2.Shipment.BOEID != state2.BOE.BOEID {
+		t.Fatalf("expected linked BOE on shipment, got boe=%+v shipment.BOEID=%q", state2.BOE, state2.Shipment.BOEID)
+	}
+	if state2.BOE.BOEStage != "FIRST_COPY" || state2.BOE.Location != "INMAA4" {
+		t.Fatalf("expected BOEStage=FIRST_COPY and default Location=INMAA4, got %+v", state2.BOE)
+	}
+	if state2.Shipment.Status != "customs-clearance" {
+		t.Fatalf("expected shipment status customs-clearance after BOE First Copy, got %q", state2.Shipment.Status)
+	}
+	if got := findActivity(t, state2, "BOE_FIRST_COPY").Status; got != "COMPLETED" {
+		t.Fatalf("expected BOE_FIRST_COPY == COMPLETED, got %s", got)
+	}
+
+	// 3. 1:1 BOE exclusivity: second shipment claiming same boeId or (beNumber, beDate) must fail
+	stateOther, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-E2E-002",
+		InvoiceDate:     "2026-11-02",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    1500.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create second shipment: %v", err)
+	}
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: stateOther.Shipment.ID,
+		BOEID:      state2.BOE.BOEID,
+		BENumber:   "BE-E2E-101",
+		BEDate:     "2026-11-05",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "already linked") {
+		t.Fatalf("expected 1:1 BOE conflict error by BOEID, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: stateOther.Shipment.ID,
+		BENumber:   "BE-E2E-101",
+		BEDate:     "2026-11-05",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "already linked") {
+		t.Fatalf("expected 1:1 BOE conflict error by (beNumber, beDate), got %v", err)
+	}
+
+	// Verify stateOther remains unlinked
+	checkOther, err := env.wiz.GetWizardState(stateOther.Shipment.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState(stateOther): %v", err)
+	}
+	if checkOther.Shipment.BOEID != "" || checkOther.BOE != nil {
+		t.Fatalf("expected failed 1:1 link to leave second shipment clean, got boeId=%q boe=%+v", checkOther.Shipment.BOEID, checkOther.BOE)
+	}
+
+	// 4. Upload First Copy & Challan attachments, save duty payment, save Final Copy, save Freight/DO
+	attFirst, err := env.wiz.UploadBOEStageAttachment(
+		state1.Shipment.ID,
+		"FIRST_COPY",
+		"boe_first.pdf",
+		base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 first copy")),
+	)
+	if err != nil {
+		t.Fatalf("UploadBOEStageAttachment FIRST_COPY failed: %v", err)
+	}
+	if attFirst.DocCategory != "FIRST_COPY" || attFirst.BOEID != state2.BOE.BOEID {
+		t.Fatalf("unexpected first copy attachment: %+v", attFirst)
+	}
+
+	stateDuty, err := env.wiz.SaveStepDutyPayment(models.SaveWizardDutyPaymentRequest{
+		ShipmentID:    state1.Shipment.ID,
+		PaymentDate:   "2026-11-06",
+		DutyPaid:      85000,
+		ChallanNumber: "CH-E2E-101",
+		RefID:         "REF-E2E-1",
+		TransactionID: "TXN-E2E-1",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepDutyPayment failed: %v", err)
+	}
+	if got := findActivity(t, stateDuty, "CUSTOMS_DUTY_PAYMENT").Status; got != "COMPLETED" {
+		t.Fatalf("expected CUSTOMS_DUTY_PAYMENT == COMPLETED, got %s", got)
+	}
+
+	stateFinalBOE, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{
+		ShipmentID:    state1.Shipment.ID,
+		FinalCopyDate: "2026-11-07",
+		OOCDate:       "2026-11-07",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBOEFinalCopy failed: %v", err)
+	}
+	if stateFinalBOE.BOE == nil || stateFinalBOE.BOE.BOEStage != "FINAL_COPY" || stateFinalBOE.Shipment.CustomsOOCDate != "2026-11-07" {
+		t.Fatalf("expected FINAL_COPY and synced customsOocDate, got boe=%+v ooc=%q", stateFinalBOE.BOE, stateFinalBOE.Shipment.CustomsOOCDate)
+	}
+	if got := findActivity(t, stateFinalBOE, "BOE_FINAL_COPY").Status; got != "IN_PROGRESS" {
+		t.Fatalf("expected BOE_FINAL_COPY == IN_PROGRESS before boe_calculations, got %s", got)
+	}
+
+	stateDO, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
+		ShipmentID:               state1.Shipment.ID,
+		FreightLinerChargeStatus: "PAID",
+		FreightLinerPaidDate:     "2026-11-07",
+		FreightLinerNotes:        "Liner wire cleared",
+		DOStatus:                 "RELEASED",
+		DONumber:                 "DO-E2E-101",
+		DOReleaseDate:            "2026-11-08",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepFreightAndDO failed: %v", err)
+	}
+	if got := findActivity(t, stateDO, "FREIGHT_LINER_CHARGES").Status; got != "COMPLETED" {
+		t.Fatalf("expected FREIGHT_LINER_CHARGES == COMPLETED, got %s", got)
+	}
+	if got := findActivity(t, stateDO, "DELIVERY_ORDER").Status; got != "COMPLETED" {
+		t.Fatalf("expected DELIVERY_ORDER == COMPLETED, got %s", got)
+	}
+
+	// 5. Step 5 MOVE_TO_WAREHOUSE on zero-container shipment -> auto-provisions LOT-<id>-01 -> appears in WarehouseDwellReport
+	stateWH, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:        state1.Shipment.ID,
+		ActionType:        "MOVE_TO_WAREHOUSE",
+		WarehouseName:     "Chennai Bonded CFS",
+		GateInDate:        "2026-11-09",
+		FreeDaysAllowed:   5,
+		StorageRatePerDay: 450,
+		Remarks:           "LCL cargo lot stored",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepDeliveryOrWarehouse MOVE_TO_WAREHOUSE failed: %v", err)
+	}
+	if stateWH.Shipment.Status != "in-warehouse" {
+		t.Fatalf("expected shipment status in-warehouse, got %q", stateWH.Shipment.Status)
+	}
+	expectedLot := "LOT-" + state1.Shipment.ID + "-01"
+	if len(stateWH.Containers) != 1 || stateWH.Containers[0].ContainerNumber != expectedLot {
+		t.Fatalf("expected auto-created lot %q, got %+v", expectedLot, stateWH.Containers)
+	}
+	if stateWH.Containers[0].FreeDaysAllowed != 5 || stateWH.Containers[0].StorageRatePerDay != 450 {
+		t.Fatalf("expected warehouse free days 5 and rate 450, got %+v", stateWH.Containers[0])
+	}
+	dwell, err := env.shipSvc.GetWarehouseDwellReport("active")
+	if err != nil || len(dwell) != 1 || dwell[0].ContainerNumber != expectedLot || dwell[0].ShipmentID != state1.Shipment.ID {
+		t.Fatalf("expected auto-lot in GetWarehouseDwellReport(active), got %+v (err=%v)", dwell, err)
+	}
+
+	// Dispatch from warehouse -> delivered + date_of_delivery + factory_delivery_date
+	stateDeliv, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     state1.Shipment.ID,
+		ActionType:     "DISPATCH_FROM_WAREHOUSE",
+		GateOutDate:    "2026-11-15",
+		DateOfDelivery: "2026-11-15",
+		VehicleNumber:  "TN-01-XY-7788",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepDeliveryOrWarehouse DISPATCH_FROM_WAREHOUSE failed: %v", err)
+	}
+	if stateDeliv.Shipment.Status != "delivered" || stateDeliv.Shipment.DateOfDelivery != "2026-11-15" || stateDeliv.Shipment.FactoryDeliveryDate != "2026-11-15" {
+		t.Fatalf("expected delivered shipment with delivery dates 2026-11-15, got status=%q dod=%q fdd=%q",
+			stateDeliv.Shipment.Status, stateDeliv.Shipment.DateOfDelivery, stateDeliv.Shipment.FactoryDeliveryDate)
+	}
+	if got := findActivity(t, stateDeliv, "CARGO_ROUTING_AND_DELIVERY").Status; got != "COMPLETED" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == COMPLETED, got %s", got)
+	}
+
+	// 6. GetFreezeReadiness excludes SUPPLIER_PAYMENT even when unpaid, lists unresolved operational/expense items
+	readiness, err := env.wiz.GetFreezeReadiness(state1.Shipment.ID)
+	if err != nil {
+		t.Fatalf("GetFreezeReadiness failed: %v", err)
+	}
+	if readiness.SupplierPaymentStatus != "PENDING" {
+		t.Fatalf("expected unpaid SupplierPaymentStatus == PENDING, got %q", readiness.SupplierPaymentStatus)
+	}
+	if len(readiness.ExcludedInformational) != 1 || readiness.ExcludedInformational[0] != "SUPPLIER_PAYMENT" {
+		t.Fatalf("expected SUPPLIER_PAYMENT in ExcludedInformational, got %+v", readiness.ExcludedInformational)
+	}
+	if readiness.CanFreezeWithoutWarning || !readiness.RequiresOverride || readiness.PendingCount == 0 {
+		t.Fatalf("expected unresolved items (BL_AWB, COMMERCIAL_INVOICE_LINES, BOE_FINAL_COPY calc, EXPENSES_ENTRY) in readiness, got %+v", readiness)
+	}
+	for _, p := range readiness.PendingItems {
+		if p.ActivityCode == "SUPPLIER_PAYMENT" {
+			t.Fatalf("SUPPLIER_PAYMENT must NEVER appear in PendingItems")
+		}
+	}
+
+	// FreezeShipment without ConfirmIncompleteFreeze fails when unresolved items exist
+	if _, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              state1.Shipment.ID,
+		ConfirmIncompleteFreeze: false,
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "confirm") {
+		t.Fatalf("expected incomplete freeze confirmation error, got %v", err)
+	}
+
+	// FreezeShipment with ConfirmIncompleteFreeze: true sets is_frozen = 1 and records audit
+	frozenState, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              state1.Shipment.ID,
+		ConfirmIncompleteFreeze: true,
+		OverrideReason:          "Pending CHA bill arrives next week",
+	})
+	if err != nil {
+		t.Fatalf("FreezeShipment with confirmation failed: %v", err)
+	}
+	if !frozenState.Shipment.IsFrozen || frozenState.OverallStatus != "FROZEN" ||
+		!frozenState.FreezeOverrideConfirmed || frozenState.FreezeOverrideReason != "Pending CHA bill arrives next week" {
+		t.Fatalf("unexpected frozen wizard state: %+v", frozenState)
+	}
+	if got := findActivity(t, frozenState, "SHIPMENT_FREEZE").Status; got != "COMPLETED" {
+		t.Fatalf("expected SHIPMENT_FREEZE == COMPLETED, got %s", got)
+	}
+
+	var freezeLogCount int
+	_ = env.db.QueryRow(`SELECT COUNT(*) FROM user_activity_audit_logs WHERE action_name = 'shipment.freeze' AND entity_id = ?`, state1.Shipment.ID).Scan(&freezeLogCount)
+	if freezeLogCount == 0 {
+		t.Fatalf("expected shipment.freeze user activity audit log")
+	}
+
+	// Subsequent Wizard edits must be blocked while frozen
+	if _, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		ShipmentID: state1.Shipment.ID, SupplierID: sup.ID, InvoiceNumber: "INV-CHANGED", InvoiceDate: "2026-11-01", InvoiceValue: 4000,
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepInvoiceHeader, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{ShipmentID: state1.Shipment.ID, BLAWBNumber: "BL-NEW", BLAWBDate: "2026-11-03"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepBLAWB, got %v", err)
+	}
+	if _, err := env.wiz.UnlinkBOE(state1.Shipment.ID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on UnlinkBOE, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepDutyPayment(models.SaveWizardDutyPaymentRequest{ShipmentID: state1.Shipment.ID, DutyPaid: 999}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepDutyPayment, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{ShipmentID: state1.Shipment.ID, OOCDate: "2026-11-09"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepBOEFinalCopy, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{ShipmentID: state1.Shipment.ID, DOStatus: "PENDING"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepFreightAndDO, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{ShipmentID: state1.Shipment.ID, ActionType: "DIRECT_DELIVER"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepDeliveryOrWarehouse, got %v", err)
+	}
+	if _, err := env.wiz.UploadBOEStageAttachment(state1.Shipment.ID, "FINAL_COPY", "blocked.pdf", base64.StdEncoding.EncodeToString([]byte("x"))); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on UploadBOEStageAttachment, got %v", err)
+	}
+
+	// Unfreeze restores editability and resets overall status
+	unfrozen, err := env.wiz.UnfreezeShipment(state1.Shipment.ID)
+	if err != nil {
+		t.Fatalf("UnfreezeShipment failed: %v", err)
+	}
+	if unfrozen.Shipment.IsFrozen || unfrozen.OverallStatus != "IN_PROGRESS" || unfrozen.FreezeOverrideConfirmed {
+		t.Fatalf("unexpected unfrozen state: %+v", unfrozen)
+	}
+	if got := findActivity(t, unfrozen, "SHIPMENT_FREEZE").Status; got != "PENDING" {
+		t.Fatalf("expected SHIPMENT_FREEZE == PENDING after unfreeze, got %s", got)
+	}
+
+	// Edits work again after unfreeze: test SaveStepBLAWB + container upsert preserving history, and UnlinkBOE + re-link
+	stateBL, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID:    state1.Shipment.ID,
+		ShipmentMode:  "Sea",
+		ShipmentType:  "LCL",
+		BLAWBNumber:   "HBL-E2E-101",
+		BLAWBDate:     "2026-11-02",
+		ForwarderName: "DHL Global Forwarding",
+		VesselName:    "MV Horizon",
+		GrossWeightKg: 1250.5,
+		ETD:           "2026-11-02",
+		ETA:           "2026-11-08",
+		Containers: []models.ShipmentContainerInput{
+			{
+				ID:                stateWH.Containers[0].ID,
+				ContainerNumber:   expectedLot,
+				ContainerSizeType: "LCL",
+				Remarks:           "Updated metadata after unfreeze",
+			},
+			{
+				ContainerNumber:   "CONT-E2E-EXTRA",
+				ContainerSizeType: "20FT",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBLAWB after unfreeze failed: %v", err)
+	}
+	if got := findActivity(t, stateBL, "BL_AWB_DETAILS").Status; got != "COMPLETED" {
+		t.Fatalf("expected BL_AWB_DETAILS == COMPLETED, got %s", got)
+	}
+	if len(stateBL.Containers) != 2 {
+		t.Fatalf("expected 2 containers after BL upsert, got %+v", stateBL.Containers)
+	}
+	var lotFound, extraFound bool
+	for _, c := range stateBL.Containers {
+		if c.ContainerNumber == expectedLot {
+			lotFound = true
+			if c.DeliveryStatus != "DELIVERED" || c.GateInDate != "2026-11-09" || c.Remarks != "Updated metadata after unfreeze" {
+				t.Fatalf("expected existing container movement history preserved during BL upsert, got %+v", c)
+			}
+		}
+		if c.ContainerNumber == "CONT-E2E-EXTRA" {
+			extraFound = true
+		}
+	}
+	if !lotFound || !extraFound {
+		t.Fatalf("expected both %q and CONT-E2E-EXTRA in containers, got %+v", expectedLot, stateBL.Containers)
+	}
+
+	// Test partial SaveStepFreightAndDO (updating DO only preserves Freight, clearing optional field works)
+	stateDOOnly, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
+		ShipmentID: state1.Shipment.ID,
+		DOStatus:   "HOLD_CHARGES",
+		DONumber:   "",
+	})
+	if err != nil {
+		t.Fatalf("partial SaveStepFreightAndDO failed: %v", err)
+	}
+	if stateDOOnly.Shipment.FreightLinerChargeStatus != "PAID" || stateDOOnly.Shipment.FreightLinerNotes != "Liner wire cleared" {
+		t.Fatalf("expected FreightLiner fields preserved on DO-only update, got %+v", stateDOOnly.Shipment)
+	}
+	if stateDOOnly.Shipment.DOStatus != "HOLD_CHARGES" || stateDOOnly.Shipment.DONumber != "" {
+		t.Fatalf("expected DOStatus=HOLD_CHARGES and cleared DONumber, got %+v", stateDOOnly.Shipment)
+	}
+	if got := findActivity(t, stateDOOnly, "DELIVERY_ORDER").Status; got != "BLOCKED" {
+		t.Fatalf("expected DELIVERY_ORDER == BLOCKED on HOLD_CHARGES, got %s", got)
+	}
+
+	// Test SaveStepInvoiceHeader update preserves Step 2-4 fields
+	stateInvUpdated, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		ShipmentID:      state1.Shipment.ID,
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-E2E-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Precision Machinery",
+		InvoiceValue:    4250.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "FOB",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepInvoiceHeader update failed: %v", err)
+	}
+	if stateInvUpdated.Shipment.GoodsCategory != "Precision Machinery" || stateInvUpdated.Shipment.InvoiceValue != 4250.0 ||
+		stateInvUpdated.Shipment.BLAWBNumber != "HBL-E2E-101" || stateInvUpdated.Shipment.BOEID != stateBL.Shipment.BOEID ||
+		stateInvUpdated.Shipment.FreightLinerChargeStatus != "PAID" {
+		t.Fatalf("expected SaveStepInvoiceHeader update to preserve BL/BOE/Freight fields, got %+v", stateInvUpdated.Shipment)
+	}
+
+	// Upload FINAL_COPY attachment via DataURL prefix
+	attFinal, err := env.wiz.UploadBOEStageAttachment(
+		state1.Shipment.ID,
+		"FINAL_COPY",
+		"boe_final.pdf",
+		"data:application/pdf;base64,"+base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 final copy")),
+	)
+	if err != nil {
+		t.Fatalf("UploadBOEStageAttachment FINAL_COPY data URL failed: %v", err)
+	}
+	if attFinal.DocCategory != "FINAL_COPY" {
+		t.Fatalf("expected FINAL_COPY attachment category, got %+v", attFinal)
+	}
+
+	// UnlinkBOE clears 1:1 link so second shipment can claim that BOE
+	prevBOEID := stateBL.BOE.BOEID
+	unlinkedState, err := env.wiz.UnlinkBOE(state1.Shipment.ID)
+	if err != nil {
+		t.Fatalf("UnlinkBOE failed: %v", err)
+	}
+	if unlinkedState.Shipment.BOEID != "" || unlinkedState.BOE != nil {
+		t.Fatalf("expected BOE unlinked, got boeId=%q boe=%+v", unlinkedState.Shipment.BOEID, unlinkedState.BOE)
+	}
+	if got := findActivity(t, unlinkedState, "BOE_FIRST_COPY").Status; got != "PENDING" {
+		t.Fatalf("expected BOE_FIRST_COPY == PENDING after unlink, got %s", got)
+	}
+	claimedByOther, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: stateOther.Shipment.ID,
+		BOEID:      prevBOEID,
+	})
+	if err != nil {
+		t.Fatalf("expected second shipment to claim unlinked BOE %s, got %v", prevBOEID, err)
+	}
+	if claimedByOther.Shipment.BOEID != prevBOEID {
+		t.Fatalf("expected stateOther.BOEID == %s, got %s", prevBOEID, claimedByOther.Shipment.BOEID)
+	}
+
+	// Clean freeze without warning when all 10 non-informational operational items are complete/optional
+	// (Also test SaveStepDeliveryOrWarehouse DIRECT_DELIVER on zero-container shipmentOther)
+	_, err = env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID:  stateOther.Shipment.ID,
+		BLAWBNumber: "BL-OTHER-01",
+		BLAWBDate:   "2026-11-02",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBLAWB other: %v", err)
+	}
+	if _, err := env.invWizSvc.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID:           stateOther.Shipment.ID,
+		Finalize:             true,
+		LineTotalDecimals:    2,
+		InvoiceTotalDecimals: 2,
+		Lines:                []models.InvoiceLineInput{{ItemID: item.ID, Quantity: 30, UnitPrice: 50.0}},
+	}); err != nil {
+		t.Fatalf("finalize invoice other: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-E2E-2', ?, ?, ?, 'INV-E2E-002', 'Reconciled', '{}', '[]', '{}')`,
+		stateOther.Shipment.ID, prevBOEID, sup.SupplierName,
+	); err != nil {
+		t.Fatalf("insert boe_calculations other: %v", err)
+	}
+	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
+		ShipmentID:               stateOther.Shipment.ID,
+		FreightLinerChargeStatus: "NOT_REQUIRED",
+		DOStatus:                 "NOT_REQUIRED",
+	}); err != nil {
+		t.Fatalf("SaveStepFreightAndDO other: %v", err)
+	}
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     stateOther.Shipment.ID,
+		ActionType:     "DIRECT_DELIVER",
+		DateOfDelivery: "2026-11-16",
+	}); err != nil {
+		t.Fatalf("SaveStepDeliveryOrWarehouse DIRECT_DELIVER other: %v", err)
+	}
+	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:   stateOther.Shipment.ID,
+		ActivityCode: "EXPENSES_ENTRY",
+		Status:       "OPTIONAL",
+	}); err != nil {
+		t.Fatalf("mark expenses optional other: %v", err)
+	}
+
+	readyOther, err := env.wiz.GetFreezeReadiness(stateOther.Shipment.ID)
+	if err != nil {
+		t.Fatalf("GetFreezeReadiness other: %v", err)
+	}
+	if !readyOther.CanFreezeWithoutWarning || readyOther.RequiresOverride {
+		t.Fatalf("expected CanFreezeWithoutWarning=true even with unpaid SUPPLIER_PAYMENT, got %+v", readyOther)
+	}
+	cleanFrozen, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              stateOther.Shipment.ID,
+		ConfirmIncompleteFreeze: false,
+	})
+	if err != nil {
+		t.Fatalf("clean FreezeShipment failed: %v", err)
+	}
+	if !cleanFrozen.Shipment.IsFrozen || cleanFrozen.FreezeOverrideConfirmed {
+		t.Fatalf("expected clean frozen shipment without override flag, got %+v", cleanFrozen)
 	}
 }
