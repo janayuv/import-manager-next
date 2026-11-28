@@ -1541,3 +1541,145 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("expected clean frozen shipment without override flag, got %+v", cleanFrozen)
 	}
 }
+
+func TestFixRound1_ContainerSummaryDutyMismatchAndAuditPreservation(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, _ := createBaseSupplierAndItem(t, env)
+
+	// 1. SaveStepBLAWB with empty Containers and empty ContainerNumber preserves existing shipment_containers summary
+	sh1, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-FIX-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    3000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "FOB",
+	})
+	if err != nil {
+		t.Fatalf("create sh1: %v", err)
+	}
+	whState, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:    sh1.Shipment.ID,
+		ActionType:    "MOVE_TO_WAREHOUSE",
+		WarehouseName: "Port CFS",
+		GateInDate:    "2026-11-05",
+	})
+	if err != nil {
+		t.Fatalf("move to warehouse: %v", err)
+	}
+	expectedLot := "LOT-" + sh1.Shipment.ID + "-01"
+	if whState.Shipment.ContainerNumber != expectedLot {
+		t.Fatalf("expected initial ContainerNumber %q, got %q", expectedLot, whState.Shipment.ContainerNumber)
+	}
+
+	blUpdated, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID:  sh1.Shipment.ID,
+		BLAWBNumber: "BL-FIX-001",
+		BLAWBDate:   "2026-11-02",
+		ETD:         "2026-11-02",
+		ETA:         "2026-11-08",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBLAWB containerless update failed: %v", err)
+	}
+	if blUpdated.Shipment.ContainerNumber != expectedLot {
+		t.Fatalf("expected ContainerNumber %q preserved on containerless BL update, got %q", expectedLot, blUpdated.Shipment.ContainerNumber)
+	}
+	if len(blUpdated.Containers) != 1 || blUpdated.Containers[0].ContainerNumber != expectedLot {
+		t.Fatalf("expected existing container row preserved, got %+v", blUpdated.Containers)
+	}
+
+	// 2. SaveStepDutyPayment rejects mismatched req.BOEID and leaves the other BOE untouched
+	boe1State, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: sh1.Shipment.ID,
+		BENumber:   "BE-FIX-101",
+		BEDate:     "2026-11-06",
+		CHAName:    "Apex CHA",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBOEFirstCopy failed: %v", err)
+	}
+	unlinkedBOE, err := env.boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-FIX-UNLINKED",
+		BEDate:   "2026-11-07",
+		Location: "INMAA4",
+	})
+	if err != nil {
+		t.Fatalf("create unlinked BOE: %v", err)
+	}
+
+	if _, err := env.wiz.SaveStepDutyPayment(models.SaveWizardDutyPaymentRequest{
+		ShipmentID:    sh1.Shipment.ID,
+		BOEID:         unlinkedBOE.ID,
+		PaymentDate:   "2026-11-08",
+		DutyPaid:      99999,
+		ChallanNumber: "CH-WRONG",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unlinkboe") {
+		t.Fatalf("expected mismatched BOEID error instructing UnlinkBOE, got %v", err)
+	}
+	reloadedUnlinked, err := env.boeSvc.GetByID(unlinkedBOE.ID)
+	if err != nil {
+		t.Fatalf("reload unlinked BOE: %v", err)
+	}
+	if reloadedUnlinked.DutyPaid != 0 || reloadedUnlinked.ChallanNumber != "" || reloadedUnlinked.PaymentDate != "" {
+		t.Fatalf("expected unlinked BOE untouched after rejected duty payment, got %+v", reloadedUnlinked)
+	}
+	afterRejectState, err := env.wiz.GetWizardState(sh1.Shipment.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState after mismatch reject: %v", err)
+	}
+	if afterRejectState.Shipment.BOEID != boe1State.Shipment.BOEID {
+		t.Fatalf("expected shipment BOEID unchanged (%s), got %s", boe1State.Shipment.BOEID, afterRejectState.Shipment.BOEID)
+	}
+
+	// 3. upsertBOEForShipmentTx audit_logs.after_json preserves chaName during FINAL_COPY and customsOocDate during FIRST_COPY
+	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{
+		ShipmentID:    sh1.Shipment.ID,
+		FinalCopyDate: "2026-11-10",
+		OOCDate:       "2026-11-11",
+	}); err != nil {
+		t.Fatalf("SaveStepBOEFinalCopy failed: %v", err)
+	}
+
+	var finalAfterJSON string
+	if err := env.db.QueryRow(`
+		SELECT after_json FROM audit_logs
+		WHERE table_name = 'shipments' AND row_id = ?
+		ORDER BY id DESC LIMIT 1`, sh1.Shipment.ID,
+	).Scan(&finalAfterJSON); err != nil {
+		t.Fatalf("query shipments audit after SaveStepBOEFinalCopy: %v", err)
+	}
+	var finalAfter map[string]any
+	if err := json.Unmarshal([]byte(finalAfterJSON), &finalAfter); err != nil {
+		t.Fatalf("unmarshal finalAfterJSON: %v", err)
+	}
+	if finalAfter["chaName"] != "Apex CHA" || finalAfter["customsOocDate"] != "2026-11-11" {
+		t.Fatalf("expected FINAL_COPY audit after_json to preserve chaName='Apex CHA' and set customsOocDate='2026-11-11', got %s", finalAfterJSON)
+	}
+
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: sh1.Shipment.ID,
+		BENumber:   "BE-FIX-101",
+		BEDate:     "2026-11-06",
+		Location:   "INNSA1",
+	}); err != nil {
+		t.Fatalf("SaveStepBOEFirstCopy update location failed: %v", err)
+	}
+
+	var firstAfterJSON string
+	if err := env.db.QueryRow(`
+		SELECT after_json FROM audit_logs
+		WHERE table_name = 'shipments' AND row_id = ?
+		ORDER BY id DESC LIMIT 1`, sh1.Shipment.ID,
+	).Scan(&firstAfterJSON); err != nil {
+		t.Fatalf("query shipments audit after SaveStepBOEFirstCopy: %v", err)
+	}
+	var firstAfter map[string]any
+	if err := json.Unmarshal([]byte(firstAfterJSON), &firstAfter); err != nil {
+		t.Fatalf("unmarshal firstAfterJSON: %v", err)
+	}
+	if firstAfter["chaName"] != "Apex CHA" || firstAfter["customsOocDate"] != "2026-11-11" {
+		t.Fatalf("expected FIRST_COPY audit after_json to preserve chaName='Apex CHA' and customsOocDate='2026-11-11', got %s", firstAfterJSON)
+	}
+}

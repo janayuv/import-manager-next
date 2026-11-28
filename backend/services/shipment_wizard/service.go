@@ -2194,6 +2194,14 @@ func (s *Service) SaveStepBLAWB(req models.SaveWizardBLAWBRequest) (models.Shipm
 			if summary != "" {
 				contSummary = summary
 			}
+		} else if contSummary == "" {
+			summary, cErr := loadContainerSummaryTx(tx, cleanID)
+			if cErr != nil {
+				return cErr
+			}
+			if summary != "" {
+				contSummary = summary
+			}
 		}
 
 		if _, uErr := tx.Exec(`
@@ -2437,12 +2445,17 @@ func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (
 		if provErr != nil {
 			return provErr
 		}
+		existingBOEID, resolveErr := resolveShipmentBOEIDTx(tx, sh)
+		if resolveErr != nil {
+			return resolveErr
+		}
 		if targetBOEID == "" {
-			var resolveErr error
-			targetBOEID, resolveErr = resolveShipmentBOEIDTx(tx, sh)
-			if resolveErr != nil {
-				return resolveErr
-			}
+			targetBOEID = existingBOEID
+		} else if existingBOEID != "" && targetBOEID != existingBOEID {
+			return fmt.Errorf(
+				"shipment %s is already linked to BOE %s; call UnlinkBOE before recording duty payment for BOE %s",
+				sh.ID, existingBOEID, targetBOEID,
+			)
 		}
 		if targetBOEID == "" {
 			return fmt.Errorf("no BOE linked to shipment %s; save BOE First Copy before recording duty payment", sh.ID)
@@ -2467,6 +2480,9 @@ func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (
 		if sh.BOEID == "" {
 			if _, sErr := tx.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ? AND deleted_at IS NULL`, targetBOEID, sh.ID); sErr != nil {
 				return sErr
+			}
+			if _, cErr := tx.Exec(`UPDATE boe_calculations SET boe_id = ? WHERE shipment_id = ? AND deleted_at IS NULL AND COALESCE(boe_id, '') = ''`, targetBOEID, sh.ID); cErr != nil {
+				return cErr
 			}
 		}
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
@@ -3426,6 +3442,10 @@ func upsertWizardContainersTx(tx *sql.Tx, shipmentID string, inputs []models.Shi
 		byNumber[numKey] = created
 	}
 
+	return loadContainerSummaryTx(tx, shipmentID)
+}
+
+func loadContainerSummaryTx(tx *sql.Tx, shipmentID string) (string, error) {
 	sumRows, err := tx.Query(`
 		SELECT container_number
 		FROM shipment_containers
@@ -3688,6 +3708,13 @@ func (s *Service) upsertBOEForShipmentTx(tx *sql.Tx, p boeUpsertParams) (string,
 				}
 			}
 		}
+		effectiveOOC := sh.CustomsOOCDate
+		effectiveCHA := sh.CHAName
+		if p.TargetStage == "FINAL_COPY" {
+			effectiveOOC = p.OOCDate
+		} else if p.CHAName != "" {
+			effectiveCHA = p.CHAName
+		}
 		if err := s.audit.RecordTableAuditTx(
 			tx,
 			"shipments",
@@ -3695,7 +3722,7 @@ func (s *Service) upsertBOEForShipmentTx(tx *sql.Tx, p boeUpsertParams) (string,
 			"UPDATE",
 			p.UserID,
 			map[string]any{"boeId": sh.BOEID, "status": sh.Status, "customsOocDate": sh.CustomsOOCDate, "chaName": sh.CHAName},
-			map[string]any{"boeId": targetBOEID, "status": newShipStatus, "customsOocDate": p.OOCDate, "chaName": p.CHAName},
+			map[string]any{"boeId": targetBOEID, "status": newShipStatus, "customsOocDate": effectiveOOC, "chaName": effectiveCHA},
 			map[string]any{"source": "shipment_wizard"},
 		); err != nil {
 			return "", err
