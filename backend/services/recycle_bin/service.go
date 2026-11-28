@@ -79,6 +79,7 @@ var tableRegistry = map[string]tableMeta{
 		Summary:   `COALESCE(invoice_date, '') || ' · ' || COALESCE(invoice_currency, '')`,
 		Parents: []fkParentSpec{
 			{ParentTable: "suppliers", FKColumn: "supplier_id"},
+			{ParentTable: "boe_details", FKColumn: "boe_id"},
 		},
 		Children: []fkChildSpec{
 			{ChildTable: "invoices", FKColumn: "shipment_id"},
@@ -114,6 +115,8 @@ var tableRegistry = map[string]tableMeta{
 		Summary:   `COALESCE(location, '') || ' · Duty ' || printf('%.2f', COALESCE(duty_amount, 0))`,
 		Children: []fkChildSpec{
 			{ChildTable: "boe_calculations", FKColumn: "boe_id"},
+			{ChildTable: "shipments", FKColumn: "boe_id"},
+			{ChildTable: "boe_attachments", FKColumn: "boe_id"},
 		},
 	},
 	"boe_calculations": {

@@ -77,7 +77,7 @@ var tableChildren = map[string][]childDependencySpec{
 	"items":             {{Table: "invoice_line_items", Col: "item_id"}, {Table: "boe_items", Col: "item_id"}},
 	"shipments":         {{Table: "invoices", Col: "shipment_id"}, {Table: "boe_calculations", Col: "shipment_id"}, {Table: "shipment_containers", Col: "shipment_id"}, {Table: "expense_invoices", Col: "shipment_id"}, {Table: "expenses", Col: "shipment_id"}},
 	"invoices":          {{Table: "invoice_line_items", Col: "invoice_id"}},
-	"boe_details":       {{Table: "boe_calculations", Col: "boe_id"}},
+	"boe_details":       {{Table: "boe_calculations", Col: "boe_id"}, {Table: "shipments", Col: "boe_id"}, {Table: "boe_attachments", Col: "boe_id"}},
 	"boe_calculations":  {{Table: "boe_items", Col: "boe_calculation_id"}, {Table: "boe_attachments", Col: "boe_calculation_id"}},
 	"service_providers": {{Table: "expense_invoices", Col: "service_provider_id"}, {Table: "expenses", Col: "service_provider_id"}},
 	"expense_types":     {{Table: "expenses", Col: "expense_type_id"}},

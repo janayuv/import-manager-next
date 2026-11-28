@@ -29,8 +29,8 @@ func TestEmbeddedMigrationsExecuteCleanlyOnSQLCipher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first migration run failed: %v", err)
 	}
-	if res.AppliedCount != 24 || res.CurrentVersion != 24 {
-		t.Fatalf("expected 24 migrations applied to v24, got %+v", res)
+	if res.AppliedCount != 25 || res.CurrentVersion != 25 {
+		t.Fatalf("expected 25 migrations applied to v25, got %+v", res)
 	}
 
 	// Re-run should be a no-op.
@@ -38,7 +38,7 @@ func TestEmbeddedMigrationsExecuteCleanlyOnSQLCipher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second migration run failed: %v", err)
 	}
-	if res2.AppliedCount != 0 || res2.CurrentVersion != 24 {
+	if res2.AppliedCount != 0 || res2.CurrentVersion != 25 {
 		t.Fatalf("expected 0 pending migrations on second run, got %+v", res2)
 	}
 
@@ -48,8 +48,8 @@ func TestEmbeddedMigrationsExecuteCleanlyOnSQLCipher(t *testing.T) {
 	}
 
 	applied, err := migrations.ListApplied(ctx, mgr.DB())
-	if err != nil || len(applied) != 24 {
-		t.Fatalf("expected 24 applied records, got %d (err=%v)", len(applied), err)
+	if err != nil || len(applied) != 25 {
+		t.Fatalf("expected 25 applied records, got %d (err=%v)", len(applied), err)
 	}
 	for _, r := range applied {
 		if r.Status != "APPLIED" || r.Checksum == "" || r.AppVersion != "1.0.0" {

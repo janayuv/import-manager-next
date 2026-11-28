@@ -404,3 +404,85 @@ func TestTransactionRollbackOnDeleteProtection(t *testing.T) {
 		t.Fatalf("expected supplier to remain intact after rollback, err=%v name=%s", err, activeName)
 	}
 }
+
+// 6. BOE Detail Delete Protection for 1:1 Shipments and Attachments, plus Wizard Cascade on Empty Shipment Delete.
+func TestBOEDetailDeleteProtectionForShipmentAndAttachments(t *testing.T) {
+	rt := setupTestRuntime(t)
+	db := rt.DB.DB()
+
+	_, err := db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, phone, is_active) VALUES ('SUP-WIZ-1', 'Wiz Supplier', 'US', 'wiz@sup.us', '+11234', 1)`)
+	if err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount) VALUES ('BOE-WIZ-1', 'BE-WIZ-1', '2026-11-20', 'INMAA4', 0, 0)`)
+	if err != nil {
+		t.Fatalf("insert boe_details 1: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount) VALUES ('BOE-WIZ-2', 'BE-WIZ-2', '2026-11-21', 'INMAA4', 0, 0)`)
+	if err != nil {
+		t.Fatalf("insert boe_details 2: %v", err)
+	}
+
+	// Shipment linked directly via shipments.boe_id (no boe_calculations row)
+	_, err = db.Exec(`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, boe_id)
+		VALUES ('SHP-WIZ-1', 'SUP-WIZ-1', 'INV-WIZ-1', '2026-11-20', 'Parts', 1000, 'USD', 'FOB', 'BOE-WIZ-1')`)
+	if err != nil {
+		t.Fatalf("insert shipment with boe_id: %v", err)
+	}
+
+	// Attachment linked directly via boe_attachments.boe_id (no boe_calculations row)
+	_, err = db.Exec(`INSERT INTO boe_attachments (id, boe_calculation_id, boe_id, doc_category, file_name, file_path)
+		VALUES ('ATT-WIZ-1', NULL, 'BOE-WIZ-2', 'FIRST_COPY', 'first.pdf', 'boe/BOE-WIZ-2/first.pdf')`)
+	if err != nil {
+		t.Fatalf("insert boe_attachment with boe_id: %v", err)
+	}
+
+	// A. Deleting BOE-WIZ-1 MUST abort because shipments.boe_id references it
+	_, err = db.Exec(`DELETE FROM boe_details WHERE id = 'BOE-WIZ-1'`)
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY RESTRICTION") {
+		t.Fatalf("expected DELETE boe_details (referenced by shipments.boe_id) to abort with FOREIGN KEY RESTRICTION, got: %v", err)
+	}
+
+	// B. Deleting BOE-WIZ-2 MUST abort because boe_attachments.boe_id references it
+	_, err = db.Exec(`DELETE FROM boe_details WHERE id = 'BOE-WIZ-2'`)
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY RESTRICTION") {
+		t.Fatalf("expected DELETE boe_details (referenced by boe_attachments.boe_id) to abort with FOREIGN KEY RESTRICTION, got: %v", err)
+	}
+
+	// C. CheckDependencies on boe_details reports shipments and boe_attachments
+	dep1, err := integrity.CheckDependencies(t.Context(), db, "boe_details", "BOE-WIZ-1", true)
+	if err != nil || dep1 == nil || len(dep1.Dependencies) == 0 || dep1.Dependencies[0].ChildTable != "shipments" {
+		t.Fatalf("expected CheckDependencies(BOE-WIZ-1) to report shipments, got dep=%+v err=%v", dep1, err)
+	}
+	dep2, err := integrity.CheckDependencies(t.Context(), db, "boe_details", "BOE-WIZ-2", true)
+	if err != nil || dep2 == nil || len(dep2.Dependencies) == 0 || dep2.Dependencies[0].ChildTable != "boe_attachments" {
+		t.Fatalf("expected CheckDependencies(BOE-WIZ-2) to report boe_attachments, got dep=%+v err=%v", dep2, err)
+	}
+
+	// D. Empty shipment with wizard workflow + activities cascades cleanly on DELETE FROM shipments
+	_, err = db.Exec(`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		VALUES ('SHP-WIZ-EMPTY', 'SUP-WIZ-1', 'INV-WIZ-EMPTY', '2026-11-22', 'Parts', 500, 'USD', 'FOB')`)
+	if err != nil {
+		t.Fatalf("insert empty shipment: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO shipment_clearance_workflows (id, shipment_id, current_step_key, overall_status, last_synced_at)
+		VALUES ('SCW-WIZ-EMPTY', 'SHP-WIZ-EMPTY', 'received_invoice', 'IN_PROGRESS', '2026-11-28 10:00:00')`)
+	if err != nil {
+		t.Fatalf("insert workflow: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO shipment_clearance_activities (id, workflow_id, shipment_id, milestone_key, activity_code, status)
+		VALUES ('SCA-WIZ-EMPTY', 'SCW-WIZ-EMPTY', 'SHP-WIZ-EMPTY', 'received_invoice', 'SUPPLIER_INVOICE', 'COMPLETED')`)
+	if err != nil {
+		t.Fatalf("insert activity: %v", err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM shipments WHERE id = 'SHP-WIZ-EMPTY'`); err != nil {
+		t.Fatalf("expected DELETE empty shipment with wizard rows to cascade cleanly, got: %v", err)
+	}
+	var wfCnt, actCnt int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_workflows WHERE id = 'SCW-WIZ-EMPTY'`).Scan(&wfCnt)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE id = 'SCA-WIZ-EMPTY'`).Scan(&actCnt)
+	if wfCnt != 0 || actCnt != 0 {
+		t.Fatalf("expected wizard workflow and activities to cascade delete, got wf=%d act=%d", wfCnt, actCnt)
+	}
+}

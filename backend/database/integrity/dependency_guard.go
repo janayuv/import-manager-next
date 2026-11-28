@@ -38,6 +38,8 @@ var ParentChildRegistry = map[string][]ChildRelation{
 	},
 	"boe_details": {
 		{ChildTable: "boe_calculations", FKColumn: "boe_id"},
+		{ChildTable: "shipments", FKColumn: "boe_id"},
+		{ChildTable: "boe_attachments", FKColumn: "boe_id"},
 	},
 	"boe_calculations": {
 		{ChildTable: "boe_items", FKColumn: "boe_calculation_id"},

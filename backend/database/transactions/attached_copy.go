@@ -54,6 +54,8 @@ var DefaultPriorityOrder = []string{
 	"service_providers",
 	"expense_types",
 	"shipments",
+	"shipment_clearance_workflows",
+	"shipment_clearance_activities",
 	"invoices",
 	"invoice_line_items",
 	"boe_details",
