@@ -2181,7 +2181,7 @@ func (s *Service) SaveStepBLAWB(req models.SaveWizardBLAWBRequest) (models.Shipm
 
 	now := nowTimestamp()
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
-		wf, _, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
+		wf, persisted, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
 		if provErr != nil {
 			return provErr
 		}
@@ -2221,6 +2221,9 @@ func (s *Service) SaveStepBLAWB(req models.SaveWizardBLAWBRequest) (models.Shipm
 			return fmt.Errorf("update shipment BL/AWB %s: %w", cleanID, uErr)
 		}
 
+		if err := clearActivityPinTx(tx, persisted, models.WizardActivityBLAWBDetails, sess.UserID, now); err != nil {
+			return err
+		}
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
 			return tErr
 		}
@@ -2441,7 +2444,7 @@ func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (
 	now := nowTimestamp()
 
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
-		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		wf, persisted, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
 		if provErr != nil {
 			return provErr
 		}
@@ -2484,6 +2487,9 @@ func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (
 			if _, cErr := tx.Exec(`UPDATE boe_calculations SET boe_id = ? WHERE shipment_id = ? AND deleted_at IS NULL AND COALESCE(boe_id, '') = ''`, targetBOEID, sh.ID); cErr != nil {
 				return cErr
 			}
+		}
+		if err := clearActivityPinTx(tx, persisted, models.WizardActivityCustomsDutyPayment, sess.UserID, now); err != nil {
+			return err
 		}
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
 			return tErr
@@ -2552,7 +2558,7 @@ func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest)
 	var linkedBOEID string
 	now := nowTimestamp()
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
-		wf, _, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+		wf, persisted, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
 		if provErr != nil {
 			return provErr
 		}
@@ -2575,6 +2581,9 @@ func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest)
 		}
 		linkedBOEID = boeID
 
+		if err := clearActivityPinTx(tx, persisted, models.WizardActivityBOEFinalCopy, sess.UserID, now); err != nil {
+			return err
+		}
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
 			return tErr
 		}
@@ -3340,6 +3349,25 @@ func upsertWizardContainersTx(tx *sql.Tx, shipmentID string, inputs []models.Shi
 		if num == "" {
 			return "", errors.New("containerNumber is required for each container row")
 		}
+		if in.FreeDaysAllowed < 0 {
+			return "", fmt.Errorf("freeDaysAllowed cannot be negative for container %q", num)
+		}
+		if in.StorageRatePerDay < 0 {
+			return "", fmt.Errorf("storageRatePerDay cannot be negative for container %q", num)
+		}
+		var dErr error
+		if in.GateInDate, dErr = validation.NormalizeDate(in.GateInDate); dErr != nil {
+			return "", fmt.Errorf("invalid gateInDate for container %q: %w", num, dErr)
+		}
+		if in.GateOutDate, dErr = validation.NormalizeDate(in.GateOutDate); dErr != nil {
+			return "", fmt.Errorf("invalid gateOutDate for container %q: %w", num, dErr)
+		}
+		if in.DateOfDelivery, dErr = validation.NormalizeDate(in.DateOfDelivery); dErr != nil {
+			return "", fmt.Errorf("invalid dateOfDelivery for container %q: %w", num, dErr)
+		}
+		if in.EmptyReturnDate, dErr = validation.NormalizeDate(in.EmptyReturnDate); dErr != nil {
+			return "", fmt.Errorf("invalid emptyReturnDate for container %q: %w", num, dErr)
+		}
 		numKey := strings.ToLower(num)
 		if seenInReq[numKey] {
 			return "", fmt.Errorf("duplicate container number %q in request", num)
@@ -3537,6 +3565,12 @@ func (s *Service) upsertBOEForShipmentTx(tx *sql.Tx, p boeUpsertParams) (string,
 		}
 		before = &loaded
 
+		if beNumber == "" {
+			beNumber = loaded.BENumber
+		}
+		if beDate == "" {
+			beDate = loaded.BEDate
+		}
 		if beNumber != "" && beDate != "" {
 			var clashID string
 			cErr := tx.QueryRow(`
@@ -3548,13 +3582,6 @@ func (s *Service) upsertBOEForShipmentTx(tx *sql.Tx, p boeUpsertParams) (string,
 			}
 			if cErr != nil && !errors.Is(cErr, sql.ErrNoRows) {
 				return "", cErr
-			}
-		} else {
-			if beNumber == "" {
-				beNumber = loaded.BENumber
-			}
-			if beDate == "" {
-				beDate = loaded.BEDate
 			}
 		}
 

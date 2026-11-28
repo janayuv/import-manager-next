@@ -1318,6 +1318,9 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{ShipmentID: state1.Shipment.ID, BLAWBNumber: "BL-NEW", BLAWBDate: "2026-11-03"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
 		t.Fatalf("expected frozen error on SaveStepBLAWB, got %v", err)
 	}
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{ShipmentID: state1.Shipment.ID, BENumber: "BE-FROZEN", BEDate: "2026-11-05"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on SaveStepBOEFirstCopy, got %v", err)
+	}
 	if _, err := env.wiz.UnlinkBOE(state1.Shipment.ID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
 		t.Fatalf("expected frozen error on UnlinkBOE, got %v", err)
 	}
@@ -1681,5 +1684,134 @@ func TestFixRound1_ContainerSummaryDutyMismatchAndAuditPreservation(t *testing.T
 	}
 	if firstAfter["chaName"] != "Apex CHA" || firstAfter["customsOocDate"] != "2026-11-11" {
 		t.Fatalf("expected FIRST_COPY audit after_json to preserve chaName='Apex CHA' and customsOocDate='2026-11-11', got %s", firstAfterJSON)
+	}
+}
+
+func TestFinalReviewFixes_ClearPinsOnPartialSaveAndValidation(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, _ := createBaseSupplierAndItem(t, env)
+
+	sh, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-PIN-CLR-01",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    2000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepInvoiceHeader: %v", err)
+	}
+
+	// 1. Pin BL_AWB_DETAILS as BLOCKED, then save partial BL/AWB -> should unpin & flip to IN_PROGRESS
+	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:    sh.Shipment.ID,
+		ActivityCode:  models.WizardActivityBLAWBDetails,
+		Status:        models.WizardStatusBlocked,
+		BlockerReason: "Waiting on forwarder HBL draft",
+	}); err != nil {
+		t.Fatalf("pin BL_AWB_DETAILS BLOCKED: %v", err)
+	}
+	afterPartialBL, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID:    sh.Shipment.ID,
+		ForwarderName: "DHL Global Forwarding",
+	})
+	if err != nil {
+		t.Fatalf("partial SaveStepBLAWB: %v", err)
+	}
+	blAct := findActivity(t, afterPartialBL, models.WizardActivityBLAWBDetails)
+	if blAct.Status != models.WizardStatusInProgress || blAct.IsStatusPinned || blAct.BlockerReason != "" {
+		t.Fatalf("expected BL_AWB_DETAILS to unpin and flip to IN_PROGRESS on partial save, got %+v", blAct)
+	}
+
+	// 2. Link BOE First Copy, pin CUSTOMS_DUTY_PAYMENT & BOE_FINAL_COPY as BLOCKED, then save partial updates
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: sh.Shipment.ID,
+		BENumber:   "BE-PIN-101",
+		BEDate:     "2026-11-05",
+	}); err != nil {
+		t.Fatalf("SaveStepBOEFirstCopy: %v", err)
+	}
+	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:    sh.Shipment.ID,
+		ActivityCode:  models.WizardActivityCustomsDutyPayment,
+		Status:        models.WizardStatusBlocked,
+		BlockerReason: "Waiting on ICEGATE challan approval",
+	}); err != nil {
+		t.Fatalf("pin CUSTOMS_DUTY_PAYMENT BLOCKED: %v", err)
+	}
+	afterPartialDuty, err := env.wiz.SaveStepDutyPayment(models.SaveWizardDutyPaymentRequest{
+		ShipmentID:    sh.Shipment.ID,
+		ChallanNumber: "CH-PARTIAL-01",
+	})
+	if err != nil {
+		t.Fatalf("partial SaveStepDutyPayment: %v", err)
+	}
+	dutyAct := findActivity(t, afterPartialDuty, models.WizardActivityCustomsDutyPayment)
+	if dutyAct.Status != models.WizardStatusPending || dutyAct.IsStatusPinned || dutyAct.BlockerReason != "" {
+		t.Fatalf("expected CUSTOMS_DUTY_PAYMENT pin cleared on partial duty save, got %+v", dutyAct)
+	}
+
+	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:    sh.Shipment.ID,
+		ActivityCode:  models.WizardActivityBOEFinalCopy,
+		Status:        models.WizardStatusBlocked,
+		BlockerReason: "Waiting on OOC clearance",
+	}); err != nil {
+		t.Fatalf("pin BOE_FINAL_COPY BLOCKED: %v", err)
+	}
+	afterFinalBOE, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{
+		ShipmentID:    sh.Shipment.ID,
+		FinalCopyDate: "2026-11-08",
+		OOCDate:       "2026-11-08",
+	})
+	if err != nil {
+		t.Fatalf("SaveStepBOEFinalCopy: %v", err)
+	}
+	finalAct := findActivity(t, afterFinalBOE, models.WizardActivityBOEFinalCopy)
+	if finalAct.Status != models.WizardStatusInProgress || finalAct.IsStatusPinned || finalAct.BlockerReason != "" {
+		t.Fatalf("expected BOE_FINAL_COPY to unpin and flip to IN_PROGRESS before calc, got %+v", finalAct)
+	}
+
+	// 3. Partial BE Number update in SaveStepBOEFinalCopy gets friendly duplicate error
+	if _, err := env.boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-CLASH-999",
+		BEDate:   "2026-11-05",
+		Location: "INMAA4",
+	}); err != nil {
+		t.Fatalf("create other BOE: %v", err)
+	}
+	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{
+		ShipmentID: sh.Shipment.ID,
+		BENumber:   "BE-CLASH-999",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+		t.Fatalf("expected friendly duplicate BOE error when updating only beNumber, got %v", err)
+	}
+
+	// 4. Container validation in SaveStepBLAWB rejects negative freeDaysAllowed / storageRatePerDay and bad dates
+	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID: sh.Shipment.ID,
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "CONT-NEG-DAYS", FreeDaysAllowed: -1},
+		},
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "freedaysallowed") {
+		t.Fatalf("expected negative freeDaysAllowed error, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID: sh.Shipment.ID,
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "CONT-NEG-RATE", StorageRatePerDay: -50},
+		},
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "storagerateperday") {
+		t.Fatalf("expected negative storageRatePerDay error, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID: sh.Shipment.ID,
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "CONT-BAD-DATE", GateInDate: "not-a-date"},
+		},
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "gateindate") {
+		t.Fatalf("expected invalid gateInDate error, got %v", err)
 	}
 }
