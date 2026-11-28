@@ -14,6 +14,7 @@ import {
   Building2,
   CheckCircle2,
   Eye,
+  ListChecks,
   Lock,
   PackageCheck,
   Pencil,
@@ -694,6 +695,17 @@ export function ShipmentsPage() {
             <div className="flex justify-end gap-1">
               <Button size="sm" variant="ghost" aria-label={`Inspect ${sh.id}`} onClick={() => void handleInspect(sh)}>
                 <Eye className="h-4 w-4" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                asChild
+                title={`Open ${sh.id} in Shipment Wizard`}
+                aria-label={`Open ${sh.id} in Wizard`}
+              >
+                <Link to={`/shipment-wizard?shipmentId=${encodeURIComponent(sh.id)}`}>
+                  <ListChecks className="h-4 w-4 text-primary" />
+                </Link>
               </Button>
               {canWrite && !sh.isFrozen && (
                 <Button
@@ -1386,6 +1398,17 @@ export function ShipmentsPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    asChild
+                  >
+                    <Link to={`/shipment-wizard?shipmentId=${encodeURIComponent(detail.shipment.id)}`}>
+                      <ListChecks className="h-3.5 w-3.5 mr-1 text-primary" />
+                      Open in Wizard
+                    </Link>
+                  </Button>
                   {canWrite && !detail.shipment.isFrozen && (
                     <Button
                       size="sm"

@@ -11,6 +11,7 @@ import { LoginPage } from '@/pages/LoginPage';
 import { RequirePermission } from '@/pages/ModuleStagePage';
 const SuppliersPage = lazy(() => import('@/pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
 const ShipmentsPage = lazy(() => import('@/pages/ShipmentsPage').then((m) => ({ default: m.ShipmentsPage })));
+const ShipmentWizardPage = lazy(() => import('@/pages/ShipmentWizardPage').then((m) => ({ default: m.ShipmentWizardPage })));
 const TransitShipmentsPage = lazy(() => import('@/pages/TransitShipmentsPage').then((m) => ({ default: m.TransitShipmentsPage })));
 const InvoicesPage = lazy(() => import('@/pages/InvoicesPage').then((m) => ({ default: m.InvoicesPage })));
 const InvoiceWizardPage = lazy(() => import('@/pages/InvoiceWizardPage').then((m) => ({ default: m.InvoiceWizardPage })));
@@ -78,6 +79,14 @@ function AuthenticatedRoutes() {
 
           <Route path="suppliers" element={<SuppliersPage />} />
           <Route path="shipments" element={<ShipmentsPage />} />
+          <Route
+            path="shipment-wizard"
+            element={
+              <RequirePermission permission="data.read">
+                <ShipmentWizardPage />
+              </RequirePermission>
+            }
+          />
           <Route
             path="transit-shipments"
             element={
