@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { ShipmentWizardPage } from '@/pages/ShipmentWizardPage';
 import { securityService } from '@/services/security-service';
@@ -1012,6 +1013,81 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         }),
       );
     });
+  });
+
+  it('Step 5: preserves edited delivery date across mode toggles and blocks submission when all containers are unchecked', async () => {
+    const step5State = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        dateOfDelivery: '2026-11-18',
+      },
+      containers: [
+        {
+          id: 'CNT-1',
+          shipmentId: 'SHP-001',
+          containerNumber: 'MSCU9988771',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 0,
+          portDemurrageRatePerDay: 0,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 0,
+          cfsGroundRentRatePerDay: 0,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 0,
+          shippingLineDetentionRatePerDay: 0,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'PENDING',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step5State);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const delDateInput = await screen.findByLabelText(/^Delivery Date/i);
+    expect(delDateInput).toHaveValue('2026-11-18');
+
+    // Edit delivery date, switch to Move to Warehouse, and switch back
+    fireEvent.change(delDateInput, { target: { value: '2026-12-01' } });
+    fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Direct Delivery/i }));
+    expect(screen.getByLabelText(/^Delivery Date/i)).toHaveValue('2026-12-01');
+
+    // Uncheck the container checkbox and verify submit is blocked without calling backend
+    const checkbox = screen.getByRole('checkbox');
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+
+    const toastErrorSpy = vi.spyOn(toast, 'error');
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Direct Delivery/i }));
+    await waitFor(() => {
+      expect(toastErrorSpy).toHaveBeenCalledWith('Please select at least one container.');
+    });
+    expect(shipmentWizardService.saveStepDeliveryOrWarehouse).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/^Delivery Date/i)).toHaveValue('2026-12-01');
+    toastErrorSpy.mockRestore();
   });
 
   it('Step 6: displays linked expenses table with formatPaiseINR and adds an expense bill via expenseService.createExpenseInvoice', async () => {

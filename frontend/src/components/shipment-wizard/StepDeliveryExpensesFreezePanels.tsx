@@ -109,21 +109,44 @@ export function StepDeliveryWarehousePanel({
   const [remarks, setRemarks] = React.useState('');
   const [saving, setSaving] = React.useState(false);
 
+  const prevShipmentIdRef = React.useRef<string>('');
+
   React.useEffect(() => {
+    const firstWh = state.containers.find((c) => c.warehouseName);
+    if (prevShipmentIdRef.current !== state.shipment.id) {
+      prevShipmentIdRef.current = state.shipment.id;
+      setMode(hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER');
+      setDateOfDelivery(state.shipment.dateOfDelivery || todayIso);
+      setFactoryDeliveryDate(state.shipment.factoryDeliveryDate || '');
+      setWarehouseName(firstWh?.warehouseName || 'Main CFS Warehouse');
+      setGateInDate(firstWh?.gateInDate || todayIso);
+      setGateOutDate(firstWh?.gateOutDate || todayIso);
+      setFreeDaysAllowed(firstWh ? String(firstWh.freeDaysAllowed ?? 7) : '7');
+      setStorageRatePerDay(firstWh ? String(firstWh.storageRatePerDay ?? 500) : '500');
+      setTransporterName('');
+      setVehicleNumber('');
+      setLrNumber('');
+      setEmptyReturnDate(state.shipment.emptyReturnDate || '');
+      setRemarks('');
+      return;
+    }
+
     if (state.shipment.dateOfDelivery) {
       setDateOfDelivery(state.shipment.dateOfDelivery);
     }
     if (state.shipment.factoryDeliveryDate) {
       setFactoryDeliveryDate(state.shipment.factoryDeliveryDate);
     }
-    const firstWh = state.containers.find((c) => c.warehouseName);
     if (firstWh?.warehouseName) {
       setWarehouseName(firstWh.warehouseName);
     }
-    if (mode === 'DISPATCH_FROM_WAREHOUSE' && !hasInWarehouse) {
-      setMode('DIRECT_DELIVER');
+  }, [state, hasInWarehouse, todayIso]);
+
+  React.useEffect(() => {
+    if (!hasInWarehouse) {
+      setMode((prev) => (prev === 'DISPATCH_FROM_WAREHOUSE' ? 'DIRECT_DELIVER' : prev));
     }
-  }, [state, mode, hasInWarehouse]);
+  }, [hasInWarehouse]);
 
   React.useEffect(() => {
     if (mode === 'DISPATCH_FROM_WAREHOUSE') {
@@ -147,6 +170,10 @@ export function StepDeliveryWarehousePanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (state.containers.length > 0 && selectedIds.length === 0) {
+      toast.error('Please select at least one container.');
+      return;
+    }
     if (mode === 'MOVE_TO_WAREHOUSE' && !warehouseName.trim()) {
       toast.error('Warehouse name is required.');
       return;
@@ -165,7 +192,7 @@ export function StepDeliveryWarehousePanel({
       const updated = await shipmentWizardService.saveStepDeliveryOrWarehouse({
         shipmentId: state.shipment.id,
         actionType: mode,
-        containerIds: selectedIds.length > 0 ? selectedIds : undefined,
+        containerIds: state.containers.length > 0 ? selectedIds : undefined,
         warehouseName: mode === 'MOVE_TO_WAREHOUSE' ? warehouseName.trim() : undefined,
         gateInDate: mode === 'MOVE_TO_WAREHOUSE' ? gateInDate.trim() : undefined,
         gateOutDate: mode === 'DISPATCH_FROM_WAREHOUSE' ? gateOutDate.trim() : undefined,
