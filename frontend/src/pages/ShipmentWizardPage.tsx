@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -24,16 +25,22 @@ import {
   Unlock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  StepBlAwbPanel,
+  StepReceivedInvoicePanel,
+} from '@/components/shipment-wizard/StepInvoiceAndBlPanels';
+import {
+  StepBoeFinalCopyPanel,
+  StepBoeFirstCopyPanel,
+} from '@/components/shipment-wizard/StepBoePanels';
+import {
+  StepDeliveryWarehousePanel,
+  StepExpensesPanel,
+  StepFreezePanel,
+} from '@/components/shipment-wizard/StepDeliveryExpensesFreezePanels';
 import { WizardMilestoneStepper } from '@/components/shipment-wizard/WizardMilestoneStepper';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -48,7 +55,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDebounce } from '@/hooks/useDebounce';
 import { cn } from '@/lib/utils';
-import { formatPaiseINR } from '@/services/expense-service';
 import {
   WIZARD_MILESTONES,
   getWizardMilestoneMeta,
@@ -106,453 +112,6 @@ function InlineLoading({ label }: { label: string }) {
   );
 }
 
-interface StepBodySlotProps {
-  state: ShipmentWizardState;
-  stepKey: WizardMilestoneKey;
-}
-
-/**
- * Summary slots for Milestones 1-7; Task 6 swaps these with interactive step panels.
- */
-function StepBodySlot({ state, stepKey }: StepBodySlotProps) {
-  switch (stepKey) {
-    case 'received_invoice': {
-      const finalizedCount = state.invoices.filter(
-        (inv) => inv.status.toLowerCase() === 'finalized',
-      ).length;
-      return (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3" data-step-slot="received_invoice">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Supplier Invoice Header</CardTitle>
-              <CardDescription>Canonical shipment header fields</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Supplier</span>
-                <span className="font-medium text-right">
-                  {state.shipment.supplierName || state.shipment.supplierId}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Invoice No / Date</span>
-                <span className="font-mono font-medium">
-                  {state.shipment.invoiceNumber} ({state.shipment.invoiceDate || '—'})
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Value &amp; Incoterm</span>
-                <span className="font-mono font-medium">
-                  {formatCurrencyValue(state.shipment.invoiceCurrency, state.shipment.invoiceValue)} •{' '}
-                  {state.shipment.incoterm || '—'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Goods Category</span>
-                <span>{state.shipment.goodsCategory || '—'}</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Commercial Invoice Lines</CardTitle>
-              <CardDescription>
-                {state.invoices.length} linked ({finalizedCount} finalized)
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {state.invoices.length === 0 ? (
-                <p className="text-muted-foreground">No commercial invoice line sheets linked yet.</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {state.invoices.map((inv) => (
-                    <li
-                      key={inv.id}
-                      className="flex items-center justify-between rounded border border-border px-2.5 py-1.5"
-                    >
-                      <div>
-                        <span className="font-mono font-semibold">{inv.id}</span>
-                        <span className="ml-1.5 text-muted-foreground">({inv.lineCount} lines)</span>
-                      </div>
-                      <Badge variant={inv.status.toLowerCase() === 'finalized' ? 'success' : 'secondary'}>
-                        {inv.status}
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <Button size="sm" variant="outline" asChild className="w-full">
-                <Link to={`/invoice-wizard?shipmentId=${encodeURIComponent(state.shipment.id)}`}>
-                  Open Commercial Invoice Wizard
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-sm">Supplier Payment (Info Only)</CardTitle>
-                <Badge variant="outline" className="text-[10px]">
-                  Not required for Freeze
-                </Badge>
-              </div>
-              <CardDescription>Read-only allocation summary from Payments</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Paid</span>
-                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                  {formatCurrencyValue(state.shipment.invoiceCurrency, state.supplierPaymentPaid)}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Pending</span>
-                <span className="font-mono font-medium">
-                  {formatCurrencyValue(state.shipment.invoiceCurrency, state.supplierPaymentPending)}
-                </span>
-              </div>
-              <div className="pt-1">
-                <Button size="sm" variant="outline" asChild className="w-full">
-                  <Link to="/payments">View Payments &amp; Annexures</Link>
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      );
-    }
-
-    case 'bl_awb':
-      return (
-        <Card data-step-slot="bl_awb">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">BL / AWB &amp; Transit Summary</CardTitle>
-            <CardDescription>
-              Synced with Transit Tracker and shipment containers ({state.containers.length} tracked)
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <span className="block text-muted-foreground">Mode / Type</span>
-              <span className="font-medium">
-                {state.shipment.shipmentMode || '—'} / {state.shipment.shipmentType || '—'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-muted-foreground">BL / AWB Number &amp; Date</span>
-              <span className="font-mono font-medium">
-                {state.shipment.blAwbNumber || '—'}{' '}
-                {state.shipment.blAwbDate ? `(${state.shipment.blAwbDate})` : ''}
-              </span>
-            </div>
-            <div>
-              <span className="block text-muted-foreground">Forwarder / Vessel</span>
-              <span className="font-medium">
-                {state.shipment.forwarderName || '—'} • {state.shipment.vesselName || '—'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-muted-foreground">ETD / ETA</span>
-              <span className="font-mono font-medium">
-                {state.shipment.etd || state.shipment.plannedEtd || '—'} →{' '}
-                {state.shipment.eta || state.shipment.plannedEta || '—'}
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-      );
-
-    case 'boe_first_copy':
-      return (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2" data-step-slot="boe_first_copy">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">1:1 Bill of Entry — First Copy</CardTitle>
-              <CardDescription>
-                Requires only BE Number and BE Date (exchange rate &amp; item calculation occur at Final Copy).
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">BE Number / Date</span>
-                <span className="font-mono font-medium">
-                  {state.boe?.beNumber || 'Not filed yet'}{' '}
-                  {state.boe?.beDate ? `(${state.boe.beDate})` : ''}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Port / CHA</span>
-                <span>
-                  {state.boe?.location || '—'} • {state.shipment.chaName || '—'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Stage / Attachments</span>
-                <span>
-                  {state.boe?.boeStage || '—'} ({state.boeAttachments.length} files)
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Customs Duty Payment &amp; Challan</CardTitle>
-              <CardDescription>ICEGATE duty payment tracking on linked BOE</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Duty Paid</span>
-                <span className="font-mono font-semibold">
-                  INR{' '}
-                  {(state.boe?.dutyPaid ?? 0).toLocaleString('en-IN', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Challan / Payment Date</span>
-                <span className="font-mono">
-                  {state.boe?.challanNumber || '—'} ({state.boe?.paymentDate || '—'})
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Ref / Transaction ID</span>
-                <span className="font-mono">
-                  {state.boe?.refId || '—'} / {state.boe?.transactionId || '—'}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      );
-
-    case 'boe_final_copy':
-      return (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3" data-step-slot="boe_final_copy">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Final BOE &amp; Duty Calculation</CardTitle>
-              <CardDescription>OOC date and item-wise BOE assessment</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Final Copy / OOC Date</span>
-                <span className="font-mono">
-                  {state.boe?.finalCopyDate || '—'} /{' '}
-                  {state.boe?.oocDate || state.shipment.customsOocDate || '—'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Calculation Status</span>
-                <Badge variant={state.boe?.hasCalculation ? 'success' : 'outline'}>
-                  {state.boe?.hasCalculation ? state.boe.calculationStatus || 'Saved' : 'Not Calculated'}
-                </Badge>
-              </div>
-              <Button size="sm" variant="outline" asChild className="w-full">
-                <Link to={`/boe-entry?shipmentId=${encodeURIComponent(state.shipment.id)}`}>
-                  Open BOE Duty Calculation
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Freight &amp; Liner Charges</CardTitle>
-              <CardDescription>Operational payment tracking</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Status</span>
-                <Badge variant="outline">{state.shipment.freightLinerChargeStatus || 'PENDING'}</Badge>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">Paid Date</span>
-                <span className="font-mono">{state.shipment.freightLinerPaidDate || '—'}</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Delivery Order (DO)</CardTitle>
-              <CardDescription>Shipping line release status</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">DO Status</span>
-                <Badge variant={state.shipment.doStatus === 'HOLD_CHARGES' ? 'destructive' : 'outline'}>
-                  {state.shipment.doStatus || 'PENDING'}
-                </Badge>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">DO No / Release Date</span>
-                <span className="font-mono">
-                  {state.shipment.doNumber || '—'} ({state.shipment.doReleaseDate || '—'})
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      );
-
-    case 'delivery_warehouse':
-      return (
-        <Card data-step-slot="delivery_warehouse">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Cargo Routing, Warehouse Dwell &amp; Delivery</CardTitle>
-            <CardDescription>
-              Direct factory delivery or warehouse routing synced with Warehouse Dwell Monitor
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <span className="block text-muted-foreground">Shipment Status</span>
-                <span className="font-semibold">{state.shipment.status}</span>
-              </div>
-              <div>
-                <span className="block text-muted-foreground">Delivery / Factory Date</span>
-                <span className="font-mono">
-                  {state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || 'Pending'}
-                </span>
-              </div>
-              <div>
-                <span className="block text-muted-foreground">Containers / Cargo Lots</span>
-                <span className="font-mono">{state.containers.length} active record(s)</span>
-              </div>
-            </div>
-            {state.containers.length > 0 && (
-              <div className="rounded border border-border divide-y divide-border">
-                {state.containers.map((c) => (
-                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold">{c.containerNumber}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {c.containerSizeType || 'LOT'}
-                      </Badge>
-                      {c.warehouseName && (
-                        <span className="text-muted-foreground">Warehouse: {c.warehouseName}</span>
-                      )}
-                    </div>
-                    <Badge variant={c.deliveryStatus === 'DELIVERED' ? 'success' : 'secondary'}>
-                      {c.deliveryStatus}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      );
-
-    case 'expenses':
-      return (
-        <Card data-step-slot="expenses">
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-sm">Linked Expense Bills ({state.expenses.length})</CardTitle>
-                <CardDescription>
-                  Total linked gross expenses: INR {formatPaiseINR(state.totalExpensesPaise)}
-                </CardDescription>
-              </div>
-              <Button size="sm" variant="outline" asChild>
-                <Link to={`/expenses?shipmentId=${encodeURIComponent(state.shipment.id)}`}>
-                  Manage in Expenses Module
-                </Link>
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="text-xs">
-            {state.expenses.length === 0 ? (
-              <p className="text-muted-foreground">No expense invoices linked to this shipment yet.</p>
-            ) : (
-              <div className="rounded border border-border divide-y divide-border">
-                {state.expenses.map((exp) => (
-                  <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                    <div>
-                      <span className="font-medium">{exp.serviceProviderName}</span>
-                      <span className="ml-2 font-mono text-muted-foreground">
-                        #{exp.invoiceNo} ({exp.invoiceDate})
-                      </span>
-                    </div>
-                    <span className="font-mono font-semibold">
-                      INR {formatPaiseINR(exp.totalAmountPaise)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      );
-
-    case 'freeze':
-      return (
-        <Card data-step-slot="freeze">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Freeze Readiness Summary</CardTitle>
-            <CardDescription>
-              Supplier payments ({state.freezeReadiness.supplierPaymentStatus}) are excluded from freeze checks.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div className="rounded border border-emerald-300/70 bg-emerald-50/60 p-2.5 dark:border-emerald-800/60 dark:bg-emerald-950/20">
-                <div className="text-muted-foreground">Completed</div>
-                <div className="text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                  {state.freezeReadiness.completedCount}
-                </div>
-              </div>
-              <div className="rounded border border-border bg-secondary/40 p-2.5">
-                <div className="text-muted-foreground">Optional</div>
-                <div className="text-lg font-bold tabular-nums">
-                  {state.freezeReadiness.optionalCount}
-                </div>
-              </div>
-              <div className="rounded border border-amber-300/70 bg-amber-50/60 p-2.5 dark:border-amber-800/60 dark:bg-amber-950/20">
-                <div className="text-muted-foreground">Pending</div>
-                <div className="text-lg font-bold tabular-nums text-amber-700 dark:text-amber-300">
-                  {state.freezeReadiness.pendingCount}
-                </div>
-              </div>
-              <div className="rounded border border-destructive/40 bg-destructive/10 p-2.5">
-                <div className="text-muted-foreground">Blocked</div>
-                <div className="text-lg font-bold tabular-nums text-destructive">
-                  {state.freezeReadiness.blockedCount}
-                </div>
-              </div>
-            </div>
-            {state.shipment.isFrozen ? (
-              <div
-                role="status"
-                className="rounded-md border border-sky-300 bg-sky-50 px-3 py-2.5 text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
-              >
-                <div className="font-semibold">Shipment is Frozen</div>
-                <p className="mt-0.5 text-xs">
-                  {state.freezeOverrideConfirmed && state.freezeOverrideReason
-                    ? `Override reason: ${state.freezeOverrideReason}`
-                    : 'All shipment, BOE, container, and expense records are commercially locked.'}
-                </p>
-              </div>
-            ) : (
-              <p className="text-muted-foreground">
-                {state.freezeReadiness.canFreezeWithoutWarning
-                  ? 'All operational, customs, and expense items are resolved. Ready to freeze.'
-                  : 'Pending or blocked clearance items remain; freezing will prompt for override confirmation.'}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      );
-  }
-}
-
 export function ShipmentWizardPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('data.write');
@@ -576,10 +135,16 @@ export function ShipmentWizardPage() {
 
   const [mutatingActivityCode, setMutatingActivityCode] = React.useState<string | null>(null);
   const [unfreezing, setUnfreezing] = React.useState(false);
+  const [confirmUnfreezeOpen, setConfirmUnfreezeOpen] = React.useState(false);
   const [blockDialogActivity, setBlockDialogActivity] = React.useState<WizardActivityState | null>(null);
   const [blockerReasonInput, setBlockerReasonInput] = React.useState('');
 
+  const queueReqIdRef = React.useRef(0);
+  const stateReqIdRef = React.useRef(0);
+  const skipNextLoadIdRef = React.useRef<string | null>(null);
+
   const loadQueue = React.useCallback(async () => {
+    const reqId = ++queueReqIdRef.current;
     setQueueLoading(true);
     setQueueError(null);
     try {
@@ -587,33 +152,44 @@ export function ShipmentWizardPage() {
         search: debouncedQueueSearch.trim(),
         status: queueFilter,
       });
+      if (reqId !== queueReqIdRef.current) return;
       setQueueItems(rows);
     } catch (err) {
+      if (reqId !== queueReqIdRef.current) return;
       setQueueError(err instanceof Error ? err.message : String(err));
     } finally {
-      setQueueLoading(false);
+      if (reqId === queueReqIdRef.current) {
+        setQueueLoading(false);
+      }
     }
   }, [debouncedQueueSearch, queueFilter]);
 
   const loadWizardState = React.useCallback(async (shipmentId: string) => {
     const cleanId = shipmentId.trim();
     if (!cleanId) {
+      stateReqIdRef.current += 1;
       setWizardState(null);
       setStateError(null);
+      setStateLoading(false);
       return;
     }
+    const reqId = ++stateReqIdRef.current;
     setStateLoading(true);
     setStateError(null);
     try {
       const next = await shipmentWizardService.getWizardState(cleanId);
+      if (reqId !== stateReqIdRef.current) return;
       setWizardState(next);
       setIsCreatingNew(false);
       setActiveStepKey(getWizardMilestoneMeta(next.currentStepKey).key);
     } catch (err) {
+      if (reqId !== stateReqIdRef.current) return;
       setWizardState(null);
       setStateError(err instanceof Error ? err.message : String(err));
     } finally {
-      setStateLoading(false);
+      if (reqId === stateReqIdRef.current) {
+        setStateLoading(false);
+      }
     }
   }, []);
 
@@ -623,10 +199,16 @@ export function ShipmentWizardPage() {
 
   React.useEffect(() => {
     if (shipmentIdParam) {
+      if (skipNextLoadIdRef.current === shipmentIdParam) {
+        skipNextLoadIdRef.current = null;
+        return;
+      }
       void loadWizardState(shipmentIdParam);
     } else {
+      stateReqIdRef.current += 1;
       setWizardState(null);
       setStateError(null);
+      setStateLoading(false);
     }
   }, [shipmentIdParam, loadWizardState]);
 
@@ -636,9 +218,11 @@ export function ShipmentWizardPage() {
   };
 
   const handleStartNewShipment = () => {
+    stateReqIdRef.current += 1;
     setIsCreatingNew(true);
     setWizardState(null);
     setStateError(null);
+    setStateLoading(false);
     setActiveStepKey('received_invoice');
     setSearchParams({});
   };
@@ -653,16 +237,21 @@ export function ShipmentWizardPage() {
       return;
     }
 
+    const targetShipmentId = wizardState.shipment.id;
     setActiveStepKey(stepKey);
     if (!canWrite) return;
 
     void shipmentWizardService
-      .setActiveStep(wizardState.shipment.id, stepKey)
+      .setActiveStep(targetShipmentId, stepKey)
       .then(() => {
-        setWizardState((prev) => (prev ? { ...prev, currentStepKey: stepKey } : prev));
+        setWizardState((prev) =>
+          prev && prev.shipment.id === targetShipmentId
+            ? { ...prev, currentStepKey: stepKey }
+            : prev,
+        );
         setQueueItems((prev) =>
           prev.map((item) =>
-            item.shipmentId === wizardState.shipment.id
+            item.shipmentId === targetShipmentId
               ? { ...item, currentStepKey: stepKey }
               : item,
           ),
@@ -680,6 +269,24 @@ export function ShipmentWizardPage() {
     },
     [loadQueue],
   );
+
+  const handleShipmentCreated = React.useCallback(
+    (created: ShipmentWizardState) => {
+      skipNextLoadIdRef.current = created.shipment.id;
+      setIsCreatingNew(false);
+      setWizardState(created);
+      setActiveStepKey(getWizardMilestoneMeta(created.currentStepKey).key);
+      setSearchParams({ shipmentId: created.shipment.id });
+      void loadQueue();
+    },
+    [loadQueue, setSearchParams],
+  );
+
+  const refreshActiveState = React.useCallback(async () => {
+    if (!wizardState) return;
+    await loadWizardState(wizardState.shipment.id);
+    void loadQueue();
+  }, [wizardState, loadWizardState, loadQueue]);
 
   const handleSetActivityStatus = async (
     activity: WizardActivityState,
@@ -999,20 +606,13 @@ export function ShipmentWizardPage() {
                 activeStepKey="received_invoice"
                 onSelectStep={handleSelectStep}
               />
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">1. Received Invoice — New Shipment</CardTitle>
-                  <CardDescription>
-                    Start a new clearance workflow by registering the supplier invoice header.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3 text-sm text-muted-foreground">
-                  <p>
-                    Step 1 creation form mounts here via <code className="font-mono text-xs">StepInvoiceAndBlPanels</code>.
-                    You can also select any existing shipment from the Resumable Queue on the left.
-                  </p>
-                </CardContent>
-              </Card>
+              <StepReceivedInvoicePanel
+                state={null}
+                canWrite={canWrite}
+                onStateUpdated={applyUpdatedWizardState}
+                onShipmentCreated={handleShipmentCreated}
+                onCancelNew={() => setIsCreatingNew(false)}
+              />
             </div>
           ) : !wizardState ? (
             <div className="space-y-4">
@@ -1117,7 +717,7 @@ export function ShipmentWizardPage() {
                         size="sm"
                         variant="outline"
                         disabled={unfreezing}
-                        onClick={() => void handleUnfreeze()}
+                        onClick={() => setConfirmUnfreezeOpen(true)}
                       >
                         <Unlock className="h-3.5 w-3.5" />
                         <span>{unfreezing ? 'Unfreezing...' : 'Unfreeze'}</span>
@@ -1318,9 +918,60 @@ export function ShipmentWizardPage() {
                   </div>
                 )}
 
-                {/* Step Body Slot */}
+                {/* Step Panel */}
                 <div className="pt-1">
-                  <StepBodySlot state={wizardState} stepKey={activeMilestoneMeta.key} />
+                  {activeMilestoneMeta.key === 'received_invoice' && (
+                    <StepReceivedInvoicePanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                      onShipmentCreated={handleShipmentCreated}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'bl_awb' && (
+                    <StepBlAwbPanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'boe_first_copy' && (
+                    <StepBoeFirstCopyPanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                      onRefreshState={refreshActiveState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'boe_final_copy' && (
+                    <StepBoeFinalCopyPanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                      onRefreshState={refreshActiveState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'delivery_warehouse' && (
+                    <StepDeliveryWarehousePanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'expenses' && (
+                    <StepExpensesPanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onRefreshState={refreshActiveState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'freeze' && (
+                    <StepFreezePanel
+                      state={wizardState}
+                      canWrite={canWrite}
+                      onStateUpdated={applyUpdatedWizardState}
+                    />
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
@@ -1409,6 +1060,43 @@ export function ShipmentWizardPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <AlertDialogPrimitive.Root open={confirmUnfreezeOpen} onOpenChange={setConfirmUnfreezeOpen}>
+        <AlertDialogPrimitive.Portal>
+          <AlertDialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          <AlertDialogPrimitive.Content
+            className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-card p-5 sm:p-6 shadow-lg"
+          >
+            <div className="space-y-1.5">
+              <AlertDialogPrimitive.Title className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <Unlock className="h-5 w-5 text-amber-600" />
+                Confirm Unfreeze Shipment
+              </AlertDialogPrimitive.Title>
+              <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
+                Reopening shipment <strong className="font-mono">{wizardState?.shipment.id}</strong> unlocks invoice, BL/AWB, BOE, container, and expense edits. Proceed?
+              </AlertDialogPrimitive.Description>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <AlertDialogPrimitive.Cancel asChild>
+                <Button type="button" variant="outline" disabled={unfreezing}>
+                  Cancel
+                </Button>
+              </AlertDialogPrimitive.Cancel>
+              <Button
+                type="button"
+                disabled={unfreezing}
+                onClick={() => {
+                  setConfirmUnfreezeOpen(false);
+                  void handleUnfreeze();
+                }}
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                <span>{unfreezing ? 'Unfreezing...' : 'Confirm Unfreeze'}</span>
+              </Button>
+            </div>
+          </AlertDialogPrimitive.Content>
+        </AlertDialogPrimitive.Portal>
+      </AlertDialogPrimitive.Root>
     </div>
   );
 }

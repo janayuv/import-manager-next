@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { ShipmentWizardPage } from '@/pages/ShipmentWizardPage';
 import { securityService } from '@/services/security-service';
+import { expenseService } from '@/services/expense-service';
 import {
   shipmentWizardService,
   type ShipmentWizardState,
@@ -22,20 +23,40 @@ vi.mock('@/services/security-service', () => ({
 
 vi.mock('@/services/master-service', () => ({
   optionsService: {
-    listAll: vi.fn().mockResolvedValue({ currencies: [], incoterms: [] }),
+    listAll: vi.fn().mockResolvedValue({
+      currencies: [{ value: 'USD', label: 'US Dollar (USD)' }],
+      incoterms: [{ value: 'CIF', label: 'CIF' }],
+      categories: [{ value: 'Electronics', label: 'Electronics' }],
+      shipment_modes: [{ value: 'Sea', label: 'Sea Freight' }],
+      shipment_types: [{ value: 'FCL', label: 'FCL' }],
+    }),
   },
   supplierService: {
-    list: vi.fn().mockResolvedValue({ items: [], totalCount: 0, page: 1, pageSize: 500 }),
+    list: vi.fn().mockResolvedValue({
+      items: [
+        { id: 'SUP-001', supplierName: 'Acme Precision Ltd', shortName: 'Acme', isActive: true },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    }),
   },
 }));
 
-vi.mock('@/services/expense-service', () => ({
-  expenseService: {
-    listServiceProviders: vi.fn().mockResolvedValue([]),
-    listExpenseTypes: vi.fn().mockResolvedValue([]),
-    listExpenseInvoices: vi.fn().mockResolvedValue([]),
-  },
-}));
+vi.mock('@/services/expense-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/expense-service')>();
+  return {
+    ...actual,
+    expenseService: {
+      listServiceProviders: vi.fn().mockResolvedValue([]),
+      listExpenseTypes: vi.fn().mockResolvedValue([]),
+      listExpenseInvoices: vi.fn().mockResolvedValue([]),
+      createExpenseInvoice: vi.fn(),
+      previewCalculation: vi.fn(),
+      mergeDuplicateLines: vi.fn(),
+    },
+  };
+});
 
 vi.mock('@/services/shipment-wizard-service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/shipment-wizard-service')>();
@@ -621,6 +642,545 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
     fireEvent.click(newBtn!);
     await waitFor(() => {
       expect(screen.getByText(/1\. Received Invoice — New Shipment/i)).toBeInTheDocument();
+    });
+  });
+});
+
+describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+    });
+    vi.mocked(securityService.getMySession).mockResolvedValue({
+      sessionId: 'sess-1',
+      userId: 'admin',
+      username: 'admin',
+      role: 'administrator',
+      permissions: ['data.read', 'data.write', 'role.write'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+    vi.mocked(shipmentWizardService.listShipments).mockResolvedValue(buildQueueFixtures());
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(buildWizardStateSHP001());
+    vi.mocked(shipmentWizardService.setActiveStep).mockResolvedValue();
+  });
+
+  it('Step 1: creates a new shipment invoice header and shows commercial invoice & info-only supplier payment cards', async () => {
+    const createdState = buildWizardStateSHP001({
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        id: 'SHP-NEW',
+        invoiceNumber: 'INV-NEW-99',
+      },
+      currentStepKey: 'received_invoice',
+      invoices: [
+        {
+          id: 'INV-ROW-1',
+          shipmentId: 'SHP-NEW',
+          status: 'Finalized',
+          lineCount: 4,
+          computedTotal: 25400,
+          lineTotalDecimals: 2,
+          invoiceTotalDecimals: 2,
+        },
+      ],
+    });
+    vi.mocked(shipmentWizardService.saveStepInvoiceHeader).mockResolvedValueOnce(createdState);
+
+    renderWizard('/shipment-wizard');
+    await waitFor(() => expect(shipmentWizardService.listShipments).toHaveBeenCalled());
+
+    fireEvent.click(screen.getAllByRole('button', { name: /\+ New Shipment/i })[0]!);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Invoice Number/i)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Supplier/i), { target: { value: 'SUP-001' } });
+    fireEvent.change(screen.getByLabelText(/Invoice Number/i), { target: { value: 'INV-NEW-99' } });
+    fireEvent.change(screen.getByLabelText(/Invoice Date/i), { target: { value: '2026-11-20' } });
+    fireEvent.change(screen.getByLabelText(/Invoice Value/i), { target: { value: '25400' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Shipment/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepInvoiceHeader).toHaveBeenCalledWith(
+        expect.objectContaining({
+          supplierId: 'SUP-001',
+          invoiceNumber: 'INV-NEW-99',
+          invoiceDate: '2026-11-20',
+          invoiceValue: 25400,
+        }),
+      );
+    });
+
+    expect(await screen.findByText(/Not required for Freeze/i)).toBeInTheDocument();
+    const invLink = screen.getByRole('link', { name: /Open Commercial Invoice Wizard/i });
+    expect(invLink).toHaveAttribute('href', '/invoice-wizard?shipmentId=SHP-NEW');
+    const payLink = screen.getByRole('link', { name: /View Payments & Annexures/i });
+    expect(payLink).toHaveAttribute('href', '/payments');
+  });
+
+  it('Step 2: saves BL/AWB details and container rows via saveStepBLAWB', async () => {
+    const step2State = buildWizardStateSHP001({ currentStepKey: 'bl_awb' });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step2State);
+    vi.mocked(shipmentWizardService.saveStepBLAWB).mockResolvedValueOnce(step2State);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() => expect(screen.getByLabelText(/BL \/ AWB Number/i)).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/BL \/ AWB Number/i), { target: { value: 'MAEU123456' } });
+    fireEvent.change(screen.getByLabelText(/BL \/ AWB Date/i), { target: { value: '2026-11-15' } });
+    fireEvent.change(screen.getByLabelText(/Forwarder Name/i), { target: { value: 'DHL Global' } });
+    fireEvent.change(screen.getByLabelText(/Vessel \/ Flight Name/i), { target: { value: 'MV Horizon' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Container/i }));
+    const contInput = screen.getByLabelText(/Container Number 1/i);
+    fireEvent.change(contInput, { target: { value: 'MSCU1234567' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save BL \/ AWB & Containers/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepBLAWB).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          blAwbNumber: 'MAEU123456',
+          blAwbDate: '2026-11-15',
+          forwarderName: 'DHL Global',
+          vesselName: 'MV Horizon',
+          containers: expect.arrayContaining([
+            expect.objectContaining({ containerNumber: 'MSCU1234567' }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('Step 3: captures ONLY BE Number, BE Date, Port/CHA, First Copy upload, Unlink BOE, and separate Duty Payment', async () => {
+    const linkedBoeState = buildWizardStateSHP001({
+      currentStepKey: 'boe_first_copy',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        boeId: 'BOE-001',
+        chaName: 'FastTrack CHA',
+      },
+      boe: {
+        boeId: 'BOE-001',
+        beNumber: '7788990',
+        beDate: '2026-11-18',
+        location: 'INMAA4',
+        boeStage: 'FIRST_COPY',
+        firstCopyDate: '2026-11-18',
+        totalAssessmentValue: 0,
+        dutyAmount: 0,
+        dutyPaid: 0,
+        hasCalculation: false,
+        exchangeRate: 0,
+        freightCost: 0,
+        exwCost: 0,
+        interest: 0,
+        assessableTotal: 0,
+        customsDutyTotal: 0,
+        cashCustomsDutyTotal: 0,
+      },
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(linkedBoeState);
+    vi.mocked(shipmentWizardService.saveStepBOEFirstCopy).mockResolvedValueOnce(linkedBoeState);
+    vi.mocked(shipmentWizardService.saveStepDutyPayment).mockResolvedValueOnce(linkedBoeState);
+    vi.mocked(shipmentWizardService.unlinkBOE).mockResolvedValueOnce(buildWizardStateSHP001());
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() => expect(screen.getByLabelText(/BE Number/i)).toBeInTheDocument());
+
+    // Step 3 MUST NOT have exchange rate, freight, EXW, or interest inputs
+    expect(screen.queryByLabelText(/Exchange Rate/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/EXW Cost/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Interest/i)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/BE Number/i), { target: { value: '7788991' } });
+    fireEvent.change(screen.getByLabelText(/BE Date/i), { target: { value: '2026-11-19' } });
+    fireEvent.change(screen.getByLabelText(/Port Location/i), { target: { value: 'INMAA4' } });
+    fireEvent.change(screen.getByLabelText(/CHA Name/i), { target: { value: 'FastTrack CHA' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save BOE First Copy/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepBOEFirstCopy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          beNumber: '7788991',
+          beDate: '2026-11-19',
+          location: 'INMAA4',
+          chaName: 'FastTrack CHA',
+        }),
+      );
+    });
+
+    // First Copy upload control present
+    expect(screen.getByLabelText(/Upload First Copy/i)).toBeInTheDocument();
+
+    // Duty Payment form
+    fireEvent.change(screen.getByLabelText(/Duty Paid \(INR\)/i), { target: { value: '145000' } });
+    fireEvent.change(screen.getByLabelText(/Challan Number/i), { target: { value: 'CH-9090' } });
+    fireEvent.change(screen.getByLabelText(/Payment Date/i), { target: { value: '2026-11-20' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Duty Payment/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepDutyPayment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          dutyPaid: 145000,
+          challanNumber: 'CH-9090',
+          paymentDate: '2026-11-20',
+        }),
+      );
+    });
+
+    // Unlink BOE button
+    fireEvent.click(screen.getByRole('button', { name: /Unlink BOE/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.unlinkBOE).toHaveBeenCalledWith('SHP-001');
+    });
+  });
+
+  it('Step 4: renders Final Copy & OOC, BOE Duty Calculation summary + /boe-entry link, and Freight/DO controls', async () => {
+    const step4State = buildWizardStateSHP001({
+      currentStepKey: 'boe_final_copy',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        boeId: 'BOE-001',
+        customsOocDate: '2026-11-22',
+      },
+      boe: {
+        boeId: 'BOE-001',
+        beNumber: '7788990',
+        beDate: '2026-11-18',
+        location: 'INMAA4',
+        boeStage: 'FINAL_COPY',
+        finalCopyDate: '2026-11-21',
+        oocDate: '2026-11-22',
+        totalAssessmentValue: 2150000,
+        dutyAmount: 420000,
+        dutyPaid: 420000,
+        hasCalculation: true,
+        calculationStatus: 'Reconciled',
+        exchangeRate: 84.5,
+        freightCost: 45000,
+        exwCost: 12000,
+        interest: 1500,
+        assessableTotal: 2150000,
+        customsDutyTotal: 420000,
+        cashCustomsDutyTotal: 420000,
+      },
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step4State);
+    vi.mocked(shipmentWizardService.saveStepBOEFinalCopy).mockResolvedValueOnce(step4State);
+    vi.mocked(shipmentWizardService.saveStepFreightAndDO).mockResolvedValue(step4State);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() => expect(screen.getByLabelText(/Final Copy Date/i)).toBeInTheDocument());
+
+    // Final Copy & OOC upload + save
+    expect(screen.getByLabelText(/Upload Final BOE Copy/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/OOC Date/i), { target: { value: '2026-11-23' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Final BOE & OOC/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepBOEFinalCopy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          oocDate: '2026-11-23',
+        }),
+      );
+    });
+
+    // BOE Duty Calculation summary + link to /boe-entry
+    expect(screen.getByText('84.50')).toBeInTheDocument();
+    const boeLink = screen.getByRole('link', { name: /Open BOE Duty Calculation/i });
+    expect(boeLink).toHaveAttribute('href', '/boe-entry?shipmentId=SHP-001');
+
+    // Freight & Liner + DO controls
+    fireEvent.change(screen.getByLabelText(/Freight & Liner Status/i), { target: { value: 'PAID' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Freight & Liner/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepFreightAndDO).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          freightLinerChargeStatus: 'PAID',
+        }),
+      );
+    });
+
+    fireEvent.change(screen.getByLabelText(/DO Status/i), { target: { value: 'RELEASED' } });
+    fireEvent.change(screen.getByLabelText(/DO Number/i), { target: { value: 'DO-555' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Delivery Order/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepFreightAndDO).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          doStatus: 'RELEASED',
+          doNumber: 'DO-555',
+        }),
+      );
+    });
+  });
+
+  it('Step 5: switches between Direct Delivery, Move to Warehouse, and Dispatch from Warehouse when containers are IN_WAREHOUSE', async () => {
+    const step5State = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      containers: [
+        {
+          id: 'CNT-1',
+          shipmentId: 'SHP-001',
+          containerNumber: 'MSCU9988771',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'WAREHOUSE',
+          warehouseName: 'Central CFS',
+          gateInDate: '2026-11-21',
+          gateOutDate: '',
+          freeDaysAllowed: 7,
+          storageRatePerDay: 650,
+          portDemurrageFreeDays: 0,
+          portDemurrageRatePerDay: 0,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 0,
+          cfsGroundRentRatePerDay: 0,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 0,
+          shippingLineDetentionRatePerDay: 0,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 650,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'IN_WAREHOUSE',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step5State);
+    vi.mocked(shipmentWizardService.saveStepDeliveryOrWarehouse).mockResolvedValue(step5State);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() => expect(screen.getByRole('button', { name: /Move to Warehouse/i })).toBeInTheDocument());
+
+    // Switch to Move to Warehouse
+    fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
+    fireEvent.change(screen.getByLabelText(/Warehouse Name/i), { target: { value: 'North CFS Hub' } });
+    fireEvent.change(screen.getByLabelText(/Gate-In Date/i), { target: { value: '2026-11-22' } });
+    fireEvent.change(screen.getByLabelText(/Free Days Allowed/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Storage Rate \/ Day/i), { target: { value: '750' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Move to Warehouse/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepDeliveryOrWarehouse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          actionType: 'MOVE_TO_WAREHOUSE',
+          warehouseName: 'North CFS Hub',
+          gateInDate: '2026-11-22',
+          freeDaysAllowed: 10,
+          storageRatePerDay: 750,
+        }),
+      );
+    });
+
+    // Dispatch from Warehouse mode is available because container CNT-1 is IN_WAREHOUSE
+    fireEvent.click(screen.getByRole('button', { name: /Dispatch from Warehouse/i }));
+    fireEvent.change(screen.getByLabelText(/Gate-Out Date/i), { target: { value: '2026-11-25' } });
+    fireEvent.change(screen.getByLabelText(/Factory Delivery Date/i), { target: { value: '2026-11-26' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Dispatch from Warehouse/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepDeliveryOrWarehouse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          actionType: 'DISPATCH_FROM_WAREHOUSE',
+          gateOutDate: '2026-11-25',
+          dateOfDelivery: '2026-11-26',
+        }),
+      );
+    });
+  });
+
+  it('Step 6: displays linked expenses table with formatPaiseINR and adds an expense bill via expenseService.createExpenseInvoice', async () => {
+    const step6State = buildWizardStateSHP001({
+      currentStepKey: 'expenses',
+      expenses: [
+        {
+          id: 'EXP-1',
+          shipmentId: 'SHP-001',
+          serviceProviderId: 'SP-1',
+          serviceProviderName: 'Prime CHA Services',
+          invoiceNo: 'BILL-101',
+          invoiceDate: '2026-11-21',
+          currency: 'INR',
+          isPaidByClearingAgent: false,
+          totalAmountPaise: 1180000,
+          netAmountPaise: 1160000,
+          totalAmountInr: 11800,
+          netAmountInr: 11600,
+          lineCount: 1,
+        },
+      ],
+      totalExpensesPaise: 1180000,
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(step6State);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-1',
+        name: 'Prime CHA Services',
+        gstin: '',
+        state: '',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-1',
+        name: 'Agency Charges',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.createExpenseInvoice).mockResolvedValue({
+      id: 'EXP-2',
+    } as never);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() => expect(screen.getByText('Prime CHA Services')).toBeInTheDocument());
+    expect(screen.getAllByText(/11,800/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('link', { name: /Open in Expenses Module/i })).toHaveAttribute(
+      'href',
+      '/expenses?shipmentId=SHP-001',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Expense Bill/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Expense Invoice No/i)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Expense Invoice No/i), { target: { value: 'BILL-202' } });
+    fireEvent.change(screen.getByLabelText(/Basic \(INR\)/i), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense Bill/i }));
+
+    await waitFor(() => {
+      expect(expenseService.createExpenseInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          serviceProviderId: 'SP-1',
+          invoiceNo: 'BILL-202',
+          lines: expect.arrayContaining([
+            expect.objectContaining({
+              expenseTypeId: 'ET-1',
+              amountPaise: 500000,
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('Step 7: displays readiness summary and opens Confirmation Warning Dialog before freezeShipment with overrideReason', async () => {
+    const step7State = buildWizardStateSHP001({
+      currentStepKey: 'freeze',
+      freezeReadiness: {
+        shipmentId: 'SHP-001',
+        isFrozen: false,
+        canFreezeWithoutWarning: false,
+        requiresOverride: true,
+        completedCount: 4,
+        optionalCount: 1,
+        pendingCount: 1,
+        blockedCount: 1,
+        pendingItems: [
+          {
+            id: 'SCA-11',
+            workflowId: 'SCW-001',
+            shipmentId: 'SHP-001',
+            milestoneKey: 'expenses',
+            activityCode: 'EXPENSES_ENTRY',
+            label: 'Expenses Entry',
+            status: 'PENDING',
+            derivedStatus: 'PENDING',
+            isStatusPinned: false,
+            isInformational: false,
+          },
+        ],
+        blockedItems: [
+          {
+            id: 'SCA-9',
+            workflowId: 'SCW-001',
+            shipmentId: 'SHP-001',
+            milestoneKey: 'boe_final_copy',
+            activityCode: 'DELIVERY_ORDER',
+            label: 'Delivery Order (DO)',
+            status: 'BLOCKED',
+            derivedStatus: 'BLOCKED',
+            isStatusPinned: false,
+            isInformational: false,
+            blockerReason: 'DO held pending liner charges',
+          },
+        ],
+        excludedInformational: ['SUPPLIER_PAYMENT'],
+        supplierPaymentStatus: 'PENDING',
+      },
+    });
+    const frozenState = buildWizardStateSHP001({
+      currentStepKey: 'freeze',
+      overallStatus: 'FROZEN',
+      freezeOverrideConfirmed: true,
+      freezeOverrideReason: 'Director approved provisional closure',
+      shipment: { ...buildWizardStateSHP001().shipment, isFrozen: true },
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step7State);
+    vi.mocked(shipmentWizardService.freezeShipment).mockResolvedValueOnce(frozenState);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const workspace = await screen.findByRole('region', { name: /Active Milestone Workspace/i });
+    const freezeBtn = await within(workspace).findByRole('button', { name: /^Freeze Shipment$/i });
+
+    expect(screen.getByText(/Supplier payments \(PENDING\) are excluded from freeze checks/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Expenses Entry').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Delivery Order (DO)').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(freezeBtn);
+
+    // Confirmation warning alertdialog appears listing unresolved items
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(/Incomplete Clearance Items Detected/i)).toBeInTheDocument();
+    expect(within(dialog).getByText('Expenses Entry')).toBeInTheDocument();
+    expect(within(dialog).getByText(/DO held pending liner charges/i)).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Override Reason/i), {
+      target: { value: 'Director approved provisional closure' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Incomplete Freeze/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.freezeShipment).toHaveBeenCalledWith({
+        shipmentId: 'SHP-001',
+        confirmIncompleteFreeze: true,
+        overrideReason: 'Director approved provisional closure',
+      });
     });
   });
 });
