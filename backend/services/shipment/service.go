@@ -488,6 +488,10 @@ func (s *Service) normalizeAndValidate(in *models.ShipmentInput) error {
 		*ptr = norm
 	}
 
+	if err := repositories.NormalizeShipmentClearanceFields(in, false); err != nil {
+		return err
+	}
+
 	if strings.TrimSpace(in.DateOfDelivery) != "" {
 		if in.Status != "cancelled" && in.Status != "closed" && in.Status != "partially-delivered" && in.Status != "in-warehouse" {
 			in.Status = "delivered"

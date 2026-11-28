@@ -66,8 +66,8 @@ func TestShipmentLifecycleFreezeCSVAndReadyDly(t *testing.T) {
 
 	// Insert a BOE detail + boe_calculations link dated 2026-10-01 and test 7-day ready-dly rule on 2026-10-10
 	if _, err := db.Exec(`
-		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount)
-		VALUES ('BOE-1', 'BE-777', '2026-10-01', 'INMAA4', 200000, 35000)`,
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid)
+		VALUES ('BOE-1', 'BE-777', '2026-10-01', 'INMAA4', 200000, 35000, 35000)`,
 	); err != nil {
 		t.Fatalf("insert boe_details: %v", err)
 	}
@@ -412,5 +412,201 @@ func TestShipmentDetailIncludesDirectBOELink(t *testing.T) {
 	}
 	if shDefault.DOStatus != "PENDING" || shDefault.FreightLinerChargeStatus != "PENDING" || shDefault.BOEID != "" {
 		t.Fatalf("expected default PENDING statuses and empty BOEID, got %+v", shDefault)
+	}
+}
+
+func TestCheckReadyForDeliverySkipsUnpaidFirstCopyBOE(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_ready_dly_guard.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Ready Guard Sup", Country: "Japan", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	svc := shipment.NewService(db, secSvc, auditSvc)
+
+	// Shipment 1: Unpaid First Copy BOE older than 7 days
+	if _, err := db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+		VALUES ('BOE-FC-OLD', 'BE-FC-OLD', '2026-10-01', 'INMAA4', 200000, 35000, 0, 'FIRST_COPY')`,
+	); err != nil {
+		t.Fatalf("insert unpaid BOE: %v", err)
+	}
+	shUnpaid, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-UNPAID-1", InvoiceDate: "2026-10-01",
+		GoodsCategory: "Parts", InvoiceValue: 2000, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "customs-clearance", BOEID: "BOE-FC-OLD",
+	})
+	if err != nil {
+		t.Fatalf("create unpaid shipment: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-UNPAID-1', ?, 'BOE-FC-OLD', 'Ready Guard Sup', 'INV-UNPAID-1', 'Awaiting BOE Data', '{}', '[]', '{}')`,
+		shUnpaid.ID,
+	); err != nil {
+		t.Fatalf("insert unpaid calculation: %v", err)
+	}
+
+	// Shipment 2: Paid Reconciled BOE older than 7 days
+	if _, err := db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+		VALUES ('BOE-PAID-OLD', 'BE-PAID-OLD', '2026-10-01', 'INMAA4', 200000, 35000, 35000, 'FINAL_COPY')`,
+	); err != nil {
+		t.Fatalf("insert paid BOE: %v", err)
+	}
+	shPaid, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-PAID-1", InvoiceDate: "2026-10-01",
+		GoodsCategory: "Parts", InvoiceValue: 2000, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "customs-clearance", BOEID: "BOE-PAID-OLD",
+	})
+	if err != nil {
+		t.Fatalf("create paid shipment: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-PAID-1', ?, 'BOE-PAID-OLD', 'Ready Guard Sup', 'INV-PAID-1', 'Reconciled', '{}', '[]', '{}')`,
+		shPaid.ID,
+	); err != nil {
+		t.Fatalf("insert paid calculation: %v", err)
+	}
+
+	n, err := svc.CheckReadyForDelivery("2026-10-10")
+	if err != nil {
+		t.Fatalf("CheckReadyForDelivery failed: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected only 1 paid/reconciled shipment promoted to ready-dly, got %d", n)
+	}
+
+	unpaidAfter, _ := svc.GetByID(shUnpaid.ID)
+	if unpaidAfter.Status != "customs-clearance" {
+		t.Fatalf("expected unpaid First Copy shipment to stay customs-clearance, got %q", unpaidAfter.Status)
+	}
+	paidAfter, _ := svc.GetByID(shPaid.ID)
+	if paidAfter.Status != "ready-dly" {
+		t.Fatalf("expected paid Reconciled shipment to become ready-dly, got %q", paidAfter.Status)
+	}
+}
+
+func TestShipmentBOEExclusivityAndClearanceValidation(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_boe_val.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Val Sup", Country: "US", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	svc := shipment.NewService(db, secSvc, auditSvc)
+
+	// 1. Soft-deleted BOE must be rejected on Create & Update
+	if _, err := db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, deleted_at, deleted_by)
+		VALUES ('BOE-SOFT-DEL', 'BE-SD-1', '2026-11-10', 'INMAA4', 0, 0, '2026-11-11T00:00:00Z', 'admin')`,
+	); err != nil {
+		t.Fatalf("insert soft-deleted BOE: %v", err)
+	}
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-SD-1", InvoiceDate: "2026-11-10",
+		InvoiceValue: 1000, BOEID: "BOE-SOFT-DEL",
+	}); err == nil {
+		t.Fatalf("expected Create with soft-deleted BOEID to fail")
+	}
+
+	shA, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-VAL-A", InvoiceDate: "2026-11-10",
+		InvoiceValue: 1000, DOReleaseDate: "23-11-2026", DOStatus: "released",
+		FreightLinerPaidDate: "22/11/2026", FreightLinerChargeStatus: "paid",
+	})
+	if err != nil {
+		t.Fatalf("create shA with normalized dates/statuses failed: %v", err)
+	}
+	if shA.DOReleaseDate != "2026-11-23" || shA.DOStatus != "RELEASED" ||
+		shA.FreightLinerPaidDate != "2026-11-22" || shA.FreightLinerChargeStatus != "PAID" {
+		t.Fatalf("expected normalized DO/freight dates and uppercase statuses, got %+v", shA)
+	}
+
+	if _, err := svc.Update(shA.ID, models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-VAL-A", InvoiceDate: "2026-11-10",
+		InvoiceValue: 1000, BOEID: "BOE-SOFT-DEL",
+	}); err == nil {
+		t.Fatalf("expected Update with soft-deleted BOEID to fail")
+	}
+
+	// 2. Cross-shipment boe_calculations.boe_id conflict must be rejected even if shipments.boe_id is NULL
+	if _, err := db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount)
+		VALUES ('BOE-CALC-OWNED', 'BE-CO-1', '2026-11-12', 'INMAA4', 10000, 1800)`,
+	); err != nil {
+		t.Fatalf("insert BOE-CALC-OWNED: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-CO-1', ?, 'BOE-CALC-OWNED', 'Val Sup', 'INV-VAL-A', 'Awaiting BOE Data', '{}', '[]', '{}')`,
+		shA.ID,
+	); err != nil {
+		t.Fatalf("insert boe_calculations for shA: %v", err)
+	}
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-VAL-B", InvoiceDate: "2026-11-12",
+		InvoiceValue: 1000, BOEID: "BOE-CALC-OWNED",
+	}); err == nil {
+		t.Fatalf("expected Create claiming BOE already linked via shA's boe_calculations to fail")
+	}
+
+	// 3. Invalid DO / freight status and invalid dates must be rejected
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BAD-DO", InvoiceDate: "2026-11-12",
+		InvoiceValue: 1000, DOStatus: "BOGUS_STATUS",
+	}); err == nil {
+		t.Fatalf("expected invalid DOStatus to fail")
+	}
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BAD-FL", InvoiceDate: "2026-11-12",
+		InvoiceValue: 1000, FreightLinerChargeStatus: "OVERDUE",
+	}); err == nil {
+		t.Fatalf("expected invalid FreightLinerChargeStatus to fail")
+	}
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BAD-DATE", InvoiceDate: "2026-11-12",
+		InvoiceValue: 1000, DOReleaseDate: "not-a-date",
+	}); err == nil {
+		t.Fatalf("expected invalid DOReleaseDate to fail")
+	}
+	if _, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BAD-FLDATE", InvoiceDate: "2026-11-12",
+		InvoiceValue: 1000, FreightLinerPaidDate: "99-99-9999",
+	}); err == nil {
+		t.Fatalf("expected invalid FreightLinerPaidDate to fail")
 	}
 }

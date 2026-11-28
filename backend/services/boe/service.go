@@ -170,7 +170,14 @@ func (s *Service) Create(in models.BOEDetailInput) (models.BOEDetail, error) {
 	if err != nil {
 		return models.BOEDetail{}, err
 	}
-	_ = s.audit.RecordTableAudit("boe_details", id, "INSERT", sess.UserID, nil, created, nil)
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_details", id, "INSERT", sess.UserID, nil, created, nil)
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe.create", "boe_details", id, "SUCCESS", "INFO", map[string]any{
+			"beNumber": created.BENumber,
+			"beDate":   created.BEDate,
+			"boeStage": created.BOEStage,
+		})
+	}
 	return created, nil
 }
 
@@ -227,7 +234,15 @@ func (s *Service) Update(id string, in models.BOEDetailInput) (models.BOEDetail,
 	if err != nil {
 		return models.BOEDetail{}, err
 	}
-	_ = s.audit.RecordTableAudit("boe_details", cleanID, "UPDATE", sess.UserID, before, after, nil)
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_details", cleanID, "UPDATE", sess.UserID, before, after, nil)
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe.update", "boe_details", cleanID, "SUCCESS", "INFO", map[string]any{
+			"beNumber": after.BENumber,
+			"beDate":   after.BEDate,
+			"boeStage": after.BOEStage,
+			"dutyPaid": after.DutyPaid,
+		})
+	}
 	return after, nil
 }
 
@@ -250,7 +265,13 @@ func (s *Service) Delete(id string) error {
 	if _, err := s.db.Exec(`UPDATE boe_details SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL`, now, sess.UserID, strings.TrimSpace(id)); err != nil {
 		return err
 	}
-	_ = s.audit.RecordTableAudit("boe_details", id, "DELETE", sess.UserID, before, nil, map[string]any{"softDelete": true})
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_details", id, "DELETE", sess.UserID, before, nil, map[string]any{"softDelete": true})
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe.delete", "boe_details", id, "SUCCESS", "INFO", map[string]any{
+			"beNumber": before.BENumber,
+			"beDate":   before.BEDate,
+		})
+	}
 	return nil
 }
 
@@ -338,7 +359,15 @@ func (s *Service) ImportCSV(content string) (models.CSVImportResult, error) {
 			continue
 		}
 		res.ImportedRows++
-		_ = s.audit.RecordTableAudit("boe_details", id, "INSERT", sess.UserID, nil, map[string]any{"beNumber": beNo, "beDate": beDate}, nil)
+		if s.audit != nil {
+			_ = s.audit.RecordTableAudit("boe_details", id, "INSERT", sess.UserID, nil, map[string]any{"beNumber": beNo, "beDate": beDate}, nil)
+		}
+	}
+	if res.ImportedRows > 0 && s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe.import_csv", "boe_details", "", "SUCCESS", "INFO", map[string]any{
+			"importedRows": res.ImportedRows,
+			"skippedRows":  res.SkippedRows,
+		})
 	}
 	return res, nil
 }
@@ -422,7 +451,8 @@ func (s *Service) SaveAttachment(calcID, fileName string, content []byte) (model
 
 // SaveAttachmentWithCategory writes a categorized BOE attachment linked to a calculation and/or directly to a BOE detail.
 func (s *Service) SaveAttachmentWithCategory(calcID, boeID, docCategory, fileName string, content []byte) (models.BOEAttachment, error) {
-	if _, err := s.sec.RequirePermission(security.PermDataWrite); err != nil {
+	sess, err := s.sec.RequirePermission(security.PermDataWrite)
+	if err != nil {
 		return models.BOEAttachment{}, err
 	}
 	if s.attachmentsDir == "" {
@@ -506,7 +536,7 @@ func (s *Service) SaveAttachmentWithCategory(calcID, boeID, docCategory, fileNam
 		_ = os.Remove(fullPath)
 		return models.BOEAttachment{}, err
 	}
-	return models.BOEAttachment{
+	created := models.BOEAttachment{
 		ID:               attID,
 		BOECalculationID: cleanCalcID,
 		BOEID:            cleanBOEID,
@@ -514,7 +544,21 @@ func (s *Service) SaveAttachmentWithCategory(calcID, boeID, docCategory, fileNam
 		FileName:         baseName,
 		FilePath:         relPath,
 		UploadedAt:       now,
-	}, nil
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_attachments", attID, "INSERT", sess.UserID, nil, created, map[string]any{
+			"boeCalculationId": cleanCalcID,
+			"boeId":            cleanBOEID,
+			"docCategory":      normCategory,
+		})
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe_attachment.upload", "boe_attachments", attID, "SUCCESS", "INFO", map[string]any{
+			"boeCalculationId": cleanCalcID,
+			"boeId":            cleanBOEID,
+			"docCategory":      normCategory,
+			"fileName":         baseName,
+		})
+	}
+	return created, nil
 }
 
 // DeleteAttachment removes a BOE attachment DB record and underlying file after checking linked shipment freeze state.
@@ -549,6 +593,10 @@ func (s *Service) DeleteAttachment(id string) error {
 			"boeCalculationId": calcID,
 			"boeId":            boeID,
 		}, nil, nil)
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe_attachment.delete", "boe_attachments", cleanID, "SUCCESS", "INFO", map[string]any{
+			"boeCalculationId": calcID,
+			"boeId":            boeID,
+		})
 	}
 	return nil
 }

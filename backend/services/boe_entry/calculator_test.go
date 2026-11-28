@@ -866,4 +866,67 @@ func TestSaveCalculationAllowsAwaitingWhenDutyPaidZero(t *testing.T) {
 	if err != nil || sh2After.BOEID != matchBOE.ID {
 		t.Fatalf("expected sh2.BOEID synced to %s, got %+v err=%v", matchBOE.ID, sh2After, err)
 	}
+
+	// Verify audit_logs and user_activity_audit_logs recorded for SaveCalculation
+	var calcAuditCount, calcActivityCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'boe_calculations' AND row_id = ?`, saved2.ID).Scan(&calcAuditCount); err != nil || calcAuditCount < 1 {
+		t.Fatalf("expected audit_logs entry for boe_calculations %s, got %d err=%v", saved2.ID, calcAuditCount, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM user_activity_audit_logs WHERE entity_type = 'boe_calculation' AND entity_id = ? AND action_name = 'boe_calc.save'`, saved2.ID).Scan(&calcActivityCount); err != nil || calcActivityCount < 1 {
+		t.Fatalf("expected user_activity_audit_logs entry for boe_calculation %s, got %d err=%v", saved2.ID, calcActivityCount, err)
+	}
+
+	// Cross-shipment boe_calculations.boe_id conflict must block SaveCalculation even when other shipment.boe_id is NULL
+	orphanBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-ORPH-1", BEDate: "2026-11-21", Location: "INMAA4", DutyPaid: 0,
+	})
+	if err != nil {
+		t.Fatalf("create orphan BOE: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ?`, sh1.ID); err != nil {
+		t.Fatalf("clear sh1 boe_id: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE boe_calculations SET boe_id = ? WHERE id = ?`, orphanBOE.ID, saved1.ID); err != nil {
+		t.Fatalf("point saved1 calculation to orphanBOE: %v", err)
+	}
+	ctx2.Params.BOEID = orphanBOE.ID
+	if _, err := entrySvc.SaveCalculation(ctx2.Params); err == nil {
+		t.Fatalf("expected SaveCalculation to reject BOE already linked to sh1 via boe_calculations")
+	}
+
+	// Canonical sh.BOEID overrides stale boe_calculations.boe_id in LoadShipmentContext
+	newCanonicalBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-CANON-1", BEDate: "2026-11-22", Location: "INMAA4", DutyPaid: 0,
+	})
+	if err != nil {
+		t.Fatalf("create newCanonicalBOE: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ?`, newCanonicalBOE.ID, sh1.ID); err != nil {
+		t.Fatalf("set sh1 canonical boe_id: %v", err)
+	}
+	reloadedCtx1, err := entrySvc.LoadShipmentContext(sh1.ID)
+	if err != nil {
+		t.Fatalf("reload sh1 context: %v", err)
+	}
+	if reloadedCtx1.Params.BOEID != newCanonicalBOE.ID {
+		t.Fatalf("expected LoadShipmentContext to prefer canonical sh.BOEID %s over stale calc boe_id, got %q", newCanonicalBOE.ID, reloadedCtx1.Params.BOEID)
+	}
+
+	// Unlinking BOE (Params.BOEID = "") in SaveCalculation clears shipments.boe_id and resets Reconciled -> Awaiting BOE Data
+	unlinkCtx, err := entrySvc.LoadShipmentContext(sh2.ID)
+	if err != nil {
+		t.Fatalf("load sh2 context for unlink: %v", err)
+	}
+	unlinkCtx.Params.BOEID = ""
+	unlinkedSaved, err := entrySvc.SaveCalculation(unlinkCtx.Params)
+	if err != nil {
+		t.Fatalf("SaveCalculation with cleared BOEID failed: %v", err)
+	}
+	if unlinkedSaved.Status != "Awaiting BOE Data" {
+		t.Fatalf("expected unlinked SaveCalculation status 'Awaiting BOE Data', got %q", unlinkedSaved.Status)
+	}
+	sh2Unlinked, err := shipSvc.GetByID(sh2.ID)
+	if err != nil || sh2Unlinked.BOEID != "" {
+		t.Fatalf("expected sh2.BOEID cleared when unlinked via SaveCalculation, got %+v err=%v", sh2Unlinked, err)
+	}
 }

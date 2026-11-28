@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/validation"
 )
 
 // ShipmentRepository manages persistence for shipments, linked inspection views, and import logs.
@@ -266,45 +269,45 @@ func (r *ShipmentRepository) Create(in models.ShipmentInput) (models.Shipment, e
 		legacyDelivery = factoryDelivery
 	}
 
-	boeID := strings.TrimSpace(in.BOEID)
-	if boeID != "" {
-		if err := r.ensureBOEUnclaimed(boeID, id); err != nil {
-			return models.Shipment{}, err
-		}
-	}
-	doStatus := strings.ToUpper(strings.TrimSpace(in.DOStatus))
-	if doStatus == "" {
-		doStatus = "PENDING"
-	}
-	flStatus := strings.ToUpper(strings.TrimSpace(in.FreightLinerChargeStatus))
-	if flStatus == "" {
-		flStatus = "PENDING"
+	if err := NormalizeShipmentClearanceFields(&in, true); err != nil {
+		return models.Shipment{}, err
 	}
 
-	_, err := r.db.Exec(`
-		INSERT INTO shipments (
-			id, supplier_id, invoice_number, invoice_date, goods_category,
-			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
-			bl_awb_number, bl_awb_date, vessel_name, container_number, gross_weight_kg,
-			etd, eta, planned_etd, actual_etd, planned_eta, revised_eta, actual_eta,
-			vessel_discharge_date, customs_ooc_date, factory_delivery_date, empty_return_date,
-			boe_id, forwarder_name, cha_name, do_number, do_release_date,
-			do_status, freight_liner_charge_status, freight_liner_paid_date, freight_liner_notes,
-			status, date_of_delivery, is_frozen, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		id, in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
-		in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
-		nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
-		nullIfEmpty(legacyETD), nullIfEmpty(legacyETA), nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
-		nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
-		nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
-		nullIfEmpty(boeID), strings.TrimSpace(in.ForwarderName), strings.TrimSpace(in.CHAName),
-		strings.TrimSpace(in.DONumber), strings.TrimSpace(in.DOReleaseDate),
-		doStatus, flStatus, strings.TrimSpace(in.FreightLinerPaidDate), strings.TrimSpace(in.FreightLinerNotes),
-		in.Status, nullIfEmpty(legacyDelivery), now,
-	)
+	err := transactions.WithinTx(context.Background(), r.db, func(tx *sql.Tx) error {
+		if in.BOEID != "" {
+			if err := EnsureActiveBOEAvailable(tx, in.BOEID, id); err != nil {
+				return err
+			}
+		}
+		_, execErr := tx.Exec(`
+			INSERT INTO shipments (
+				id, supplier_id, invoice_number, invoice_date, goods_category,
+				invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+				bl_awb_number, bl_awb_date, vessel_name, container_number, gross_weight_kg,
+				etd, eta, planned_etd, actual_etd, planned_eta, revised_eta, actual_eta,
+				vessel_discharge_date, customs_ooc_date, factory_delivery_date, empty_return_date,
+				boe_id, forwarder_name, cha_name, do_number, do_release_date,
+				do_status, freight_liner_charge_status, freight_liner_paid_date, freight_liner_notes,
+				status, date_of_delivery, is_frozen, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+			id, in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
+			in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
+			nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
+			nullIfEmpty(legacyETD), nullIfEmpty(legacyETA), nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
+			nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
+			nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
+			nullIfEmpty(in.BOEID), in.ForwarderName, in.CHAName,
+			in.DONumber, in.DOReleaseDate,
+			in.DOStatus, in.FreightLinerChargeStatus, in.FreightLinerPaidDate, in.FreightLinerNotes,
+			in.Status, nullIfEmpty(legacyDelivery), now,
+		)
+		if execErr != nil {
+			return fmt.Errorf("insert shipment %s: %w", id, execErr)
+		}
+		return nil
+	})
 	if err != nil {
-		return models.Shipment{}, fmt.Errorf("insert shipment %s: %w", id, err)
+		return models.Shipment{}, err
 	}
 
 	crepo := NewContainerRepository(r.db)
@@ -365,73 +368,79 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 	}
 
 	cleanID := strings.TrimSpace(id)
-	boeID := strings.TrimSpace(in.BOEID)
-	if boeID != "" {
-		if err := r.ensureBOEUnclaimed(boeID, cleanID); err != nil {
-			return models.Shipment{}, err
-		}
+	if err := NormalizeShipmentClearanceFields(&in, false); err != nil {
+		return models.Shipment{}, err
 	}
-	doStatus := strings.ToUpper(strings.TrimSpace(in.DOStatus))
-	flStatus := strings.ToUpper(strings.TrimSpace(in.FreightLinerChargeStatus))
 
-	res, err := r.db.Exec(`
-		UPDATE shipments SET
-			supplier_id = ?,
-			invoice_number = ?,
-			invoice_date = ?,
-			goods_category = ?,
-			invoice_value = ?,
-			invoice_currency = ?,
-			incoterm = ?,
-			shipment_mode = ?,
-			shipment_type = ?,
-			bl_awb_number = ?,
-			bl_awb_date = ?,
-			vessel_name = ?,
-			container_number = ?,
-			gross_weight_kg = ?,
-			etd = ?,
-			eta = ?,
-			planned_etd = ?,
-			actual_etd = ?,
-			planned_eta = ?,
-			revised_eta = ?,
-			actual_eta = ?,
-			vessel_discharge_date = ?,
-			customs_ooc_date = ?,
-			factory_delivery_date = ?,
-			empty_return_date = ?,
-			boe_id = COALESCE(NULLIF(?, ''), boe_id),
-			forwarder_name = COALESCE(NULLIF(?, ''), forwarder_name),
-			cha_name = COALESCE(NULLIF(?, ''), cha_name),
-			do_number = COALESCE(NULLIF(?, ''), do_number),
-			do_release_date = COALESCE(NULLIF(?, ''), do_release_date),
-			do_status = COALESCE(NULLIF(?, ''), NULLIF(do_status, ''), 'PENDING'),
-			freight_liner_charge_status = COALESCE(NULLIF(?, ''), NULLIF(freight_liner_charge_status, ''), 'PENDING'),
-			freight_liner_paid_date = COALESCE(NULLIF(?, ''), freight_liner_paid_date),
-			freight_liner_notes = COALESCE(NULLIF(?, ''), freight_liner_notes),
-			status = ?,
-			date_of_delivery = ?
-		WHERE id = ? AND deleted_at IS NULL`,
-		in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
-		in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
-		nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
-		nullIfEmpty(legacyETD), nullIfEmpty(legacyETA),
-		nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
-		nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
-		nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
-		boeID, strings.TrimSpace(in.ForwarderName), strings.TrimSpace(in.CHAName),
-		strings.TrimSpace(in.DONumber), strings.TrimSpace(in.DOReleaseDate),
-		doStatus, flStatus, strings.TrimSpace(in.FreightLinerPaidDate), strings.TrimSpace(in.FreightLinerNotes),
-		in.Status, nullIfEmpty(legacyDelivery),
-		cleanID,
-	)
+	err := transactions.WithinTx(context.Background(), r.db, func(tx *sql.Tx) error {
+		if in.BOEID != "" {
+			if err := EnsureActiveBOEAvailable(tx, in.BOEID, cleanID); err != nil {
+				return err
+			}
+		}
+		res, execErr := tx.Exec(`
+			UPDATE shipments SET
+				supplier_id = ?,
+				invoice_number = ?,
+				invoice_date = ?,
+				goods_category = ?,
+				invoice_value = ?,
+				invoice_currency = ?,
+				incoterm = ?,
+				shipment_mode = ?,
+				shipment_type = ?,
+				bl_awb_number = ?,
+				bl_awb_date = ?,
+				vessel_name = ?,
+				container_number = ?,
+				gross_weight_kg = ?,
+				etd = ?,
+				eta = ?,
+				planned_etd = ?,
+				actual_etd = ?,
+				planned_eta = ?,
+				revised_eta = ?,
+				actual_eta = ?,
+				vessel_discharge_date = ?,
+				customs_ooc_date = ?,
+				factory_delivery_date = ?,
+				empty_return_date = ?,
+				boe_id = COALESCE(NULLIF(?, ''), boe_id),
+				forwarder_name = COALESCE(NULLIF(?, ''), forwarder_name),
+				cha_name = COALESCE(NULLIF(?, ''), cha_name),
+				do_number = COALESCE(NULLIF(?, ''), do_number),
+				do_release_date = COALESCE(NULLIF(?, ''), do_release_date),
+				do_status = COALESCE(NULLIF(?, ''), NULLIF(do_status, ''), 'PENDING'),
+				freight_liner_charge_status = COALESCE(NULLIF(?, ''), NULLIF(freight_liner_charge_status, ''), 'PENDING'),
+				freight_liner_paid_date = COALESCE(NULLIF(?, ''), freight_liner_paid_date),
+				freight_liner_notes = COALESCE(NULLIF(?, ''), freight_liner_notes),
+				status = ?,
+				date_of_delivery = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
+			in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
+			nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
+			nullIfEmpty(legacyETD), nullIfEmpty(legacyETA),
+			nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
+			nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
+			nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
+			in.BOEID, in.ForwarderName, in.CHAName,
+			in.DONumber, in.DOReleaseDate,
+			in.DOStatus, in.FreightLinerChargeStatus, in.FreightLinerPaidDate, in.FreightLinerNotes,
+			in.Status, nullIfEmpty(legacyDelivery),
+			cleanID,
+		)
+		if execErr != nil {
+			return fmt.Errorf("update shipment %s: %w", id, execErr)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return fmt.Errorf("shipment %q not found", id)
+		}
+		return nil
+	})
 	if err != nil {
-		return models.Shipment{}, fmt.Errorf("update shipment %s: %w", id, err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return models.Shipment{}, fmt.Errorf("shipment %q not found", id)
+		return models.Shipment{}, err
 	}
 	return r.GetByID(id)
 }
@@ -486,6 +495,8 @@ func (r *ShipmentRepository) UpdateReadyForDelivery(referenceDate string) (int64
 		      WHERE bc.shipment_id = shipments.id
 		        AND bc.deleted_at IS NULL
 		        AND bd.deleted_at IS NULL
+		        AND COALESCE(bd.duty_paid, 0) > 0
+		        AND bc.status != 'Awaiting BOE Data'
 		        AND date(bd.be_date, '+7 days') <= date(?)
 		  )`, referenceDate)
 	if err != nil {
@@ -605,14 +616,90 @@ func scanShipmentRow(row rowScanner, sh *models.Shipment) error {
 	)
 }
 
-func (r *ShipmentRepository) ensureBOEUnclaimed(boeID, selfShipmentID string) error {
+// RowQuerier abstracts *sql.DB and *sql.Tx for shared validation queries.
+type RowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+var (
+	allowedDOStatuses = map[string]bool{
+		"PENDING":      true,
+		"HOLD_CHARGES": true,
+		"RELEASED":     true,
+		"NOT_REQUIRED": true,
+	}
+	allowedFreightLinerStatuses = map[string]bool{
+		"PENDING":      true,
+		"PAID":         true,
+		"NOT_REQUIRED": true,
+	}
+)
+
+// NormalizeShipmentClearanceFields validates and normalizes DO, forwarder/CHA, and freight/liner fields on ShipmentInput.
+func NormalizeShipmentClearanceFields(in *models.ShipmentInput, defaultPending bool) error {
+	in.BOEID = strings.TrimSpace(in.BOEID)
+	in.ForwarderName = strings.TrimSpace(in.ForwarderName)
+	in.CHAName = strings.TrimSpace(in.CHAName)
+	in.DONumber = strings.TrimSpace(in.DONumber)
+	in.FreightLinerNotes = strings.TrimSpace(in.FreightLinerNotes)
+
+	for _, ptr := range []*string{&in.DOReleaseDate, &in.FreightLinerPaidDate} {
+		norm, err := validation.NormalizeDate(*ptr)
+		if err != nil {
+			return err
+		}
+		*ptr = norm
+	}
+
+	in.DOStatus = strings.ToUpper(strings.TrimSpace(in.DOStatus))
+	if in.DOStatus == "" {
+		if defaultPending {
+			in.DOStatus = "PENDING"
+		}
+	} else if !allowedDOStatuses[in.DOStatus] {
+		return fmt.Errorf("invalid doStatus %q (expected PENDING, HOLD_CHARGES, RELEASED, or NOT_REQUIRED)", in.DOStatus)
+	}
+
+	in.FreightLinerChargeStatus = strings.ToUpper(strings.TrimSpace(in.FreightLinerChargeStatus))
+	if in.FreightLinerChargeStatus == "" {
+		if defaultPending {
+			in.FreightLinerChargeStatus = "PENDING"
+		}
+	} else if !allowedFreightLinerStatuses[in.FreightLinerChargeStatus] {
+		return fmt.Errorf("invalid freightLinerChargeStatus %q (expected PENDING, PAID, or NOT_REQUIRED)", in.FreightLinerChargeStatus)
+	}
+	return nil
+}
+
+// EnsureActiveBOEAvailable verifies boeID exists in active boe_details and is not linked to another active shipment
+// either directly via shipments.boe_id or via active boe_calculations.boe_id.
+func EnsureActiveBOEAvailable(q RowQuerier, boeID, selfShipmentID string) error {
+	var boeExists int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM boe_details WHERE id = ? AND deleted_at IS NULL`, boeID).Scan(&boeExists); err != nil {
+		return err
+	}
+	if boeExists == 0 {
+		return fmt.Errorf("active BOE %q not found", boeID)
+	}
+
 	var ownerID string
-	err := r.db.QueryRow(`
+	err := q.QueryRow(`
 		SELECT id FROM shipments
 		WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
 		LIMIT 1`, boeID, selfShipmentID).Scan(&ownerID)
 	if err == nil && ownerID != "" {
 		return fmt.Errorf("BOE %q is already linked to shipment %s", boeID, ownerID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	err = q.QueryRow(`
+		SELECT shipment_id FROM boe_calculations
+		WHERE boe_id = ? AND shipment_id <> ? AND deleted_at IS NULL
+		LIMIT 1`, boeID, selfShipmentID).Scan(&ownerID)
+	if err == nil && ownerID != "" {
+		return fmt.Errorf("BOE %q is already linked to shipment %s via BOE calculation", boeID, ownerID)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err

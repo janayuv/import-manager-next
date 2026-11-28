@@ -269,3 +269,58 @@ func TestSaveAttachmentWithCategoryAndBOEID(t *testing.T) {
 		t.Fatalf("unexpected attachment list: %+v", list)
 	}
 }
+
+func TestBOEAuditLogsAndUserActivityRecorded(t *testing.T) {
+	boeSvc, _, _, db := setupBOETestEnv(t)
+
+	boeRec, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber:      "BE-AUD-1",
+		BEDate:        "2026-11-24",
+		Location:      "INMAA4",
+		BOEStage:      "FIRST_COPY",
+		FirstCopyDate: "2026-11-24",
+	})
+	if err != nil {
+		t.Fatalf("create BOE: %v", err)
+	}
+
+	if _, err := boeSvc.Update(boeRec.ID, models.BOEDetailInput{
+		BENumber:      "BE-AUD-1",
+		BEDate:        "2026-11-24",
+		Location:      "INMAA4",
+		BOEStage:      "FINAL_COPY",
+		FinalCopyDate: "2026-11-25",
+		OOCDate:       "2026-11-25",
+		DutyPaid:      12000,
+	}); err != nil {
+		t.Fatalf("update BOE: %v", err)
+	}
+
+	att, err := boeSvc.SaveAttachmentWithCategory("", boeRec.ID, "FIRST_COPY", "audit_first.pdf", []byte("%PDF-1.4 audit"))
+	if err != nil {
+		t.Fatalf("SaveAttachmentWithCategory: %v", err)
+	}
+	if err := boeSvc.DeleteAttachment(att.ID); err != nil {
+		t.Fatalf("DeleteAttachment: %v", err)
+	}
+
+	var tableAuditCount int
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM audit_logs
+		WHERE (table_name = 'boe_details' AND row_id = ? AND action IN ('INSERT', 'UPDATE'))
+		   OR (table_name = 'boe_attachments' AND row_id = ? AND action IN ('INSERT', 'DELETE'))`,
+		boeRec.ID, att.ID,
+	).Scan(&tableAuditCount); err != nil || tableAuditCount != 4 {
+		t.Fatalf("expected 4 audit_logs rows for BOE create/update + attachment insert/delete, got %d (err=%v)", tableAuditCount, err)
+	}
+
+	var activityCount int
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM user_activity_audit_logs
+		WHERE (entity_id = ? AND action_name IN ('boe.create', 'boe.update'))
+		   OR (entity_id = ? AND action_name IN ('boe_attachment.upload', 'boe_attachment.delete'))`,
+		boeRec.ID, att.ID,
+	).Scan(&activityCount); err != nil || activityCount != 4 {
+		t.Fatalf("expected 4 user_activity_audit_logs rows for BOE create/update + attachment upload/delete, got %d (err=%v)", activityCount, err)
+	}
+}

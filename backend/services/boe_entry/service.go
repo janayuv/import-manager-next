@@ -86,9 +86,10 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 		var result models.BOECalculationResult
 		if json.Unmarshal([]byte(formJSON), &params) == nil && json.Unmarshal([]byte(resJSON), &result) == nil {
 			params.ID = calcID
-			params.BOEID = boeID
-			if params.BOEID == "" && sh.BOEID != "" {
+			if sh.BOEID != "" {
 				params.BOEID = sh.BOEID
+			} else {
+				params.BOEID = boeID
 			}
 			params.Status = status
 			if len(params.LineItems) == 0 {
@@ -603,14 +604,8 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		if err != nil {
 			return models.BOECalculationSummary{}, err
 		}
-		var conflictShipmentID string
-		if qErr := s.db.QueryRow(`
-			SELECT id FROM shipments
-			WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
-			LIMIT 1`, boeID, sh.ID).Scan(&conflictShipmentID); qErr == nil && conflictShipmentID != "" {
-			return models.BOECalculationSummary{}, fmt.Errorf("save blocked: BOE %q is already linked to shipment %s", boeID, conflictShipmentID)
-		} else if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
-			return models.BOECalculationSummary{}, qErr
+		if err := repositories.EnsureActiveBOEAvailable(s.db, boeID, sh.ID); err != nil {
+			return models.BOECalculationSummary{}, fmt.Errorf("save blocked: %w", err)
 		}
 		if dutyPaid > 0 {
 			paidRound := math.Round(dutyPaid)
@@ -637,7 +632,7 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		} else if reconStatus == "" || reconStatus == "Reconciled" || reconStatus == "Awaiting BOE Data" {
 			reconStatus = "Awaiting BOE Data"
 		}
-	} else if reconStatus == "" {
+	} else if reconStatus == "" || reconStatus == "Reconciled" {
 		reconStatus = "Awaiting BOE Data"
 	}
 	if !allowedReconStatuses[reconStatus] {
@@ -721,18 +716,16 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 			}
 		}
 
-		// Sync 1:1 shipments.boe_id when a BOE is linked
+		// Sync 1:1 shipments.boe_id (setting when linked, clearing when explicitly unlinked)
 		if boeID != "" {
-			var conflictShipmentID string
-			if qErr := tx.QueryRow(`
-				SELECT id FROM shipments
-				WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
-				LIMIT 1`, boeID, sh.ID).Scan(&conflictShipmentID); qErr == nil && conflictShipmentID != "" {
-				return fmt.Errorf("BOE %q is already linked to shipment %s", boeID, conflictShipmentID)
-			} else if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
-				return qErr
+			if bErr := repositories.EnsureActiveBOEAvailable(tx, boeID, sh.ID); bErr != nil {
+				return bErr
 			}
 			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ? AND deleted_at IS NULL`, boeID, sh.ID); bErr != nil {
+				return bErr
+			}
+		} else {
+			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ? AND deleted_at IS NULL`, sh.ID); bErr != nil {
 				return bErr
 			}
 		}
@@ -757,10 +750,17 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 	if boeID != "" && dutyPaid > 0 {
 		_, _ = s.shipRepo.UpdateReadyForDelivery("")
 	}
-	_ = s.audit.RecordTableAudit("boe_calculations", calcID, "UPSERT", sess.UserID, nil, result, map[string]any{
-		"shipmentId": sh.ID,
-		"boeId":      boeID,
-	})
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_calculations", calcID, "UPSERT", sess.UserID, nil, result, map[string]any{
+			"shipmentId": sh.ID,
+			"boeId":      boeID,
+		})
+		_ = s.audit.RecordUserActivity(sess.UserID, "boe_calc.save", "boe_calculation", calcID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId": sh.ID,
+			"boeId":      boeID,
+			"status":     reconStatus,
+		})
+	}
 
 	return models.BOECalculationSummary{
 		ID:               calcID,
