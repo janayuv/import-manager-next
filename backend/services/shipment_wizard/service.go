@@ -60,13 +60,6 @@ var canonicalActivities = []activityDef{
 var (
 	validMilestones = buildMilestoneMap()
 	validActivities = buildActivityMap()
-	validStatuses   = map[string]bool{
-		models.WizardStatusPending:    true,
-		models.WizardStatusInProgress: true,
-		models.WizardStatusCompleted:  true,
-		models.WizardStatusOptional:   true,
-		models.WizardStatusBlocked:    true,
-	}
 )
 
 func buildMilestoneMap() map[string]milestoneDef {
@@ -134,19 +127,19 @@ type workflowRow struct {
 }
 
 type persistedActivityRow struct {
-	ID             string
-	WorkflowID     string
-	ShipmentID     string
-	MilestoneKey   string
-	ActivityCode   string
-	Status         string
-	IsStatusPinned bool
-	BlockerReason  string
-	Notes          string
-	CompletedAt    string
-	CompletedBy    string
-	UpdatedAt      string
-	UpdatedBy      string
+	ID             string `json:"id"`
+	WorkflowID     string `json:"workflowId"`
+	ShipmentID     string `json:"shipmentId"`
+	MilestoneKey   string `json:"milestoneKey"`
+	ActivityCode   string `json:"activityCode"`
+	Status         string `json:"status"`
+	IsStatusPinned bool   `json:"isStatusPinned"`
+	BlockerReason  string `json:"blockerReason"`
+	Notes          string `json:"notes"`
+	CompletedAt    string `json:"completedAt"`
+	CompletedBy    string `json:"completedBy"`
+	UpdatedAt      string `json:"updatedAt"`
+	UpdatedBy      string `json:"updatedBy"`
 }
 
 type canonicalSnapshot struct {
@@ -209,6 +202,26 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 	if err != nil {
 		return nil, err
 	}
+	paymentsByShip, paidByShip, err := s.loadPaymentsGrouped("")
+	if err != nil {
+		return nil, err
+	}
+	boeDetailsByID, latestCalcByShip, calcBOEByID, err := s.loadAllBOEsAndCalcs()
+	if err != nil {
+		return nil, err
+	}
+	attByBOE, attByCalc, err := s.loadAllBOEAttachments(calcBOEByID)
+	if err != nil {
+		return nil, err
+	}
+	containersByShip, err := s.loadAllContainersByShipment()
+	if err != nil {
+		return nil, err
+	}
+	expensesByShip, totalPaiseByShip, err := s.loadExpensesGrouped("")
+	if err != nil {
+		return nil, err
+	}
 
 	searchLower := strings.ToLower(strings.TrimSpace(filter.Search))
 	statusFilter := normalizeQueueStatusFilter(filter.Status)
@@ -225,10 +238,19 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 			continue
 		}
 
-		snap, err := s.loadCanonicalSnapshot(sh, invoicesByShip[sh.ID])
-		if err != nil {
-			return nil, err
-		}
+		snap := buildSnapshotFromBatch(
+			sh,
+			invoicesByShip[sh.ID],
+			paymentsByShip[sh.ID],
+			paidByShip[sh.ID],
+			boeDetailsByID,
+			latestCalcByShip[sh.ID],
+			attByBOE,
+			attByCalc,
+			containersByShip[sh.ID],
+			expensesByShip[sh.ID],
+			totalPaiseByShip[sh.ID],
+		)
 
 		reconciled := reconcileActivities(sh, wf.ID, activitiesByShip[sh.ID], snap)
 		milestones := buildMilestones(reconciled)
@@ -499,16 +521,29 @@ func (s *Service) SetActivityStatus(req models.SetWizardActivityStatusRequest) (
 
 	cleanShipID := strings.TrimSpace(req.ShipmentID)
 	normCode := strings.ToUpper(strings.TrimSpace(req.ActivityCode))
-	if _, ok := validActivities[normCode]; !ok {
+	actDef, ok := validActivities[normCode]
+	if !ok {
 		return models.ShipmentWizardState{}, fmt.Errorf("invalid activityCode %q", req.ActivityCode)
 	}
 
 	normStatus := strings.ToUpper(strings.TrimSpace(req.Status))
-	if req.Unpin && normStatus == "" {
+	if req.Unpin {
+		if normStatus != "" && normStatus != models.WizardStatusPending && normStatus != models.WizardStatusInProgress {
+			return models.ShipmentWizardState{}, fmt.Errorf("invalid activity status %q when unpinning (expected empty or PENDING)", req.Status)
+		}
 		normStatus = models.WizardStatusPending
-	}
-	if !validStatuses[normStatus] {
-		return models.ShipmentWizardState{}, fmt.Errorf("invalid activity status %q", req.Status)
+	} else {
+		if normCode == models.WizardActivityShipmentFreeze {
+			return models.ShipmentWizardState{}, errors.New("shipment freeze state must be changed via FreezeShipment")
+		}
+		if actDef.IsInformational {
+			return models.ShipmentWizardState{}, fmt.Errorf("activity %s is informational-only and cannot be pinned", normCode)
+		}
+		switch normStatus {
+		case models.WizardStatusOptional, models.WizardStatusBlocked, models.WizardStatusCompleted:
+		default:
+			return models.ShipmentWizardState{}, fmt.Errorf("invalid pin status %q (expected OPTIONAL, BLOCKED, or COMPLETED; use unpin=true to revert)", req.Status)
+		}
 	}
 
 	sh, err := s.shipRepo.GetByID(cleanShipID)
@@ -519,13 +554,7 @@ func (s *Service) SetActivityStatus(req models.SetWizardActivityStatusRequest) (
 		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
 	}
 
-	if normCode == models.WizardActivityShipmentFreeze && !req.Unpin &&
-		(normStatus == models.WizardStatusCompleted || normStatus == models.WizardStatusOptional) {
-		return models.ShipmentWizardState{}, errors.New("shipment freeze state must be changed via FreezeShipment")
-	}
-
 	blockerReason := strings.TrimSpace(req.BlockerReason)
-	notes := strings.TrimSpace(req.Notes)
 	if !req.Unpin && normStatus == models.WizardStatusBlocked && blockerReason == "" {
 		return models.ShipmentWizardState{}, errors.New("blockerReason is required when marking an activity BLOCKED")
 	}
@@ -540,10 +569,14 @@ func (s *Service) SetActivityStatus(req models.SetWizardActivityStatusRequest) (
 		before := persisted[normCode]
 		actID = before.ID
 
+		notes := before.Notes
+		if req.Notes != nil {
+			notes = strings.TrimSpace(*req.Notes)
+		}
+
 		isPinned := 0
-		var compAt, compBy any
-		storedReason := ""
-		if !req.Unpin && (normStatus == models.WizardStatusOptional || normStatus == models.WizardStatusBlocked || normStatus == models.WizardStatusCompleted) {
+		var compAt, compBy, storedReason string
+		if !req.Unpin {
 			isPinned = 1
 			if normStatus == models.WizardStatusBlocked {
 				storedReason = blockerReason
@@ -560,21 +593,28 @@ func (s *Service) SetActivityStatus(req models.SetWizardActivityStatusRequest) (
 			    completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?
 			WHERE id = ? AND deleted_at IS NULL`,
 			normStatus, isPinned, nullIfBlank(storedReason), nullIfBlank(notes),
-			compAt, compBy, now, sess.UserID, before.ID,
+			nullIfBlank(compAt), nullIfBlank(compBy), now, sess.UserID, before.ID,
 		); uErr != nil {
 			return fmt.Errorf("update activity %s: %w", normCode, uErr)
 		}
 
 		if s.audit != nil {
-			afterObj := map[string]any{
-				"shipmentId":     sh.ID,
-				"activityCode":   normCode,
-				"status":         normStatus,
-				"isStatusPinned": isPinned == 1,
-				"blockerReason":  storedReason,
-				"notes":          notes,
+			after := persistedActivityRow{
+				ID:             before.ID,
+				WorkflowID:     before.WorkflowID,
+				ShipmentID:     before.ShipmentID,
+				MilestoneKey:   before.MilestoneKey,
+				ActivityCode:   before.ActivityCode,
+				Status:         normStatus,
+				IsStatusPinned: isPinned == 1,
+				BlockerReason:  storedReason,
+				Notes:          notes,
+				CompletedAt:    compAt,
+				CompletedBy:    compBy,
+				UpdatedAt:      now,
+				UpdatedBy:      sess.UserID,
 			}
-			if aErr := s.audit.RecordTableAuditTx(tx, "shipment_clearance_activities", before.ID, "UPDATE", sess.UserID, before, afterObj, nil); aErr != nil {
+			if aErr := s.audit.RecordTableAuditTx(tx, "shipment_clearance_activities", before.ID, "UPDATE", sess.UserID, before, after, nil); aErr != nil {
 				return aErr
 			}
 		}
@@ -862,7 +902,7 @@ func (s *Service) loadCanonicalSnapshot(sh models.Shipment, invRefs []models.Wiz
 	snap.Payments = payments
 	snap.SupplierPaid = paidTotal
 
-	boeRef, calcID, err := s.loadShipmentBOE(sh)
+	boeRef, calcID, calcBOEID, err := s.loadShipmentBOE(sh)
 	if err != nil {
 		return canonicalSnapshot{}, err
 	}
@@ -872,7 +912,7 @@ func (s *Service) loadCanonicalSnapshot(sh models.Shipment, invRefs []models.Wiz
 	if boeRef != nil && boeRef.BOEID != "" {
 		boeID = boeRef.BOEID
 	}
-	attachments, err := s.loadShipmentBOEAttachments(boeID, calcID)
+	attachments, err := s.loadShipmentBOEAttachments(boeID, calcID, calcBOEID)
 	if err != nil {
 		return canonicalSnapshot{}, err
 	}
@@ -897,98 +937,209 @@ func (s *Service) loadCanonicalSnapshot(sh models.Shipment, invRefs []models.Wiz
 	return snap, nil
 }
 
+type boeCalcRow struct {
+	ID         string
+	ShipmentID string
+	BOEID      string
+	Status     string
+	FormJSON   string
+	ResultJSON string
+}
+
+type boeDetailRow struct {
+	ID                   string
+	BENumber             string
+	BEDate               string
+	Location             string
+	TotalAssessmentValue float64
+	DutyAmount           float64
+	PaymentDate          string
+	DutyPaid             float64
+	ChallanNumber        string
+	RefID                string
+	TransactionID        string
+	BOEStage             string
+	FirstCopyDate        string
+	FinalCopyDate        string
+	OOCDate              string
+}
+
+func buildSnapshotFromBatch(
+	sh models.Shipment,
+	invRefs []models.WizardInvoiceRef,
+	payments []models.WizardPaymentRef,
+	paidTotal float64,
+	boeDetailsByID map[string]boeDetailRow,
+	latestCalc boeCalcRow,
+	attByBOE map[string][]models.BOEAttachment,
+	attByCalc map[string][]models.BOEAttachment,
+	containers []models.ShipmentContainer,
+	expenses []models.WizardExpenseRef,
+	totalExpensesPaise int64,
+) canonicalSnapshot {
+	if invRefs == nil {
+		invRefs = []models.WizardInvoiceRef{}
+	}
+	if payments == nil {
+		payments = []models.WizardPaymentRef{}
+	}
+	if containers == nil {
+		containers = []models.ShipmentContainer{}
+	}
+	if expenses == nil {
+		expenses = []models.WizardExpenseRef{}
+	}
+
+	var calcPtr *boeCalcRow
+	if latestCalc.ID != "" {
+		calcCopy := latestCalc
+		calcPtr = &calcCopy
+	}
+	targetBOEID := strings.TrimSpace(sh.BOEID)
+	if targetBOEID == "" && calcPtr != nil {
+		targetBOEID = strings.TrimSpace(calcPtr.BOEID)
+	}
+	var detailPtr *boeDetailRow
+	if targetBOEID != "" {
+		if d, ok := boeDetailsByID[targetBOEID]; ok {
+			detailCopy := d
+			detailPtr = &detailCopy
+		}
+	}
+	boeRef := assembleWizardBOERef(calcPtr, detailPtr)
+
+	resolvedBOEID := ""
+	if boeRef != nil {
+		resolvedBOEID = boeRef.BOEID
+	}
+	attachments := mergeAttachments(attByBOE[resolvedBOEID], attByCalc[latestCalc.ID])
+
+	return canonicalSnapshot{
+		Shipment:           sh,
+		Invoices:           invRefs,
+		Payments:           payments,
+		SupplierPaid:       paidTotal,
+		BOE:                boeRef,
+		BOEAttachments:     attachments,
+		Containers:         containers,
+		Expenses:           expenses,
+		TotalExpensesPaise: totalExpensesPaise,
+	}
+}
+
 func (s *Service) loadShipmentPayments(shipmentID string) ([]models.WizardPaymentRef, float64, error) {
-	rows, err := s.db.Query(`
+	grouped, paidMap, err := s.loadPaymentsGrouped(shipmentID)
+	if err != nil {
+		return nil, 0, err
+	}
+	list := grouped[shipmentID]
+	if list == nil {
+		list = []models.WizardPaymentRef{}
+	}
+	return list, paidMap[shipmentID], nil
+}
+
+func (s *Service) loadPaymentsGrouped(shipmentID string) (map[string][]models.WizardPaymentRef, map[string]float64, error) {
+	cleanID := strings.TrimSpace(shipmentID)
+	query := `
 		SELECT pa.id, pa.payment_id, p.voucher_number, p.payment_date, p.payment_type,
 		       p.payment_mode, p.currency, COALESCE(p.reference_number, ''), p.status,
 		       COALESCE(pa.po_id, ''), COALESCE(po.po_number, ''),
 		       COALESCE(pa.invoice_id, ''), COALESCE(pa.shipment_id, ''),
+		       COALESCE(inv.shipment_id, ''),
 		       pa.gross_amount, pa.advance_adjusted, pa.deductions, pa.net_paid_amount
 		FROM payment_allocations pa
 		JOIN payments p ON p.id = pa.payment_id
 		LEFT JOIN purchase_orders po ON po.id = pa.po_id AND po.deleted_at IS NULL
+		LEFT JOIN invoices inv ON inv.id = pa.invoice_id AND inv.deleted_at IS NULL
 		WHERE p.deleted_at IS NULL
-		  AND UPPER(COALESCE(p.status, '')) != 'CANCELLED'
-		  AND (
-		      pa.shipment_id = ?
-		      OR pa.invoice_id IN (
-		          SELECT id FROM invoices WHERE shipment_id = ? AND deleted_at IS NULL
-		      )
-		  )
-		ORDER BY p.payment_date DESC, p.voucher_number DESC, pa.id ASC`,
-		shipmentID, shipmentID,
-	)
+		  AND UPPER(COALESCE(p.status, '')) != 'CANCELLED'`
+	var args []any
+	if cleanID != "" {
+		query += ` AND (pa.shipment_id = ? OR inv.shipment_id = ?)`
+		args = append(args, cleanID, cleanID)
+	} else {
+		query += ` AND (COALESCE(pa.shipment_id, '') != '' OR COALESCE(inv.shipment_id, '') != '')`
+	}
+	query += ` ORDER BY p.payment_date DESC, p.voucher_number DESC, pa.id ASC`
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("query payment allocations for shipment %s: %w", shipmentID, err)
+		return nil, nil, fmt.Errorf("query payment allocations: %w", err)
 	}
 	defer rows.Close()
 
-	out := make([]models.WizardPaymentRef, 0)
-	var processedTotal float64
+	grouped := make(map[string][]models.WizardPaymentRef)
+	paidTotals := make(map[string]float64)
+	seen := make(map[string]map[string]bool)
+
+	addForShip := func(sid string, ref models.WizardPaymentRef) {
+		if sid == "" {
+			return
+		}
+		if seen[sid] == nil {
+			seen[sid] = make(map[string]bool)
+		}
+		if seen[sid][ref.AllocationID] {
+			return
+		}
+		seen[sid][ref.AllocationID] = true
+		grouped[sid] = append(grouped[sid], ref)
+		if strings.EqualFold(strings.TrimSpace(ref.PaymentStatus), "PROCESSED") {
+			paidTotals[sid] += ref.GrossAmount
+		}
+	}
+
 	for rows.Next() {
 		var p models.WizardPaymentRef
+		var invShipID string
 		if err := rows.Scan(
 			&p.AllocationID, &p.PaymentID, &p.VoucherNumber, &p.PaymentDate, &p.PaymentType,
 			&p.PaymentMode, &p.Currency, &p.ReferenceNumber, &p.PaymentStatus,
-			&p.POID, &p.PONumber, &p.InvoiceID, &p.ShipmentID,
+			&p.POID, &p.PONumber, &p.InvoiceID, &p.ShipmentID, &invShipID,
 			&p.GrossAmount, &p.AdvanceAdjusted, &p.Deductions, &p.NetPaidAmount,
 		); err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
-		if strings.EqualFold(strings.TrimSpace(p.PaymentStatus), "PROCESSED") {
-			processedTotal += p.GrossAmount
+		if cleanID != "" {
+			addForShip(cleanID, p)
+		} else {
+			addForShip(strings.TrimSpace(p.ShipmentID), p)
+			addForShip(strings.TrimSpace(invShipID), p)
 		}
-		out = append(out, p)
 	}
-	return out, math.Round(processedTotal*100) / 100, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for sid, total := range paidTotals {
+		paidTotals[sid] = math.Round(total*100) / 100
+	}
+	return grouped, paidTotals, nil
 }
 
-func (s *Service) loadShipmentBOE(sh models.Shipment) (*models.WizardBOERef, string, error) {
-	var calcID, calcBOEID, calcStatus, formJSON, resJSON string
+func (s *Service) loadShipmentBOE(sh models.Shipment) (*models.WizardBOERef, string, string, error) {
+	var calc boeCalcRow
 	err := s.db.QueryRow(`
-		SELECT id, COALESCE(boe_id, ''), status, form_values_json, calculation_result_json
+		SELECT id, shipment_id, COALESCE(boe_id, ''), status, form_values_json, calculation_result_json
 		FROM boe_calculations
 		WHERE shipment_id = ? AND deleted_at IS NULL
 		ORDER BY created_at DESC, id DESC
-		LIMIT 1`, sh.ID).Scan(&calcID, &calcBOEID, &calcStatus, &formJSON, &resJSON)
-	hasCalc := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", fmt.Errorf("query boe_calculations for shipment %s: %w", sh.ID, err)
+		LIMIT 1`, sh.ID).Scan(&calc.ID, &calc.ShipmentID, &calc.BOEID, &calc.Status, &calc.FormJSON, &calc.ResultJSON)
+	var calcPtr *boeCalcRow
+	if err == nil {
+		calcPtr = &calc
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, "", "", fmt.Errorf("query boe_calculations for shipment %s: %w", sh.ID, err)
 	}
 
 	targetBOEID := strings.TrimSpace(sh.BOEID)
-	if targetBOEID == "" {
-		targetBOEID = strings.TrimSpace(calcBOEID)
+	if targetBOEID == "" && calcPtr != nil {
+		targetBOEID = strings.TrimSpace(calcPtr.BOEID)
 	}
 
-	if targetBOEID == "" && !hasCalc {
-		return nil, "", nil
-	}
-
-	ref := &models.WizardBOERef{
-		BOEID:             targetBOEID,
-		CalculationID:     calcID,
-		CalculationStatus: calcStatus,
-		HasCalculation:    hasCalc,
-	}
-
-	if hasCalc {
-		var params models.BOECalcParams
-		if json.Unmarshal([]byte(formJSON), &params) == nil {
-			ref.ExchangeRate = params.ExchangeRate
-			ref.FreightCost = params.FreightCost
-			ref.EXWCost = params.EXWCost
-			ref.Interest = params.Interest
-		}
-		var result models.BOECalculationResult
-		if json.Unmarshal([]byte(resJSON), &result) == nil {
-			ref.AssessableTotal = result.TotalAssessableValue
-			ref.CustomsDutyTotal = result.CustomsDutyTotal
-			ref.CashCustomsDutyTotal = result.CashCustomsDutyTotal
-		}
-	}
-
+	var detailPtr *boeDetailRow
 	if targetBOEID != "" {
+		var d boeDetailRow
 		err = s.db.QueryRow(`
 			SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
 			       COALESCE(payment_date, ''), COALESCE(duty_paid, 0), COALESCE(challan_number, ''),
@@ -997,90 +1148,278 @@ func (s *Service) loadShipmentBOE(sh models.Shipment) (*models.WizardBOERef, str
 			       COALESCE(final_copy_date, ''), COALESCE(ooc_date, '')
 			FROM boe_details
 			WHERE id = ? AND deleted_at IS NULL`, targetBOEID).Scan(
-			&ref.BOEID, &ref.BENumber, &ref.BEDate, &ref.Location,
-			&ref.TotalAssessmentValue, &ref.DutyAmount,
-			&ref.PaymentDate, &ref.DutyPaid, &ref.ChallanNumber,
-			&ref.RefID, &ref.TransactionID,
-			&ref.BOEStage, &ref.FirstCopyDate, &ref.FinalCopyDate, &ref.OOCDate,
+			&d.ID, &d.BENumber, &d.BEDate, &d.Location,
+			&d.TotalAssessmentValue, &d.DutyAmount,
+			&d.PaymentDate, &d.DutyPaid, &d.ChallanNumber,
+			&d.RefID, &d.TransactionID,
+			&d.BOEStage, &d.FirstCopyDate, &d.FinalCopyDate, &d.OOCDate,
 		)
-		if errors.Is(err, sql.ErrNoRows) {
-			ref.BOEID = ""
-			if !hasCalc {
-				return nil, "", nil
-			}
-		} else if err != nil {
-			return nil, "", fmt.Errorf("query boe_details %s: %w", targetBOEID, err)
+		if err == nil {
+			detailPtr = &d
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, "", "", fmt.Errorf("query boe_details %s: %w", targetBOEID, err)
 		}
 	}
 
-	return ref, calcID, nil
+	ref := assembleWizardBOERef(calcPtr, detailPtr)
+	return ref, calc.ID, strings.TrimSpace(calc.BOEID), nil
 }
 
-func (s *Service) loadShipmentBOEAttachments(boeID, calcID string) ([]models.BOEAttachment, error) {
-	seen := make(map[string]bool)
-	out := make([]models.BOEAttachment, 0)
+func (s *Service) loadAllBOEsAndCalcs() (map[string]boeDetailRow, map[string]boeCalcRow, map[string]string, error) {
+	calcRows, err := s.db.Query(`
+		SELECT id, shipment_id, COALESCE(boe_id, ''), status, form_values_json, calculation_result_json
+		FROM boe_calculations
+		WHERE deleted_at IS NULL
+		ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("query all boe_calculations: %w", err)
+	}
+	defer calcRows.Close()
 
-	if strings.TrimSpace(boeID) != "" && s.boeSvc != nil {
-		list, err := s.boeSvc.ListAttachmentsByBOE(boeID)
-		if err != nil {
-			return nil, err
+	latestCalcByShip := make(map[string]boeCalcRow)
+	calcBOEByID := make(map[string]string)
+	for calcRows.Next() {
+		var c boeCalcRow
+		if err := calcRows.Scan(&c.ID, &c.ShipmentID, &c.BOEID, &c.Status, &c.FormJSON, &c.ResultJSON); err != nil {
+			return nil, nil, nil, err
 		}
-		for _, a := range list {
-			if !seen[a.ID] {
-				seen[a.ID] = true
-				out = append(out, a)
-			}
+		if strings.TrimSpace(c.BOEID) != "" {
+			calcBOEByID[c.ID] = strings.TrimSpace(c.BOEID)
+		}
+		if _, exists := latestCalcByShip[c.ShipmentID]; !exists {
+			latestCalcByShip[c.ShipmentID] = c
 		}
 	}
-	if strings.TrimSpace(calcID) != "" && s.boeSvc != nil {
-		list, err := s.boeSvc.ListAttachments(calcID)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range list {
-			if !seen[a.ID] {
-				seen[a.ID] = true
-				out = append(out, a)
-			}
-		}
+	if err := calcRows.Err(); err != nil {
+		return nil, nil, nil, err
 	}
 
-	// Fallback direct scan if boeSvc wasn't matched or for extra safety on nullable columns
-	if len(out) == 0 && (strings.TrimSpace(boeID) != "" || strings.TrimSpace(calcID) != "") {
-		rows, err := s.db.Query(`
-			SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''),
-			       COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
-			FROM boe_attachments
-			WHERE (? != '' AND boe_id = ?)
-			   OR (? != '' AND boe_calculation_id = ?)
-			ORDER BY uploaded_at DESC, id DESC`,
-			strings.TrimSpace(boeID), strings.TrimSpace(boeID),
-			strings.TrimSpace(calcID), strings.TrimSpace(calcID),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("query boe_attachments: %w", err)
+	detailRows, err := s.db.Query(`
+		SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
+		       COALESCE(payment_date, ''), COALESCE(duty_paid, 0), COALESCE(challan_number, ''),
+		       COALESCE(ref_id, ''), COALESCE(transaction_id, ''),
+		       COALESCE(boe_stage, 'FIRST_COPY'), COALESCE(first_copy_date, ''),
+		       COALESCE(final_copy_date, ''), COALESCE(ooc_date, '')
+		FROM boe_details
+		WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("query all boe_details: %w", err)
+	}
+	defer detailRows.Close()
+
+	boeDetailsByID := make(map[string]boeDetailRow)
+	for detailRows.Next() {
+		var d boeDetailRow
+		if err := detailRows.Scan(
+			&d.ID, &d.BENumber, &d.BEDate, &d.Location,
+			&d.TotalAssessmentValue, &d.DutyAmount,
+			&d.PaymentDate, &d.DutyPaid, &d.ChallanNumber,
+			&d.RefID, &d.TransactionID,
+			&d.BOEStage, &d.FirstCopyDate, &d.FinalCopyDate, &d.OOCDate,
+		); err != nil {
+			return nil, nil, nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var a models.BOEAttachment
-			if err := rows.Scan(&a.ID, &a.BOECalculationID, &a.BOEID, &a.DocCategory, &a.FileName, &a.FilePath, &a.UploadedAt); err != nil {
+		boeDetailsByID[d.ID] = d
+	}
+	return boeDetailsByID, latestCalcByShip, calcBOEByID, detailRows.Err()
+}
+
+func assembleWizardBOERef(calc *boeCalcRow, detail *boeDetailRow) *models.WizardBOERef {
+	if calc == nil && detail == nil {
+		return nil
+	}
+	ref := &models.WizardBOERef{}
+	if calc != nil {
+		ref.CalculationID = calc.ID
+		ref.CalculationStatus = calc.Status
+		ref.HasCalculation = true
+		var params models.BOECalcParams
+		if json.Unmarshal([]byte(calc.FormJSON), &params) == nil {
+			ref.ExchangeRate = params.ExchangeRate
+			ref.FreightCost = params.FreightCost
+			ref.EXWCost = params.EXWCost
+			ref.Interest = params.Interest
+		}
+		var result models.BOECalculationResult
+		if json.Unmarshal([]byte(calc.ResultJSON), &result) == nil {
+			ref.AssessableTotal = result.TotalAssessableValue
+			ref.CustomsDutyTotal = result.CustomsDutyTotal
+			ref.CashCustomsDutyTotal = result.CashCustomsDutyTotal
+		}
+	}
+	if detail != nil {
+		ref.BOEID = detail.ID
+		ref.BENumber = detail.BENumber
+		ref.BEDate = detail.BEDate
+		ref.Location = detail.Location
+		ref.TotalAssessmentValue = detail.TotalAssessmentValue
+		ref.DutyAmount = detail.DutyAmount
+		ref.PaymentDate = detail.PaymentDate
+		ref.DutyPaid = detail.DutyPaid
+		ref.ChallanNumber = detail.ChallanNumber
+		ref.RefID = detail.RefID
+		ref.TransactionID = detail.TransactionID
+		ref.BOEStage = detail.BOEStage
+		ref.FirstCopyDate = detail.FirstCopyDate
+		ref.FinalCopyDate = detail.FinalCopyDate
+		ref.OOCDate = detail.OOCDate
+	}
+	return ref
+}
+
+func (s *Service) loadShipmentBOEAttachments(boeID, calcID, calcBOEID string) ([]models.BOEAttachment, error) {
+	cleanBOEID := strings.TrimSpace(boeID)
+	cleanCalcID := strings.TrimSpace(calcID)
+	cleanCalcBOEID := strings.TrimSpace(calcBOEID)
+
+	if s.boeSvc != nil {
+		seen := make(map[string]bool)
+		out := make([]models.BOEAttachment, 0)
+		if cleanBOEID != "" {
+			list, err := s.boeSvc.ListAttachmentsByBOE(cleanBOEID)
+			if err != nil {
 				return nil, err
 			}
+			for _, a := range list {
+				if !seen[a.ID] {
+					seen[a.ID] = true
+					out = append(out, a)
+				}
+			}
+		}
+		if cleanCalcID != "" && (cleanBOEID == "" || cleanCalcBOEID != cleanBOEID) {
+			list, err := s.boeSvc.ListAttachments(cleanCalcID)
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range list {
+				if !seen[a.ID] {
+					seen[a.ID] = true
+					out = append(out, a)
+				}
+			}
+		}
+		return out, nil
+	}
+
+	if cleanBOEID == "" && cleanCalcID == "" {
+		return []models.BOEAttachment{}, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''),
+		       COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
+		FROM boe_attachments
+		WHERE (? != '' AND boe_id = ?)
+		   OR (? != '' AND boe_calculation_id = ?)
+		ORDER BY uploaded_at DESC, id DESC`,
+		cleanBOEID, cleanBOEID, cleanCalcID, cleanCalcID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query boe_attachments: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]models.BOEAttachment, 0)
+	for rows.Next() {
+		var a models.BOEAttachment
+		if err := rows.Scan(&a.ID, &a.BOECalculationID, &a.BOEID, &a.DocCategory, &a.FileName, &a.FilePath, &a.UploadedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadAllBOEAttachments(calcBOEByID map[string]string) (map[string][]models.BOEAttachment, map[string][]models.BOEAttachment, error) {
+	rows, err := s.db.Query(`
+		SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''),
+		       COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
+		FROM boe_attachments
+		ORDER BY uploaded_at DESC, id DESC`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query all boe_attachments: %w", err)
+	}
+	defer rows.Close()
+
+	byBOE := make(map[string][]models.BOEAttachment)
+	byCalc := make(map[string][]models.BOEAttachment)
+	for rows.Next() {
+		var a models.BOEAttachment
+		if err := rows.Scan(&a.ID, &a.BOECalculationID, &a.BOEID, &a.DocCategory, &a.FileName, &a.FilePath, &a.UploadedAt); err != nil {
+			return nil, nil, err
+		}
+		if a.BOEID != "" {
+			byBOE[a.BOEID] = append(byBOE[a.BOEID], a)
+		}
+		if a.BOECalculationID != "" {
+			byCalc[a.BOECalculationID] = append(byCalc[a.BOECalculationID], a)
+			if linkedBOE := calcBOEByID[a.BOECalculationID]; linkedBOE != "" && linkedBOE != a.BOEID {
+				byBOE[linkedBOE] = append(byBOE[linkedBOE], a)
+			}
+		}
+	}
+	return byBOE, byCalc, rows.Err()
+}
+
+func mergeAttachments(lists ...[]models.BOEAttachment) []models.BOEAttachment {
+	seen := make(map[string]bool)
+	out := make([]models.BOEAttachment, 0)
+	for _, list := range lists {
+		for _, a := range list {
 			if !seen[a.ID] {
 				seen[a.ID] = true
 				out = append(out, a)
 			}
 		}
-		if err := rows.Err(); err != nil {
+	}
+	return out
+}
+
+func (s *Service) loadAllContainersByShipment() (map[string][]models.ShipmentContainer, error) {
+	rows, err := s.db.Query(`
+		SELECT id, shipment_id, container_number, container_size_type,
+		       route_type, COALESCE(warehouse_name, ''),
+		       COALESCE(gate_in_date, ''), COALESCE(gate_out_date, ''),
+		       delivery_status, COALESCE(date_of_delivery, '')
+		FROM shipment_containers
+		WHERE deleted_at IS NULL
+		ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("query all shipment_containers: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]models.ShipmentContainer)
+	for rows.Next() {
+		var c models.ShipmentContainer
+		if err := rows.Scan(
+			&c.ID, &c.ShipmentID, &c.ContainerNumber, &c.ContainerSizeType,
+			&c.RouteType, &c.WarehouseName,
+			&c.GateInDate, &c.GateOutDate,
+			&c.DeliveryStatus, &c.DateOfDelivery,
+		); err != nil {
 			return nil, err
 		}
+		out[c.ShipmentID] = append(out[c.ShipmentID], c)
 	}
-
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Service) loadShipmentExpenses(shipmentID string) ([]models.WizardExpenseRef, int64, error) {
-	rows, err := s.db.Query(`
+	grouped, totals, err := s.loadExpensesGrouped(shipmentID)
+	if err != nil {
+		return nil, 0, err
+	}
+	list := grouped[shipmentID]
+	if list == nil {
+		list = []models.WizardExpenseRef{}
+	}
+	return list, totals[shipmentID], nil
+}
+
+func (s *Service) loadExpensesGrouped(shipmentID string) (map[string][]models.WizardExpenseRef, map[string]int64, error) {
+	cleanID := strings.TrimSpace(shipmentID)
+	query := `
 		SELECT ei.id, ei.shipment_id, ei.service_provider_id, COALESCE(sp.name, ''),
 		       ei.invoice_no, ei.invoice_date, COALESCE(ei.currency, 'INR'),
 		       COALESCE(ei.is_paid_by_clearing_agent, 0),
@@ -1103,15 +1442,22 @@ func (s *Service) loadShipmentExpenses(shipmentID string) ([]models.WizardExpens
 		FROM expense_invoices ei
 		LEFT JOIN service_providers sp ON sp.id = ei.service_provider_id
 		LEFT JOIN service_providers cha ON cha.id = ei.clearing_agent_id
-		WHERE ei.shipment_id = ? AND ei.deleted_at IS NULL
-		ORDER BY ei.invoice_date DESC, ei.id DESC`, shipmentID)
+		WHERE ei.deleted_at IS NULL`
+	var args []any
+	if cleanID != "" {
+		query += ` AND ei.shipment_id = ?`
+		args = append(args, cleanID)
+	}
+	query += ` ORDER BY ei.invoice_date DESC, ei.id DESC`
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("query expense_invoices for shipment %s: %w", shipmentID, err)
+		return nil, nil, fmt.Errorf("query expense_invoices: %w", err)
 	}
 	defer rows.Close()
 
-	out := make([]models.WizardExpenseRef, 0)
-	var totalPaise int64
+	grouped := make(map[string][]models.WizardExpenseRef)
+	totals := make(map[string]int64)
 	for rows.Next() {
 		var r models.WizardExpenseRef
 		var isPaidByCA int
@@ -1121,15 +1467,15 @@ func (s *Service) loadShipmentExpenses(shipmentID string) ([]models.WizardExpens
 			&isPaidByCA, &r.ClearingAgentName, &r.CHAReimburseInvoiceNo,
 			&r.TotalAmountPaise, &r.NetAmountPaise, &r.LineCount, &r.Remarks,
 		); err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		r.IsPaidByClearingAgent = isPaidByCA == 1
 		r.TotalAmountINR = float64(r.TotalAmountPaise) / 100.0
 		r.NetAmountINR = float64(r.NetAmountPaise) / 100.0
-		totalPaise += r.TotalAmountPaise
-		out = append(out, r)
+		grouped[r.ShipmentID] = append(grouped[r.ShipmentID], r)
+		totals[r.ShipmentID] += r.TotalAmountPaise
 	}
-	return out, totalPaise, rows.Err()
+	return grouped, totals, rows.Err()
 }
 
 func reconcileActivities(
@@ -1301,30 +1647,36 @@ func deriveActivityStatus(code string, sh models.Shipment, snap canonicalSnapsho
 		}
 
 	case models.WizardActivityCargoRoutingAndDelivery:
-		var hasInWarehouse, hasInTransit, hasDelivered bool
-		allDelivered := len(snap.Containers) > 0
+		containerCount := len(snap.Containers)
+		var hasInWarehouse, hasInTransit bool
+		var deliveredCount int
 		for _, c := range snap.Containers {
 			switch strings.ToUpper(strings.TrimSpace(c.DeliveryStatus)) {
 			case "IN_WAREHOUSE":
 				hasInWarehouse = true
-				allDelivered = false
 			case "IN_TRANSIT":
 				hasInTransit = true
-				allDelivered = false
 			case "DELIVERED":
-				hasDelivered = true
-			default:
-				allDelivered = false
+				deliveredCount++
 			}
 		}
+		allDelivered := containerCount > 0 && deliveredCount == containerCount
 		shipSt := strings.ToLower(strings.TrimSpace(sh.Status))
-		if !hasInWarehouse && (shipSt == "delivered" ||
-			strings.TrimSpace(sh.DateOfDelivery) != "" ||
-			strings.TrimSpace(sh.FactoryDeliveryDate) != "" ||
-			allDelivered) {
+
+		if containerCount > 0 {
+			if !hasInWarehouse && !hasInTransit && !(deliveredCount > 0 && !allDelivered) && (allDelivered || shipSt == "delivered") {
+				return models.WizardStatusCompleted
+			}
+			if hasInWarehouse || hasInTransit || deliveredCount > 0 || shipSt == "in-warehouse" || shipSt == "partially-delivered" {
+				return models.WizardStatusInProgress
+			}
+			return models.WizardStatusPending
+		}
+
+		if shipSt == "delivered" || strings.TrimSpace(sh.DateOfDelivery) != "" || strings.TrimSpace(sh.FactoryDeliveryDate) != "" {
 			return models.WizardStatusCompleted
 		}
-		if hasInWarehouse || hasInTransit || hasDelivered || shipSt == "in-warehouse" || shipSt == "partially-delivered" {
+		if shipSt == "in-warehouse" || shipSt == "partially-delivered" {
 			return models.WizardStatusInProgress
 		}
 		return models.WizardStatusPending

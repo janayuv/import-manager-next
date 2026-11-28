@@ -3,6 +3,7 @@ package shipment_wizard_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,6 +78,10 @@ func setupWizardEnv(t *testing.T) *wizardTestEnv {
 		expSvc:     expenses.NewService(db, secSvc, auditSvc, attDir),
 		paymentSvc: payment_po.NewService(db, secSvc, auditSvc),
 	}
+}
+
+func strPtr(s string) *string {
+	return &s
 }
 
 func findActivity(t *testing.T, state models.ShipmentWizardState, code string) models.WizardActivityState {
@@ -345,7 +350,7 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 		ShipmentID:   sh.ID,
 		ActivityCode: "FREIGHT_LINER_CHARGES",
 		Status:       "OPTIONAL",
-		Notes:        "Shipper prepaid ocean freight",
+		Notes:        strPtr("Shipper prepaid ocean freight"),
 	}); err != nil {
 		t.Fatalf("pin FREIGHT_LINER_CHARGES OPTIONAL: %v", err)
 	}
@@ -359,6 +364,36 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 		t.Fatalf("pin DELIVERY_ORDER BLOCKED: %v", err)
 	}
 
+	// Verify SetActivityStatus recorded matching camelCase audit_logs and user_activity_audit_logs
+	var beforeJSON, afterJSON string
+	if err := env.db.QueryRow(`
+		SELECT before_json, after_json
+		FROM audit_logs
+		WHERE table_name = 'shipment_clearance_activities'
+		ORDER BY id DESC LIMIT 1`).Scan(&beforeJSON, &afterJSON); err != nil {
+		t.Fatalf("query activity audit_logs: %v", err)
+	}
+	var beforeMap, afterMap map[string]any
+	if err := json.Unmarshal([]byte(beforeJSON), &beforeMap); err != nil {
+		t.Fatalf("unmarshal before_json: %v", err)
+	}
+	if err := json.Unmarshal([]byte(afterJSON), &afterMap); err != nil {
+		t.Fatalf("unmarshal after_json: %v", err)
+	}
+	for _, key := range []string{"shipmentId", "activityCode", "status", "isStatusPinned", "blockerReason", "notes"} {
+		if _, ok := beforeMap[key]; !ok {
+			t.Fatalf("expected camelCase key %q in audit before_json: %s", key, beforeJSON)
+		}
+		if _, ok := afterMap[key]; !ok {
+			t.Fatalf("expected camelCase key %q in audit after_json: %s", key, afterJSON)
+		}
+	}
+	var setStatusAuditCount int
+	_ = env.db.QueryRow(`SELECT COUNT(*) FROM user_activity_audit_logs WHERE action_name = 'shipment_wizard.set_activity_status'`).Scan(&setStatusAuditCount)
+	if setStatusAuditCount < 2 {
+		t.Fatalf("expected >= 2 user_activity_audit_logs for set_activity_status, got %d", setStatusAuditCount)
+	}
+
 	// Simulate app restart by instantiating a brand new Service on the same DB
 	restartedWiz := shipment_wizard.NewService(env.db, env.sec, env.audit, env.attDir)
 	stateAfterRestart, err := restartedWiz.GetWizardState(sh.ID)
@@ -369,6 +404,23 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 	fl := findActivity(t, stateAfterRestart, "FREIGHT_LINER_CHARGES")
 	if fl.Status != "OPTIONAL" || !fl.IsStatusPinned || fl.Notes != "Shipper prepaid ocean freight" {
 		t.Fatalf("expected pinned OPTIONAL FREIGHT_LINER_CHARGES to survive restart, got %+v", fl)
+	}
+
+	// Changing status without resending Notes (Notes: nil) preserves existing notes
+	if _, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:    sh.ID,
+		ActivityCode:  "FREIGHT_LINER_CHARGES",
+		Status:        "BLOCKED",
+		BlockerReason: "Waiting on revised liner invoice",
+	}); err != nil {
+		t.Fatalf("re-pin FREIGHT_LINER_CHARGES BLOCKED with omitted notes: %v", err)
+	}
+	statePreservedNote, err := restartedWiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState after status change: %v", err)
+	}
+	if got := findActivity(t, statePreservedNote, "FREIGHT_LINER_CHARGES"); got.Notes != "Shipper prepaid ocean freight" {
+		t.Fatalf("expected Notes preserved on status change with nil Notes, got %q", got.Notes)
 	}
 
 	doAct := findActivity(t, stateAfterRestart, "DELIVERY_ORDER")
@@ -395,12 +447,11 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 	if doDone.Status != "COMPLETED" {
 		t.Fatalf("expected DELIVERY_ORDER to reconcile to COMPLETED after external DO release, got %+v", doDone)
 	}
-	// FREIGHT_LINER_CHARGES should still retain its OPTIONAL pin
-	if got := findActivity(t, reconciled, "FREIGHT_LINER_CHARGES").Status; got != "OPTIONAL" {
-		t.Fatalf("expected FREIGHT_LINER_CHARGES to remain OPTIONAL, got %s", got)
+	if got := findActivity(t, reconciled, "FREIGHT_LINER_CHARGES").Status; got != "BLOCKED" {
+		t.Fatalf("expected FREIGHT_LINER_CHARGES to remain BLOCKED, got %s", got)
 	}
 
-	// Unpinning FREIGHT_LINER_CHARGES reverts to live derived PENDING
+	// Unpinning FREIGHT_LINER_CHARGES without Notes preserves existing notes; explicitly passing Notes:"" clears it
 	unpinned, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
 		ActivityCode: "FREIGHT_LINER_CHARGES",
@@ -409,8 +460,21 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 	if err != nil {
 		t.Fatalf("unpin FREIGHT_LINER_CHARGES: %v", err)
 	}
-	if got := findActivity(t, unpinned, "FREIGHT_LINER_CHARGES"); got.Status != "PENDING" || got.IsStatusPinned {
-		t.Fatalf("expected unpinned FREIGHT_LINER_CHARGES == PENDING (unpinned), got %+v", got)
+	if got := findActivity(t, unpinned, "FREIGHT_LINER_CHARGES"); got.Status != "PENDING" || got.IsStatusPinned || got.Notes != "Shipper prepaid ocean freight" {
+		t.Fatalf("expected unpinned FREIGHT_LINER_CHARGES == PENDING with preserved notes, got %+v", got)
+	}
+
+	clearedNote, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+		ShipmentID:   sh.ID,
+		ActivityCode: "FREIGHT_LINER_CHARGES",
+		Status:       "OPTIONAL",
+		Notes:        strPtr(""),
+	})
+	if err != nil {
+		t.Fatalf("clear notes: %v", err)
+	}
+	if got := findActivity(t, clearedNote, "FREIGHT_LINER_CHARGES"); got.Notes != "" {
+		t.Fatalf("expected empty string Notes to clear notes, got %q", got.Notes)
 	}
 }
 
@@ -794,12 +858,40 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected error when BLOCKED without blockerReason")
 	}
+	for _, st := range []string{"COMPLETED", "OPTIONAL", "BLOCKED"} {
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:    sh.ID,
+			ActivityCode:  "SHIPMENT_FREEZE",
+			Status:        st,
+			BlockerReason: "Attempt freeze pin",
+		}); err == nil {
+			t.Fatalf("expected error when pinning SHIPMENT_FREEZE to %s via SetActivityStatus", st)
+		}
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:    sh.ID,
+			ActivityCode:  "SUPPLIER_PAYMENT",
+			Status:        st,
+			BlockerReason: "Attempt supplier payment pin",
+		}); err == nil {
+			t.Fatalf("expected error when pinning informational SUPPLIER_PAYMENT to %s", st)
+		}
+	}
+	for _, st := range []string{"PENDING", "IN_PROGRESS", "BOGUS"} {
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:   sh.ID,
+			ActivityCode: "DELIVERY_ORDER",
+			Status:       st,
+		}); err == nil {
+			t.Fatalf("expected error when passing non-pinnable status %s without Unpin=true", st)
+		}
+	}
+	// Unpin=true remains allowed to clean up any previously pinned SHIPMENT_FREEZE or SUPPLIER_PAYMENT row
 	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "SHIPMENT_FREEZE",
-		Status:       "COMPLETED",
-	}); err == nil {
-		t.Fatalf("expected error when marking SHIPMENT_FREEZE COMPLETED via SetActivityStatus")
+		ActivityCode: "SUPPLIER_PAYMENT",
+		Unpin:        true,
+	}); err != nil {
+		t.Fatalf("expected Unpin=true on SUPPLIER_PAYMENT to succeed, got %v", err)
 	}
 
 	// Switch role to viewer -> reads pass, writes fail with PermDataWrite error
@@ -825,5 +917,94 @@ func TestRBACAndValidationErrors(t *testing.T) {
 		Status:       "OPTIONAL",
 	}); err == nil {
 		t.Fatalf("expected viewer SetActivityStatus to fail PermDataWrite")
+	}
+}
+
+func TestCARGORouting_PartialDeliveryAndInTransitStaysInProgress(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, _ := createBaseSupplierAndItem(t, env)
+
+	sh, err := env.shipRepo.Create(models.ShipmentInput{
+		SupplierID:          sup.ID,
+		InvoiceNumber:       "INV-MULTI-CONT-01",
+		InvoiceDate:         "2026-11-15",
+		GoodsCategory:       "Machinery",
+		InvoiceValue:        3000,
+		InvoiceCurrency:     "USD",
+		Incoterm:            "CIF",
+		Status:              "partially-delivered",
+		DateOfDelivery:      "2026-11-20",
+		FactoryDeliveryDate: "2026-11-20",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	c1, err := env.contRepo.Create(models.ShipmentContainerInput{
+		ShipmentID:      sh.ID,
+		ContainerNumber: "CONT-PART-1",
+		RouteType:       "DIRECT",
+		DeliveryStatus:  "DELIVERED",
+		DateOfDelivery:  "2026-11-20",
+	})
+	if err != nil {
+		t.Fatalf("create c1: %v", err)
+	}
+	c2, err := env.contRepo.Create(models.ShipmentContainerInput{
+		ShipmentID:      sh.ID,
+		ContainerNumber: "CONT-PART-2",
+		RouteType:       "DIRECT",
+		DeliveryStatus:  "IN_TRANSIT",
+	})
+	if err != nil {
+		t.Fatalf("create c2: %v", err)
+	}
+
+	stateTransit, err := env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState with 1 delivered + 1 in_transit: %v", err)
+	}
+	if got := findActivity(t, stateTransit, "CARGO_ROUTING_AND_DELIVERY").Status; got != "IN_PROGRESS" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == IN_PROGRESS while 1 container is IN_TRANSIT, got %s", got)
+	}
+
+	// Change container 2 to PENDING (still partial delivery with DateOfDelivery set on shipment)
+	if _, err := env.contRepo.Update(c2.ID, models.ShipmentContainerInput{
+		ShipmentID:      sh.ID,
+		ContainerNumber: c2.ContainerNumber,
+		RouteType:       "DIRECT",
+		DeliveryStatus:  "PENDING",
+	}); err != nil {
+		t.Fatalf("update c2 PENDING: %v", err)
+	}
+	// Even if shipments.status were stale 'delivered' with DateOfDelivery set, partial container state stays IN_PROGRESS
+	if _, err := env.db.Exec(`UPDATE shipments SET status = 'delivered', date_of_delivery = '2026-11-20' WHERE id = ?`, sh.ID); err != nil {
+		t.Fatalf("set stale shipment delivered: %v", err)
+	}
+	statePending, err := env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState with 1 delivered + 1 pending: %v", err)
+	}
+	if got := findActivity(t, statePending, "CARGO_ROUTING_AND_DELIVERY").Status; got != "IN_PROGRESS" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == IN_PROGRESS while 1 container is PENDING, got %s", got)
+	}
+
+	// Deliver container 2 -> now all containers are DELIVERED -> COMPLETED
+	_ = c1
+	if _, err := env.contRepo.Update(c2.ID, models.ShipmentContainerInput{
+		ShipmentID:      sh.ID,
+		ContainerNumber: c2.ContainerNumber,
+		RouteType:       "DIRECT",
+		DeliveryStatus:  "DELIVERED",
+		DateOfDelivery:  "2026-11-21",
+	}); err != nil {
+		t.Fatalf("update c2 DELIVERED: %v", err)
+	}
+	stateDone, err := env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState after all delivered: %v", err)
+	}
+	if got := findActivity(t, stateDone, "CARGO_ROUTING_AND_DELIVERY").Status; got != "COMPLETED" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == COMPLETED once all containers delivered, got %s", got)
 	}
 }

@@ -234,10 +234,10 @@ type ShipmentWizardState struct {
 
 // SetWizardActivityStatusRequest updates or unpins an independent activity's workflow status.
 type SetWizardActivityStatusRequest struct {
-	ShipmentID    string `json:"shipmentId"`
-	ActivityCode  string `json:"activityCode"`
-	Status        string `json:"status"` // PENDING, IN_PROGRESS, COMPLETED, OPTIONAL, BLOCKED
-	BlockerReason string `json:"blockerReason,omitempty"`
-	Notes         string `json:"notes,omitempty"`
-	Unpin         bool   `json:"unpin,omitempty"`
+	ShipmentID    string  `json:"shipmentId"`
+	ActivityCode  string  `json:"activityCode"`
+	Status        string  `json:"status"` // OPTIONAL, BLOCKED, COMPLETED (or PENDING when Unpin=true)
+	BlockerReason string  `json:"blockerReason,omitempty"`
+	Notes         *string `json:"notes,omitempty"`
+	Unpin         bool    `json:"unpin,omitempty"`
 }
