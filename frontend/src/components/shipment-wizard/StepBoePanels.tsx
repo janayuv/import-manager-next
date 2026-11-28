@@ -118,18 +118,45 @@ export function StepBoeFirstCopyPanel({
   const [savingDuty, setSavingDuty] = React.useState(false);
 
   const [uploadingCategory, setUploadingCategory] = React.useState<string | null>(null);
+  const prevFirstCopySyncKeyRef = React.useRef<string | null>(null);
+  const prevDutySyncKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
-    setBeNumber(state.boe?.beNumber || '');
-    setBeDate(state.boe?.beDate || '');
-    setLocation(state.boe?.location || 'INMAA4');
-    setChaName(state.shipment.chaName || '');
-    setFirstCopyDate(state.boe?.firstCopyDate || '');
-    setPaymentDate(state.boe?.paymentDate || '');
-    setDutyPaid(String(state.boe?.dutyPaid ?? 0));
-    setChallanNumber(state.boe?.challanNumber || '');
-    setRefId(state.boe?.refId || '');
-    setTransactionId(state.boe?.transactionId || '');
+    const firstCopySyncKey = [
+      state.shipment.id,
+      state.boe?.boeId ?? '',
+      state.boe?.beNumber ?? '',
+      state.boe?.beDate ?? '',
+      state.boe?.location ?? '',
+      state.shipment.chaName ?? '',
+      state.boe?.firstCopyDate ?? '',
+    ].join('|');
+    if (prevFirstCopySyncKeyRef.current !== firstCopySyncKey) {
+      prevFirstCopySyncKeyRef.current = firstCopySyncKey;
+      setBeNumber(state.boe?.beNumber || '');
+      setBeDate(state.boe?.beDate || '');
+      setLocation(state.boe?.location || 'INMAA4');
+      setChaName(state.shipment.chaName || '');
+      setFirstCopyDate(state.boe?.firstCopyDate || '');
+    }
+
+    const dutySyncKey = [
+      state.shipment.id,
+      state.boe?.boeId ?? '',
+      state.boe?.paymentDate ?? '',
+      state.boe?.dutyPaid ?? 0,
+      state.boe?.challanNumber ?? '',
+      state.boe?.refId ?? '',
+      state.boe?.transactionId ?? '',
+    ].join('|');
+    if (prevDutySyncKeyRef.current !== dutySyncKey) {
+      prevDutySyncKeyRef.current = dutySyncKey;
+      setPaymentDate(state.boe?.paymentDate || '');
+      setDutyPaid(String(state.boe?.dutyPaid ?? 0));
+      setChallanNumber(state.boe?.challanNumber || '');
+      setRefId(state.boe?.refId || '');
+      setTransactionId(state.boe?.transactionId || '');
+    }
   }, [state]);
 
   const linkedBoeId = state.boe?.boeId || state.shipment.boeId || '';
@@ -472,16 +499,49 @@ export function StepBoeFinalCopyPanel({
   const [savingDo, setSavingDo] = React.useState(false);
 
   const [uploadingFinal, setUploadingFinal] = React.useState(false);
+  const prevFinalCopySyncKeyRef = React.useRef<string | null>(null);
+  const prevFreightSyncKeyRef = React.useRef<string | null>(null);
+  const prevDoSyncKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
-    setFinalCopyDate(state.boe?.finalCopyDate || '');
-    setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || '');
-    setFlStatus(state.shipment.freightLinerChargeStatus || 'PENDING');
-    setFlPaidDate(state.shipment.freightLinerPaidDate || '');
-    setFlNotes(state.shipment.freightLinerNotes || '');
-    setDoStatus(state.shipment.doStatus || 'PENDING');
-    setDoNumber(state.shipment.doNumber || '');
-    setDoReleaseDate(state.shipment.doReleaseDate || '');
+    const finalCopySyncKey = [
+      state.shipment.id,
+      state.boe?.boeId ?? '',
+      state.boe?.finalCopyDate ?? '',
+      state.boe?.oocDate ?? '',
+      state.shipment.customsOocDate ?? '',
+    ].join('|');
+    if (prevFinalCopySyncKeyRef.current !== finalCopySyncKey) {
+      prevFinalCopySyncKeyRef.current = finalCopySyncKey;
+      setFinalCopyDate(state.boe?.finalCopyDate || '');
+      setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || '');
+    }
+
+    const freightSyncKey = [
+      state.shipment.id,
+      state.shipment.freightLinerChargeStatus ?? '',
+      state.shipment.freightLinerPaidDate ?? '',
+      state.shipment.freightLinerNotes ?? '',
+    ].join('|');
+    if (prevFreightSyncKeyRef.current !== freightSyncKey) {
+      prevFreightSyncKeyRef.current = freightSyncKey;
+      setFlStatus(state.shipment.freightLinerChargeStatus || 'PENDING');
+      setFlPaidDate(state.shipment.freightLinerPaidDate || '');
+      setFlNotes(state.shipment.freightLinerNotes || '');
+    }
+
+    const doSyncKey = [
+      state.shipment.id,
+      state.shipment.doStatus ?? '',
+      state.shipment.doNumber ?? '',
+      state.shipment.doReleaseDate ?? '',
+    ].join('|');
+    if (prevDoSyncKeyRef.current !== doSyncKey) {
+      prevDoSyncKeyRef.current = doSyncKey;
+      setDoStatus(state.shipment.doStatus || 'PENDING');
+      setDoNumber(state.shipment.doNumber || '');
+      setDoReleaseDate(state.shipment.doReleaseDate || '');
+    }
   }, [state]);
 
   const linkedBoeId = state.boe?.boeId || state.shipment.boeId || '';

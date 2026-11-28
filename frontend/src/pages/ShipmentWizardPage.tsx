@@ -141,6 +141,7 @@ export function ShipmentWizardPage() {
 
   const queueReqIdRef = React.useRef(0);
   const stateReqIdRef = React.useRef(0);
+  const activeShipmentIdRef = React.useRef('');
   const skipNextLoadIdRef = React.useRef<string | null>(null);
 
   const loadQueue = React.useCallback(async () => {
@@ -164,34 +165,51 @@ export function ShipmentWizardPage() {
     }
   }, [debouncedQueueSearch, queueFilter]);
 
-  const loadWizardState = React.useCallback(async (shipmentId: string) => {
-    const cleanId = shipmentId.trim();
-    if (!cleanId) {
-      stateReqIdRef.current += 1;
-      setWizardState(null);
-      setStateError(null);
-      setStateLoading(false);
-      return;
-    }
-    const reqId = ++stateReqIdRef.current;
-    setStateLoading(true);
-    setStateError(null);
-    try {
-      const next = await shipmentWizardService.getWizardState(cleanId);
-      if (reqId !== stateReqIdRef.current) return;
-      setWizardState(next);
-      setIsCreatingNew(false);
-      setActiveStepKey(getWizardMilestoneMeta(next.currentStepKey).key);
-    } catch (err) {
-      if (reqId !== stateReqIdRef.current) return;
-      setWizardState(null);
-      setStateError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (reqId === stateReqIdRef.current) {
+  const loadWizardState = React.useCallback(
+    async (shipmentId: string, options: { silent?: boolean } = {}) => {
+      const cleanId = shipmentId.trim();
+      if (!cleanId) {
+        stateReqIdRef.current += 1;
+        activeShipmentIdRef.current = '';
+        setWizardState(null);
+        setStateError(null);
         setStateLoading(false);
+        return;
       }
-    }
-  }, []);
+      const reqId = ++stateReqIdRef.current;
+      if (!options.silent) {
+        setStateLoading(true);
+        setStateError(null);
+      }
+      try {
+        const next = await shipmentWizardService.getWizardState(cleanId);
+        if (reqId !== stateReqIdRef.current) return;
+        const isSameShipment = activeShipmentIdRef.current === next.shipment.id;
+        activeShipmentIdRef.current = next.shipment.id;
+        setWizardState(next);
+        setIsCreatingNew(false);
+        setStateError(null);
+        if (!options.silent && !isSameShipment) {
+          setActiveStepKey(getWizardMilestoneMeta(next.currentStepKey).key);
+        }
+      } catch (err) {
+        if (reqId !== stateReqIdRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (options.silent) {
+          toast.error(msg);
+        } else {
+          activeShipmentIdRef.current = '';
+          setWizardState(null);
+          setStateError(msg);
+        }
+      } finally {
+        if (!options.silent && reqId === stateReqIdRef.current) {
+          setStateLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
   React.useEffect(() => {
     void loadQueue();
@@ -206,6 +224,7 @@ export function ShipmentWizardPage() {
       void loadWizardState(shipmentIdParam);
     } else {
       stateReqIdRef.current += 1;
+      activeShipmentIdRef.current = '';
       setWizardState(null);
       setStateError(null);
       setStateLoading(false);
@@ -219,6 +238,7 @@ export function ShipmentWizardPage() {
 
   const handleStartNewShipment = () => {
     stateReqIdRef.current += 1;
+    activeShipmentIdRef.current = '';
     setIsCreatingNew(true);
     setWizardState(null);
     setStateError(null);
@@ -264,6 +284,8 @@ export function ShipmentWizardPage() {
 
   const applyUpdatedWizardState = React.useCallback(
     (updated: ShipmentWizardState) => {
+      stateReqIdRef.current += 1;
+      activeShipmentIdRef.current = updated.shipment.id;
       setWizardState(updated);
       void loadQueue();
     },
@@ -272,6 +294,8 @@ export function ShipmentWizardPage() {
 
   const handleShipmentCreated = React.useCallback(
     (created: ShipmentWizardState) => {
+      stateReqIdRef.current += 1;
+      activeShipmentIdRef.current = created.shipment.id;
       skipNextLoadIdRef.current = created.shipment.id;
       setIsCreatingNew(false);
       setWizardState(created);
@@ -284,7 +308,7 @@ export function ShipmentWizardPage() {
 
   const refreshActiveState = React.useCallback(async () => {
     if (!wizardState) return;
-    await loadWizardState(wizardState.shipment.id);
+    await loadWizardState(wizardState.shipment.id, { silent: true });
     void loadQueue();
   }, [wizardState, loadWizardState, loadQueue]);
 
@@ -492,7 +516,8 @@ export function ShipmentWizardPage() {
               ) : (
                 queueItems.map((item) => {
                   const isSelected =
-                    wizardState?.shipment.id === item.shipmentId || shipmentIdParam === item.shipmentId;
+                    !isCreatingNew &&
+                    (shipmentIdParam || wizardState?.shipment.id) === item.shipmentId;
                   const stepMeta = getWizardMilestoneMeta(item.currentStepKey);
                   return (
                     <button
@@ -706,7 +731,7 @@ export function ShipmentWizardPage() {
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => void loadWizardState(wizardState.shipment.id)}
+                      onClick={() => void refreshActiveState()}
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       <span>Refresh</span>

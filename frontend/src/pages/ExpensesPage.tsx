@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -125,6 +126,8 @@ const toLineInputs = draftLinesToInputs;
 export function ExpensesPage() {
   const { hasPermission } = useAuth();
   const { currentCompany } = useCompany();
+  const [searchParams] = useSearchParams();
+  const shipmentIdParam = (searchParams.get('shipmentId') || '').trim();
   const canWrite = hasPermission('data.write');
   const canDelete = hasPermission('data.delete');
 
@@ -137,13 +140,13 @@ export function ExpensesPage() {
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
-  const [shipmentFilter, setShipmentFilter] = React.useState('');
+  const [shipmentFilter, setShipmentFilter] = React.useState(shipmentIdParam);
 
   // Multi-line Expense Invoice dialog state
   const [invOpen, setInvOpen] = React.useState(false);
   const [entryMode, setEntryMode] = React.useState<'single' | 'batch'>('single');
   const [editingInv, setEditingInv] = React.useState<ExpenseInvoice | null>(null);
-  const [shipmentId, setShipmentId] = React.useState('');
+  const [shipmentId, setShipmentId] = React.useState(shipmentIdParam);
   const [serviceProviderId, setServiceProviderId] = React.useState('');
   const [invoiceNo, setInvoiceNo] = React.useState('');
   const [invoiceDate, setInvoiceDate] = React.useState(new Date().toISOString().slice(0, 10));
@@ -216,12 +219,21 @@ export function ExpensesPage() {
   const [itemizedSearch, setItemizedSearch] = React.useState('');
   const [itemizedTypeFilter, setItemizedTypeFilter] = React.useState('all');
   const [itemizedProviderFilter, setItemizedProviderFilter] = React.useState('all');
-  const [itemizedShipmentFilter, setItemizedShipmentFilter] = React.useState('all');
+  const [itemizedShipmentFilter, setItemizedShipmentFilter] = React.useState(shipmentIdParam || 'all');
 
   // Allocation Audit Ledger state
   const [ledgerRecords, setLedgerRecords] = React.useState<ExpenseAllocationRecord[]>([]);
   const [ledgerLoading, setLedgerLoading] = React.useState(false);
-  const [ledgerShipmentFilter, setLedgerShipmentFilter] = React.useState('');
+  const [ledgerShipmentFilter, setLedgerShipmentFilter] = React.useState(shipmentIdParam);
+
+  React.useEffect(() => {
+    if (shipmentIdParam) {
+      setShipmentFilter(shipmentIdParam);
+      setShipmentId(shipmentIdParam);
+      setItemizedShipmentFilter(shipmentIdParam);
+      setLedgerShipmentFilter(shipmentIdParam);
+    }
+  }, [shipmentIdParam]);
 
   const loadLedger = React.useCallback(async () => {
     setLedgerLoading(true);
@@ -848,9 +860,12 @@ export function ExpensesPage() {
   const openCreateInvoice = () => {
     setEditingInv(null);
     const activeSh = shipments.find((s) => !s.isFrozen);
-    setShipmentId((prev) =>
-      prev && shipments.some((s) => s.id === prev && !s.isFrozen) ? prev : (activeSh?.id ?? ''),
-    );
+    setShipmentId((prev) => {
+      if (shipmentFilter && shipments.some((s) => s.id === shipmentFilter && !s.isFrozen)) {
+        return shipmentFilter;
+      }
+      return prev && shipments.some((s) => s.id === prev && !s.isFrozen) ? prev : (activeSh?.id ?? '');
+    });
     const defaultProv = providers[0];
     setServiceProviderId(defaultProv?.id ?? '');
     setInvoiceNo('');

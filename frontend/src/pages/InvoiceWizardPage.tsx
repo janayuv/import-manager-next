@@ -50,6 +50,7 @@ import { itemService, type Item } from '@/services/master-service';
 import {
   invoiceService,
   invoiceWizardService,
+  shipmentService,
   type InvoiceSummary,
   type Shipment,
 } from '@/services/shipment-invoice-service';
@@ -92,6 +93,7 @@ export function InvoiceWizardPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const editIdParam = searchParams.get('id') || searchParams.get('invoiceId') || '';
+  const shipmentIdParam = (searchParams.get('shipmentId') || '').trim();
 
   const [step, setStep] = React.useState<1 | 2 | 3>(1);
   const [editingInvoiceId, setEditingInvoiceId] = React.useState<string>(editIdParam);
@@ -215,6 +217,25 @@ export function InvoiceWizardPage() {
 
         if (editIdParam) {
           await loadDraftForEdit(editIdParam);
+        } else if (shipmentIdParam) {
+          const inEligible = eligibleShipments.find((s) => s.id === shipmentIdParam);
+          if (inEligible) {
+            setSelectedShipmentId(inEligible.id);
+          } else {
+            const inActive = (activeShips ?? []).find((s) => s.id === shipmentIdParam);
+            if (inActive) {
+              setShipments([inActive, ...eligibleShipments]);
+              setSelectedShipmentId(inActive.id);
+            } else {
+              const fetched = await shipmentService.getById(shipmentIdParam).catch(() => null);
+              if (fetched) {
+                setShipments([fetched, ...eligibleShipments]);
+                setSelectedShipmentId(fetched.id);
+              } else {
+                setSelectedShipmentId(eligibleShipments[0]?.id ?? '');
+              }
+            }
+          }
         } else if (eligibleShipments?.[0] && !selectedShipmentId) {
           setSelectedShipmentId(eligibleShipments[0].id);
         } else if (!eligibleShipments.some((s) => s.id === selectedShipmentId)) {
@@ -226,7 +247,7 @@ export function InvoiceWizardPage() {
         toast.error(err instanceof Error ? err.message : String(err));
       }
     })();
-  }, [editIdParam, loadDraftForEdit]);
+  }, [editIdParam, shipmentIdParam, loadDraftForEdit]);
 
   const handleStartNew = () => {
     setEditingInvoiceId('');

@@ -134,6 +134,9 @@ export function StepReceivedInvoicePanel({
   const [incoterm, setIncoterm] = React.useState('CIF');
   const [goodsCategory, setGoodsCategory] = React.useState('General');
   const [saving, setSaving] = React.useState(false);
+  const isCreatingRef = React.useRef(!state);
+  isCreatingRef.current = !state;
+  const suppliersRef = React.useRef<Supplier[]>([]);
 
   React.useEffect(() => {
     let active = true;
@@ -145,19 +148,21 @@ export function StepReceivedInvoicePanel({
     ]).then(([supRes, optRes]) => {
       if (!active) return;
       const supItems = supRes.items ?? [];
+      suppliersRef.current = supItems;
       setSuppliers(supItems);
       setOpts(optRes ?? {});
-      if (!state && supItems.length > 0) {
+      if (isCreatingRef.current && supItems.length > 0) {
         setSupplierId((prev) => prev || supItems[0]!.id);
       }
     });
     return () => {
       active = false;
     };
-  }, [state]);
+  }, []);
 
   React.useEffect(() => {
     if (!state) {
+      setSupplierId(suppliersRef.current[0]?.id ?? '');
       setInvoiceNumber('');
       setInvoiceDate(new Date().toISOString().slice(0, 10));
       setInvoiceValue('0');
@@ -183,7 +188,6 @@ export function StepReceivedInvoicePanel({
     state?.shipment.invoiceCurrency,
     state?.shipment.incoterm,
     state?.shipment.goodsCategory,
-    state,
   ]);
 
   const currencyOptions = React.useMemo(

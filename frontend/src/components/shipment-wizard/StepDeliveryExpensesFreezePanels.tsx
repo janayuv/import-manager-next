@@ -89,27 +89,45 @@ export function StepDeliveryWarehousePanel({
   );
   const hasInWarehouse = inWarehouseContainers.length > 0;
 
-  const [mode, setMode] = React.useState<DeliveryActionMode>(
-    hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER',
+  const initialMode: DeliveryActionMode = hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER';
+  const [mode, setMode] = React.useState<DeliveryActionMode>(initialMode);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>(() =>
+    initialMode === 'DISPATCH_FROM_WAREHOUSE'
+      ? inWarehouseContainers.map((c) => c.id)
+      : state.containers
+          .filter((c) => c.deliveryStatus.toUpperCase() !== 'DELIVERED')
+          .map((c) => c.id),
   );
-  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
 
   const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const [dateOfDelivery, setDateOfDelivery] = React.useState(todayIso);
-  const [factoryDeliveryDate, setFactoryDeliveryDate] = React.useState('');
-  const [warehouseName, setWarehouseName] = React.useState('Main CFS Warehouse');
-  const [gateInDate, setGateInDate] = React.useState(todayIso);
-  const [gateOutDate, setGateOutDate] = React.useState(todayIso);
-  const [freeDaysAllowed, setFreeDaysAllowed] = React.useState('7');
-  const [storageRatePerDay, setStorageRatePerDay] = React.useState('500');
+  const firstWhInit = state.containers.find((c) => c.warehouseName);
+  const [dateOfDelivery, setDateOfDelivery] = React.useState(
+    () => state.shipment.dateOfDelivery || todayIso,
+  );
+  const [factoryDeliveryDate, setFactoryDeliveryDate] = React.useState(
+    () => state.shipment.factoryDeliveryDate || '',
+  );
+  const [warehouseName, setWarehouseName] = React.useState(
+    () => firstWhInit?.warehouseName || 'Main CFS Warehouse',
+  );
+  const [gateInDate, setGateInDate] = React.useState(() => firstWhInit?.gateInDate || todayIso);
+  const [gateOutDate, setGateOutDate] = React.useState(() => firstWhInit?.gateOutDate || todayIso);
+  const [freeDaysAllowed, setFreeDaysAllowed] = React.useState(() =>
+    firstWhInit ? String(firstWhInit.freeDaysAllowed ?? 7) : '7',
+  );
+  const [storageRatePerDay, setStorageRatePerDay] = React.useState(() =>
+    firstWhInit ? String(firstWhInit.storageRatePerDay ?? 500) : '500',
+  );
   const [transporterName, setTransporterName] = React.useState('');
   const [vehicleNumber, setVehicleNumber] = React.useState('');
   const [lrNumber, setLrNumber] = React.useState('');
-  const [emptyReturnDate, setEmptyReturnDate] = React.useState('');
+  const [emptyReturnDate, setEmptyReturnDate] = React.useState(
+    () => state.shipment.emptyReturnDate || '',
+  );
   const [remarks, setRemarks] = React.useState('');
   const [saving, setSaving] = React.useState(false);
 
-  const prevShipmentIdRef = React.useRef<string>('');
+  const prevShipmentIdRef = React.useRef<string>(state.shipment.id);
 
   React.useEffect(() => {
     const firstWh = state.containers.find((c) => c.warehouseName);
