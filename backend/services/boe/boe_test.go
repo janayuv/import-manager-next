@@ -2,7 +2,9 @@ package boe_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
@@ -11,9 +13,11 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/boe"
 	"github.com/janayuv/import-manager-next/backend/services/security"
+	"github.com/janayuv/import-manager-next/backend/services/shipment"
+	"github.com/janayuv/import-manager-next/backend/services/supplier"
 )
 
-func setupBOESvc(t *testing.T) (*boe.Service, *security.Service) {
+func setupBOETestEnv(t *testing.T) (*boe.Service, *shipment.Service, *supplier.Service, *sql.DB) {
 	t.Helper()
 	tmp := t.TempDir()
 	mgr, err := connection.OpenEncrypted(filepath.Join(tmp, "boe_test.db"), "test-key-32-chars-minimum-123456")
@@ -32,7 +36,16 @@ func setupBOESvc(t *testing.T) (*boe.Service, *security.Service) {
 	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
 		t.Fatalf("admin setup: %v", err)
 	}
-	return boe.NewService(db, secSvc, auditSvc, filepath.Join(tmp, "boe_att")), secSvc
+	return boe.NewService(db, secSvc, auditSvc, filepath.Join(tmp, "boe_att")),
+		shipment.NewService(db, secSvc, auditSvc),
+		supplier.NewService(db, secSvc, auditSvc),
+		db
+}
+
+func setupBOESvc(t *testing.T) (*boe.Service, *security.Service) {
+	t.Helper()
+	boeSvc, _, _, _ := setupBOETestEnv(t)
+	return boeSvc, nil
 }
 
 func TestBOECRUDAndSoftDeleteReImport(t *testing.T) {
@@ -115,5 +128,144 @@ func TestBOECRUDAndSoftDeleteReImport(t *testing.T) {
 	}
 	if created2.BENumber != "3965278" {
 		t.Fatalf("expected created2 BE number 3965278, got %s", created2.BENumber)
+	}
+}
+
+func TestUpdateAndAttachmentBlockedWhenLinkedShipmentFrozen(t *testing.T) {
+	boeSvc, shipSvc, supSvc, db := setupBOETestEnv(t)
+
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Nidec", Country: "Japan", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	boeRec, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber:      "BE-FRZ-101",
+		BEDate:        "2026-11-20",
+		Location:      "INMAA4",
+		BOEStage:      "FIRST_COPY",
+		FirstCopyDate: "2026-11-20",
+	})
+	if err != nil {
+		t.Fatalf("create BOE: %v", err)
+	}
+	if boeRec.BOEStage != "FIRST_COPY" || boeRec.FirstCopyDate != "2026-11-20" {
+		t.Fatalf("unexpected BOE stage/date fields: %+v", boeRec)
+	}
+
+	sh, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-FRZ-101",
+		InvoiceDate:     "2026-11-18",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    10000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		BOEID:           boeRec.ID,
+	})
+	if err != nil {
+		t.Fatalf("create shipment with BOEID: %v", err)
+	}
+	if sh.BOEID != boeRec.ID {
+		t.Fatalf("expected shipment BOEID %s, got %s", boeRec.ID, sh.BOEID)
+	}
+
+	attDirect, err := boeSvc.SaveAttachmentWithCategory("", boeRec.ID, "FIRST_COPY", "pre_freeze_first.pdf", []byte("%PDF-1.4 first"))
+	if err != nil {
+		t.Fatalf("pre-freeze SaveAttachmentWithCategory failed: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-FRZ-1', ?, ?, 'Nidec', 'INV-FRZ-101', 'Awaiting BOE Data', '{}', '[]', '{}')`,
+		sh.ID, boeRec.ID,
+	); err != nil {
+		t.Fatalf("insert boe_calculations: %v", err)
+	}
+	attCalc, err := boeSvc.SaveAttachment("BOEC-FRZ-1", "pre_freeze_calc.pdf", []byte("%PDF-1.4 calc"))
+	if err != nil {
+		t.Fatalf("pre-freeze SaveAttachment failed: %v", err)
+	}
+
+	if _, err := shipSvc.Freeze(sh.ID); err != nil {
+		t.Fatalf("freeze shipment: %v", err)
+	}
+
+	if _, err := boeSvc.Update(boeRec.ID, models.BOEDetailInput{
+		BENumber: "BE-FRZ-101",
+		BEDate:   "2026-11-20",
+		Location: "INMAA4",
+		DutyPaid: 5000,
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen-shipment error on boeSvc.Update, got: %v", err)
+	}
+
+	if _, err := boeSvc.SaveAttachment("BOEC-FRZ-1", "blocked_calc.pdf", []byte("blocked")); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen-shipment error on boeSvc.SaveAttachment, got: %v", err)
+	}
+
+	if _, err := boeSvc.SaveAttachmentWithCategory("", boeRec.ID, "FINAL_COPY", "blocked_boe.pdf", []byte("blocked")); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen-shipment error on boeSvc.SaveAttachmentWithCategory, got: %v", err)
+	}
+
+	if err := boeSvc.DeleteAttachment(attDirect.ID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen-shipment error on boeSvc.DeleteAttachment(direct), got: %v", err)
+	}
+	if err := boeSvc.DeleteAttachment(attCalc.ID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen-shipment error on boeSvc.DeleteAttachment(calc), got: %v", err)
+	}
+
+	if _, err := shipSvc.Unfreeze(sh.ID); err != nil {
+		t.Fatalf("unfreeze shipment: %v", err)
+	}
+	updatedBOE, err := boeSvc.Update(boeRec.ID, models.BOEDetailInput{
+		BENumber:      "BE-FRZ-101",
+		BEDate:        "2026-11-20",
+		Location:      "INMAA4",
+		DutyPaid:      5000,
+		BOEStage:      "FINAL_COPY",
+		FinalCopyDate: "2026-11-22",
+		OOCDate:       "2026-11-23",
+	})
+	if err != nil {
+		t.Fatalf("expected Update to succeed after unfreeze, got: %v", err)
+	}
+	if updatedBOE.BOEStage != "FINAL_COPY" || updatedBOE.FirstCopyDate != "2026-11-20" || updatedBOE.FinalCopyDate != "2026-11-22" || updatedBOE.OOCDate != "2026-11-23" {
+		t.Fatalf("unexpected updated BOE fields: %+v", updatedBOE)
+	}
+	if err := boeSvc.DeleteAttachment(attDirect.ID); err != nil {
+		t.Fatalf("expected DeleteAttachment to succeed after unfreeze, got: %v", err)
+	}
+}
+
+func TestSaveAttachmentWithCategoryAndBOEID(t *testing.T) {
+	boeSvc, _, _, _ := setupBOETestEnv(t)
+
+	boeRec, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-ATT-201",
+		BEDate:   "2026-11-21",
+		Location: "INMAA4",
+	})
+	if err != nil {
+		t.Fatalf("create BOE: %v", err)
+	}
+	if boeRec.BOEStage != "FIRST_COPY" {
+		t.Fatalf("expected default boeStage FIRST_COPY, got %q", boeRec.BOEStage)
+	}
+
+	att, err := boeSvc.SaveAttachmentWithCategory("", boeRec.ID, "FIRST_COPY", "first.pdf", []byte("%PDF-1.4 first copy bytes"))
+	if err != nil {
+		t.Fatalf("SaveAttachmentWithCategory without calcID failed: %v", err)
+	}
+	if att.ID == "" || att.BOECalculationID != "" || att.BOEID != boeRec.ID || att.DocCategory != "FIRST_COPY" || att.FileName != "first.pdf" {
+		t.Fatalf("unexpected attachment returned: %+v", att)
+	}
+
+	list, err := boeSvc.ListAttachmentsByBOE(boeRec.ID)
+	if err != nil {
+		t.Fatalf("ListAttachmentsByBOE failed: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != att.ID || list[0].BOECalculationID != "" || list[0].BOEID != boeRec.ID || list[0].DocCategory != "FIRST_COPY" {
+		t.Fatalf("unexpected attachment list: %+v", list)
 	}
 }

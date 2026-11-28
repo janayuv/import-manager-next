@@ -292,3 +292,125 @@ func TestShipmentDuplicateRejectionAndCSVIntraBatch(t *testing.T) {
 		t.Errorf("expected intra-batch duplicate error for row 4, got: %s", impRes.Errors[1].Message)
 	}
 }
+
+func TestShipmentDetailIncludesDirectBOELink(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_direct_boe_test.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Direct BOE Sup", Country: "Germany", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+		VALUES ('BOE-DIRECT-1', 'BE-DIR-001', '2026-11-22', 'INMAA4', 500000, 95000, 0, 'FIRST_COPY')`,
+	); err != nil {
+		t.Fatalf("insert boe_details: %v", err)
+	}
+
+	svc := shipment.NewService(db, secSvc, auditSvc)
+	sh, err := svc.Create(models.ShipmentInput{
+		SupplierID:               sup.ID,
+		InvoiceNumber:            "INV-DIR-01",
+		InvoiceDate:              "2026-11-20",
+		GoodsCategory:            "Machinery",
+		InvoiceValue:             12000,
+		InvoiceCurrency:          "EUR",
+		Incoterm:                 "FOB",
+		BOEID:                    "BOE-DIRECT-1",
+		ForwarderName:            "Kuehne+Nagel",
+		CHAName:                  "Apex Customs",
+		DONumber:                 "DO-881",
+		DOReleaseDate:            "2026-11-23",
+		DOStatus:                 "RELEASED",
+		FreightLinerChargeStatus: "PAID",
+		FreightLinerPaidDate:     "2026-11-22",
+		FreightLinerNotes:        "Wire settled",
+	})
+	if err != nil {
+		t.Fatalf("create shipment with direct BOE & DO fields: %v", err)
+	}
+	if sh.BOEID != "BOE-DIRECT-1" || sh.ForwarderName != "Kuehne+Nagel" || sh.CHAName != "Apex Customs" ||
+		sh.DONumber != "DO-881" || sh.DOReleaseDate != "2026-11-23" || sh.DOStatus != "RELEASED" ||
+		sh.FreightLinerChargeStatus != "PAID" || sh.FreightLinerPaidDate != "2026-11-22" || sh.FreightLinerNotes != "Wire settled" {
+		t.Fatalf("unexpected shipment fields after create: %+v", sh)
+	}
+
+	detail, err := svc.GetDetail(sh.ID)
+	if err != nil {
+		t.Fatalf("GetDetail failed: %v", err)
+	}
+	if len(detail.BOEs) != 1 {
+		t.Fatalf("expected 1 linked BOE in detail.BOEs without boe_calculations rows, got %d (%+v)", len(detail.BOEs), detail.BOEs)
+	}
+	if detail.BOEs[0].ID != "BOE-DIRECT-1" || detail.BOEs[0].BENumber != "BE-DIR-001" || detail.BOEs[0].BEDate != "2026-11-22" {
+		t.Fatalf("unexpected detail.BOEs[0]: %+v", detail.BOEs[0])
+	}
+
+	// Updating legacy fields without passing BOEID / DO / Freight fields preserves existing Wizard fields
+	updated, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-DIR-01",
+		InvoiceDate:     "2026-11-20",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    12000,
+		InvoiceCurrency: "EUR",
+		Incoterm:        "FOB",
+		Status:          "customs-clearance",
+	})
+	if err != nil {
+		t.Fatalf("legacy Update failed: %v", err)
+	}
+	if updated.BOEID != "BOE-DIRECT-1" || updated.DOStatus != "RELEASED" || updated.ForwarderName != "Kuehne+Nagel" {
+		t.Fatalf("expected legacy Update to preserve direct BOE/DO/Forwarder fields, got %+v", updated)
+	}
+
+	// Adding a boe_calculations row for the same BOEID must NOT duplicate detail.BOEs
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-DIR-1', ?, 'BOE-DIRECT-1', 'Direct BOE Sup', 'INV-DIR-01', 'Awaiting BOE Data', '{}', '[]', '{}')`,
+		sh.ID,
+	); err != nil {
+		t.Fatalf("insert boe_calculations: %v", err)
+	}
+	detail2, err := svc.GetDetail(sh.ID)
+	if err != nil {
+		t.Fatalf("GetDetail 2 failed: %v", err)
+	}
+	if len(detail2.BOEs) != 1 || detail2.BOEs[0].ReconStatus != "Awaiting BOE Data" {
+		t.Fatalf("expected deduplicated single BOE with ReconStatus 'Awaiting BOE Data', got %+v", detail2.BOEs)
+	}
+
+	// Creating a shipment omitting DO/freight statuses defaults both to PENDING
+	shDefault, err := svc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-DIR-02",
+		InvoiceDate:     "2026-11-21",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "EUR",
+		Incoterm:        "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create default shipment: %v", err)
+	}
+	if shDefault.DOStatus != "PENDING" || shDefault.FreightLinerChargeStatus != "PENDING" || shDefault.BOEID != "" {
+		t.Fatalf("expected default PENDING statuses and empty BOEID, got %+v", shDefault)
+	}
+}

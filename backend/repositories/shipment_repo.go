@@ -96,6 +96,10 @@ func (r *ShipmentRepository) List(req models.ShipmentPageRequest) (models.Shipme
 		       COALESCE(s.planned_eta,''), COALESCE(s.revised_eta,''), COALESCE(s.actual_eta,''),
 		       COALESCE(s.vessel_discharge_date,''), COALESCE(s.customs_ooc_date,''),
 		       COALESCE(s.factory_delivery_date,''), COALESCE(s.empty_return_date,''),
+		       COALESCE(s.boe_id,''), COALESCE(s.forwarder_name,''), COALESCE(s.cha_name,''),
+		       COALESCE(s.do_number,''), COALESCE(s.do_release_date,''),
+		       COALESCE(s.do_status,'PENDING'), COALESCE(s.freight_liner_charge_status,'PENDING'),
+		       COALESCE(s.freight_liner_paid_date,''), COALESCE(s.freight_liner_notes,''),
 		       COALESCE(s.status,'docs-rcvd'), COALESCE(s.date_of_delivery,''),
 		       s.is_frozen, COALESCE(s.created_at,'')
 		FROM shipments s
@@ -140,6 +144,10 @@ func (r *ShipmentRepository) GetByID(id string) (models.Shipment, error) {
 		       COALESCE(s.planned_eta,''), COALESCE(s.revised_eta,''), COALESCE(s.actual_eta,''),
 		       COALESCE(s.vessel_discharge_date,''), COALESCE(s.customs_ooc_date,''),
 		       COALESCE(s.factory_delivery_date,''), COALESCE(s.empty_return_date,''),
+		       COALESCE(s.boe_id,''), COALESCE(s.forwarder_name,''), COALESCE(s.cha_name,''),
+		       COALESCE(s.do_number,''), COALESCE(s.do_release_date,''),
+		       COALESCE(s.do_status,'PENDING'), COALESCE(s.freight_liner_charge_status,'PENDING'),
+		       COALESCE(s.freight_liner_paid_date,''), COALESCE(s.freight_liner_notes,''),
 		       COALESCE(s.status,'docs-rcvd'), COALESCE(s.date_of_delivery,''),
 		       s.is_frozen, COALESCE(s.created_at,'')
 		FROM shipments s
@@ -258,6 +266,21 @@ func (r *ShipmentRepository) Create(in models.ShipmentInput) (models.Shipment, e
 		legacyDelivery = factoryDelivery
 	}
 
+	boeID := strings.TrimSpace(in.BOEID)
+	if boeID != "" {
+		if err := r.ensureBOEUnclaimed(boeID, id); err != nil {
+			return models.Shipment{}, err
+		}
+	}
+	doStatus := strings.ToUpper(strings.TrimSpace(in.DOStatus))
+	if doStatus == "" {
+		doStatus = "PENDING"
+	}
+	flStatus := strings.ToUpper(strings.TrimSpace(in.FreightLinerChargeStatus))
+	if flStatus == "" {
+		flStatus = "PENDING"
+	}
+
 	_, err := r.db.Exec(`
 		INSERT INTO shipments (
 			id, supplier_id, invoice_number, invoice_date, goods_category,
@@ -265,14 +288,19 @@ func (r *ShipmentRepository) Create(in models.ShipmentInput) (models.Shipment, e
 			bl_awb_number, bl_awb_date, vessel_name, container_number, gross_weight_kg,
 			etd, eta, planned_etd, actual_etd, planned_eta, revised_eta, actual_eta,
 			vessel_discharge_date, customs_ooc_date, factory_delivery_date, empty_return_date,
+			boe_id, forwarder_name, cha_name, do_number, do_release_date,
+			do_status, freight_liner_charge_status, freight_liner_paid_date, freight_liner_notes,
 			status, date_of_delivery, is_frozen, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
 		id, in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
 		in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
 		nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
 		nullIfEmpty(legacyETD), nullIfEmpty(legacyETA), nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
 		nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
 		nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
+		nullIfEmpty(boeID), strings.TrimSpace(in.ForwarderName), strings.TrimSpace(in.CHAName),
+		strings.TrimSpace(in.DONumber), strings.TrimSpace(in.DOReleaseDate),
+		doStatus, flStatus, strings.TrimSpace(in.FreightLinerPaidDate), strings.TrimSpace(in.FreightLinerNotes),
 		in.Status, nullIfEmpty(legacyDelivery), now,
 	)
 	if err != nil {
@@ -336,6 +364,16 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 		legacyDelivery = factoryDelivery
 	}
 
+	cleanID := strings.TrimSpace(id)
+	boeID := strings.TrimSpace(in.BOEID)
+	if boeID != "" {
+		if err := r.ensureBOEUnclaimed(boeID, cleanID); err != nil {
+			return models.Shipment{}, err
+		}
+	}
+	doStatus := strings.ToUpper(strings.TrimSpace(in.DOStatus))
+	flStatus := strings.ToUpper(strings.TrimSpace(in.FreightLinerChargeStatus))
+
 	res, err := r.db.Exec(`
 		UPDATE shipments SET
 			supplier_id = ?,
@@ -363,6 +401,15 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 			customs_ooc_date = ?,
 			factory_delivery_date = ?,
 			empty_return_date = ?,
+			boe_id = COALESCE(NULLIF(?, ''), boe_id),
+			forwarder_name = COALESCE(NULLIF(?, ''), forwarder_name),
+			cha_name = COALESCE(NULLIF(?, ''), cha_name),
+			do_number = COALESCE(NULLIF(?, ''), do_number),
+			do_release_date = COALESCE(NULLIF(?, ''), do_release_date),
+			do_status = COALESCE(NULLIF(?, ''), NULLIF(do_status, ''), 'PENDING'),
+			freight_liner_charge_status = COALESCE(NULLIF(?, ''), NULLIF(freight_liner_charge_status, ''), 'PENDING'),
+			freight_liner_paid_date = COALESCE(NULLIF(?, ''), freight_liner_paid_date),
+			freight_liner_notes = COALESCE(NULLIF(?, ''), freight_liner_notes),
 			status = ?,
 			date_of_delivery = ?
 		WHERE id = ? AND deleted_at IS NULL`,
@@ -373,8 +420,11 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 		nullIfEmpty(plannedETD), nullIfEmpty(actualETD),
 		nullIfEmpty(plannedETA), nullIfEmpty(revisedETA), nullIfEmpty(actualETA),
 		nullIfEmpty(vesselDischarge), nullIfEmpty(customsOOC), nullIfEmpty(factoryDelivery), nullIfEmpty(emptyReturn),
+		boeID, strings.TrimSpace(in.ForwarderName), strings.TrimSpace(in.CHAName),
+		strings.TrimSpace(in.DONumber), strings.TrimSpace(in.DOReleaseDate),
+		doStatus, flStatus, strings.TrimSpace(in.FreightLinerPaidDate), strings.TrimSpace(in.FreightLinerNotes),
 		in.Status, nullIfEmpty(legacyDelivery),
-		strings.TrimSpace(id),
+		cleanID,
 	)
 	if err != nil {
 		return models.Shipment{}, fmt.Errorf("update shipment %s: %w", id, err)
@@ -460,21 +510,40 @@ func (r *ShipmentRepository) GetDetail(id string) (models.ShipmentDetail, error)
 	detail.Invoices = allInvs
 
 	boeRows, err := r.db.Query(`
-		SELECT bd.id, bd.be_number, bd.be_date, bd.location, COALESCE(bd.duty_amount,0), COALESCE(bd.duty_paid,0), COALESCE(bc.status,'')
-		FROM boe_calculations bc
-		JOIN boe_details bd ON bd.id = bc.boe_id
-		WHERE bc.shipment_id = ? AND bc.deleted_at IS NULL AND bd.deleted_at IS NULL
-		ORDER BY bd.be_date DESC`, sh.ID)
+		SELECT bd.id, bd.be_number, bd.be_date, bd.location,
+		       COALESCE(bd.duty_amount,0), COALESCE(bd.duty_paid,0),
+		       COALESCE((
+		           SELECT bc.status
+		           FROM boe_calculations bc
+		           WHERE bc.shipment_id = ? AND bc.boe_id = bd.id AND bc.deleted_at IS NULL
+		           ORDER BY bc.created_at DESC, bc.id DESC
+		           LIMIT 1
+		       ), ''),
+		       COALESCE(bd.boe_stage, 'FIRST_COPY')
+		FROM boe_details bd
+		WHERE bd.deleted_at IS NULL
+		  AND (
+		      bd.id = ?
+		      OR EXISTS (
+		          SELECT 1
+		          FROM boe_calculations bc
+		          WHERE bc.shipment_id = ? AND bc.boe_id = bd.id AND bc.deleted_at IS NULL
+		      )
+		  )
+		ORDER BY bd.be_date DESC, bd.id DESC`, sh.ID, sh.BOEID, sh.ID)
 	if err != nil {
 		return models.ShipmentDetail{}, err
 	}
 	defer boeRows.Close()
 	for boeRows.Next() {
 		var b models.ShipmentLinkedBOE
-		if err := boeRows.Scan(&b.ID, &b.BENumber, &b.BEDate, &b.Location, &b.DutyAmount, &b.DutyPaid, &b.ReconStatus); err != nil {
+		if err := boeRows.Scan(&b.ID, &b.BENumber, &b.BEDate, &b.Location, &b.DutyAmount, &b.DutyPaid, &b.ReconStatus, &b.BOEStage); err != nil {
 			return models.ShipmentDetail{}, err
 		}
 		detail.BOEs = append(detail.BOEs, b)
+	}
+	if err := boeRows.Err(); err != nil {
+		return models.ShipmentDetail{}, err
 	}
 
 	expRows, err := r.db.Query(`
@@ -528,6 +597,25 @@ func scanShipmentRow(row rowScanner, sh *models.Shipment) error {
 		&sh.PlannedETA, &sh.RevisedETA, &sh.ActualETA,
 		&sh.VesselDischargeDate, &sh.CustomsOOCDate,
 		&sh.FactoryDeliveryDate, &sh.EmptyReturnDate,
+		&sh.BOEID, &sh.ForwarderName, &sh.CHAName,
+		&sh.DONumber, &sh.DOReleaseDate,
+		&sh.DOStatus, &sh.FreightLinerChargeStatus,
+		&sh.FreightLinerPaidDate, &sh.FreightLinerNotes,
 		&sh.Status, &sh.DateOfDelivery, &sh.IsFrozen, &sh.CreatedAt,
 	)
+}
+
+func (r *ShipmentRepository) ensureBOEUnclaimed(boeID, selfShipmentID string) error {
+	var ownerID string
+	err := r.db.QueryRow(`
+		SELECT id FROM shipments
+		WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
+		LIMIT 1`, boeID, selfShipmentID).Scan(&ownerID)
+	if err == nil && ownerID != "" {
+		return fmt.Errorf("BOE %q is already linked to shipment %s", boeID, ownerID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return nil
 }

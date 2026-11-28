@@ -13,6 +13,10 @@ type BOEDetail struct {
 	ChallanNumber        string  `json:"challanNumber"`
 	RefID                string  `json:"refId"`
 	TransactionID        string  `json:"transactionId"`
+	BOEStage             string  `json:"boeStage,omitempty"`
+	FirstCopyDate        string  `json:"firstCopyDate,omitempty"`
+	FinalCopyDate        string  `json:"finalCopyDate,omitempty"`
+	OOCDate              string  `json:"oocDate,omitempty"`
 }
 
 // BOEDetailInput carries fields to create or update a boe_details record.
@@ -27,12 +31,18 @@ type BOEDetailInput struct {
 	ChallanNumber        string  `json:"challanNumber"`
 	RefID                string  `json:"refId"`
 	TransactionID        string  `json:"transactionId"`
+	BOEStage             string  `json:"boeStage,omitempty"`
+	FirstCopyDate        string  `json:"firstCopyDate,omitempty"`
+	FinalCopyDate        string  `json:"finalCopyDate,omitempty"`
+	OOCDate              string  `json:"oocDate,omitempty"`
 }
 
 // BOEAttachment mirrors a row in boe_attachments.
 type BOEAttachment struct {
 	ID               string `json:"id"`
 	BOECalculationID string `json:"boeCalculationId"`
+	BOEID            string `json:"boeId,omitempty"`
+	DocCategory      string `json:"docCategory,omitempty"`
 	FileName         string `json:"fileName"`
 	FilePath         string `json:"filePath"`
 	UploadedAt       string `json:"uploadedAt"`

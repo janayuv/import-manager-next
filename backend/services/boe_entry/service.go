@@ -87,6 +87,9 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 		if json.Unmarshal([]byte(formJSON), &params) == nil && json.Unmarshal([]byte(resJSON), &result) == nil {
 			params.ID = calcID
 			params.BOEID = boeID
+			if params.BOEID == "" && sh.BOEID != "" {
+				params.BOEID = sh.BOEID
+			}
 			params.Status = status
 			if len(params.LineItems) == 0 {
 				_ = json.Unmarshal([]byte(itemJSON), &params.LineItems)
@@ -157,13 +160,23 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 
 	// Prioritize statutory BOE filing date if a linked BOE detail exists for this shipment
 	var linkedBEDate string
-	if err := s.db.QueryRow(`
-		SELECT b.be_date
-		FROM boe_details b
-		JOIN boe_calculations bc ON bc.boe_id = b.id
-		WHERE bc.shipment_id = ? AND bc.deleted_at IS NULL AND b.be_date != ''
-		ORDER BY b.be_date DESC LIMIT 1`, sh.ID,
-	).Scan(&linkedBEDate); err == nil && strings.TrimSpace(linkedBEDate) != "" {
+	if sh.BOEID != "" {
+		_ = s.db.QueryRow(`
+			SELECT be_date
+			FROM boe_details
+			WHERE id = ? AND deleted_at IS NULL AND be_date != ''`, sh.BOEID,
+		).Scan(&linkedBEDate)
+	}
+	if strings.TrimSpace(linkedBEDate) == "" {
+		_ = s.db.QueryRow(`
+			SELECT b.be_date
+			FROM boe_details b
+			JOIN boe_calculations bc ON bc.boe_id = b.id
+			WHERE bc.shipment_id = ? AND bc.deleted_at IS NULL AND b.deleted_at IS NULL AND b.be_date != ''
+			ORDER BY b.be_date DESC LIMIT 1`, sh.ID,
+		).Scan(&linkedBEDate)
+	}
+	if strings.TrimSpace(linkedBEDate) != "" {
 		refDate = strings.TrimSpace(linkedBEDate)
 	}
 
@@ -188,6 +201,7 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 
 	params := models.BOECalcParams{
 		ShipmentID:             sh.ID,
+		BOEID:                  sh.BOEID,
 		SupplierName:           sh.SupplierName,
 		InvoiceNumber:          sh.InvoiceNumber,
 		InvoiceCurrency:        sh.InvoiceCurrency,
@@ -578,10 +592,10 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, errors.New("save blocked: one or more line items have boeBcdRate > actualBcdRate")
 	}
 
-	// Blocker 2: Linked BOE dutyPaid reconciliation check
+	// Blocker 2: Linked BOE dutyPaid reconciliation check & 1:1 guard
 	boeID := strings.TrimSpace(params.BOEID)
+	var dutyPaid float64
 	if boeID != "" {
-		var dutyPaid float64
 		err := s.db.QueryRow(`SELECT COALESCE(duty_paid, 0) FROM boe_details WHERE id = ? AND deleted_at IS NULL`, boeID).Scan(&dutyPaid)
 		if errors.Is(err, sql.ErrNoRows) {
 			return models.BOECalculationSummary{}, fmt.Errorf("linked BOE %q not found", boeID)
@@ -589,31 +603,48 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		if err != nil {
 			return models.BOECalculationSummary{}, err
 		}
-		paidRound := math.Round(dutyPaid)
-		grossRound := math.Round(result.CustomsDutyTotal)
-		cashRound := math.Round(result.CashCustomsDutyTotal)
-		grossDiff := math.Abs(paidRound - grossRound)
-		cashDiff := math.Abs(paidRound - cashRound)
-		// Allow ±1 rupee statutory round-off tolerance under Section 154 Customs Act
-		if grossDiff > 1 && cashDiff > 1 {
-			return models.BOECalculationSummary{}, fmt.Errorf(
-				"save blocked: linked BOE dutyPaid (%.0f) does not match computed customsDutyTotal (%.0f) or cash challan (%.0f)",
-				paidRound, grossRound, cashRound,
-			)
+		var conflictShipmentID string
+		if qErr := s.db.QueryRow(`
+			SELECT id FROM shipments
+			WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
+			LIMIT 1`, boeID, sh.ID).Scan(&conflictShipmentID); qErr == nil && conflictShipmentID != "" {
+			return models.BOECalculationSummary{}, fmt.Errorf("save blocked: BOE %q is already linked to shipment %s", boeID, conflictShipmentID)
+		} else if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			return models.BOECalculationSummary{}, qErr
+		}
+		if dutyPaid > 0 {
+			paidRound := math.Round(dutyPaid)
+			grossRound := math.Round(result.CustomsDutyTotal)
+			cashRound := math.Round(result.CashCustomsDutyTotal)
+			grossDiff := math.Abs(paidRound - grossRound)
+			cashDiff := math.Abs(paidRound - cashRound)
+			// Allow ±1 rupee statutory round-off tolerance under Section 154 Customs Act
+			if grossDiff > 1 && cashDiff > 1 {
+				return models.BOECalculationSummary{}, fmt.Errorf(
+					"save blocked: linked BOE dutyPaid (%.0f) does not match computed customsDutyTotal (%.0f) or cash challan (%.0f)",
+					paidRound, grossRound, cashRound,
+				)
+			}
 		}
 	}
 
 	reconStatus := strings.TrimSpace(params.Status)
-	if reconStatus == "" || (boeID != "" && reconStatus == "Awaiting BOE Data") {
-		if boeID != "" {
-			reconStatus = "Reconciled"
-		} else {
+	if boeID != "" {
+		if dutyPaid > 0 {
+			if reconStatus == "" || reconStatus == "Awaiting BOE Data" {
+				reconStatus = "Reconciled"
+			}
+		} else if reconStatus == "" || reconStatus == "Reconciled" || reconStatus == "Awaiting BOE Data" {
 			reconStatus = "Awaiting BOE Data"
 		}
+	} else if reconStatus == "" {
+		reconStatus = "Awaiting BOE Data"
 	}
 	if !allowedReconStatuses[reconStatus] {
 		return models.BOECalculationSummary{}, fmt.Errorf("invalid reconciliation status %q", reconStatus)
 	}
+	params.BOEID = boeID
+	params.Status = reconStatus
 
 	formBlob, err := json.Marshal(params)
 	if err != nil {
@@ -690,6 +721,22 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 			}
 		}
 
+		// Sync 1:1 shipments.boe_id when a BOE is linked
+		if boeID != "" {
+			var conflictShipmentID string
+			if qErr := tx.QueryRow(`
+				SELECT id FROM shipments
+				WHERE boe_id = ? AND id <> ? AND deleted_at IS NULL
+				LIMIT 1`, boeID, sh.ID).Scan(&conflictShipmentID); qErr == nil && conflictShipmentID != "" {
+				return fmt.Errorf("BOE %q is already linked to shipment %s", boeID, conflictShipmentID)
+			} else if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
+			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ? AND deleted_at IS NULL`, boeID, sh.ID); bErr != nil {
+				return bErr
+			}
+		}
+
 		// Transition shipment status -> customs-clearance unless already delivered/terminal.
 		curSt := strings.ToLower(strings.TrimSpace(sh.Status))
 		if curSt != "delivered" && curSt != "ready-dly" && curSt != "cancelled" && curSt != "closed" && curSt != "completed" {
@@ -707,7 +754,7 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, fmt.Errorf("save BOE calculation: %w", err)
 	}
 
-	if boeID != "" {
+	if boeID != "" && dutyPaid > 0 {
 		_, _ = s.shipRepo.UpdateReadyForDelivery("")
 	}
 	_ = s.audit.RecordTableAudit("boe_calculations", calcID, "UPSERT", sess.UserID, nil, result, map[string]any{
@@ -723,6 +770,7 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		InvoiceNumber:    params.InvoiceNumber,
 		Status:           reconStatus,
 		CustomsDutyTotal: result.CustomsDutyTotal,
+		DutyPaid:         dutyPaid,
 		AssessableTotal:  result.TotalAssessableValue,
 	}, nil
 }

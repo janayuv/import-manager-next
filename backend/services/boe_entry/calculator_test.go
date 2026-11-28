@@ -678,3 +678,192 @@ func TestCalculateDutiesRoundOffAdjustment(t *testing.T) {
 		t.Fatalf("expected error for roundoff adjustment > 50")
 	}
 }
+
+func TestLoadShipmentContextPrefillsBOEIDFromShipment(t *testing.T) {
+	tmp := t.TempDir()
+	mgr, err := connection.OpenEncrypted(filepath.Join(tmp, "boe_prefill.db"), "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, _ := supSvc.Create(models.SupplierInput{SupplierName: "Fanuc", Country: "Japan", IsActive: true})
+
+	itemSvc := item_master.NewService(db, secSvc, auditSvc, tmp)
+	it, _ := itemSvc.Create(models.ItemInput{
+		PartNumber: "FN-10", ItemDescription: "Servo", Unit: "PCS", Currency: "USD",
+		UnitPrice: 100, HSNCode: "8501", SupplierID: sup.ID, IsActive: true, BCD: "7.5", SWS: "10", IGST: "18",
+	})
+
+	boeSvc := boe.NewService(db, secSvc, auditSvc, tmp)
+	firstCopyBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-PRE-1", BEDate: "2026-11-18", Location: "INMAA4", DutyPaid: 0, BOEStage: "FIRST_COPY",
+	})
+	if err != nil {
+		t.Fatalf("create BOE: %v", err)
+	}
+
+	shipSvc := shipment.NewService(db, secSvc, auditSvc)
+	sh, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-PRE-1", InvoiceDate: "2026-11-15",
+		GoodsCategory: "Machinery", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "CIF",
+		BOEID: firstCopyBOE.ID,
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	wiz := invoice_wizard.NewService(db, secSvc, auditSvc)
+	if _, err := wiz.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID: sh.ID, Finalize: true, LineTotalDecimals: 2, InvoiceTotalDecimals: 2,
+		Lines: []models.InvoiceLineInput{{ItemID: it.ID, Quantity: 10, UnitPrice: 100, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18}},
+	}); err != nil {
+		t.Fatalf("finalize invoice: %v", err)
+	}
+
+	entrySvc := boe_entry.NewService(db, secSvc, auditSvc)
+	ctxData, err := entrySvc.LoadShipmentContext(sh.ID)
+	if err != nil {
+		t.Fatalf("LoadShipmentContext failed: %v", err)
+	}
+	if ctxData.HasSaved {
+		t.Fatalf("expected HasSaved=false when no calculation row exists")
+	}
+	if ctxData.Params.BOEID != firstCopyBOE.ID {
+		t.Fatalf("expected Params.BOEID=%s prefilled from shipment, got %q", firstCopyBOE.ID, ctxData.Params.BOEID)
+	}
+}
+
+func TestSaveCalculationAllowsAwaitingWhenDutyPaidZero(t *testing.T) {
+	tmp := t.TempDir()
+	mgr, err := connection.OpenEncrypted(filepath.Join(tmp, "boe_awaiting.db"), "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, _ := supSvc.Create(models.SupplierInput{SupplierName: "Mitsubishi", Country: "Japan", IsActive: true})
+
+	itemSvc := item_master.NewService(db, secSvc, auditSvc, tmp)
+	it, _ := itemSvc.Create(models.ItemInput{
+		PartNumber: "MB-20", ItemDescription: "Controller", Unit: "PCS", Currency: "USD",
+		UnitPrice: 100, HSNCode: "8537", SupplierID: sup.ID, IsActive: true, BCD: "7.5", SWS: "10", IGST: "18",
+	})
+
+	boeSvc := boe.NewService(db, secSvc, auditSvc, tmp)
+	firstCopyBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-FC-10", BEDate: "2026-11-19", Location: "INMAA4", DutyPaid: 0, BOEStage: "FIRST_COPY",
+	})
+	if err != nil {
+		t.Fatalf("create First Copy BOE: %v", err)
+	}
+
+	shipSvc := shipment.NewService(db, secSvc, auditSvc)
+	sh1, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-FC-10", InvoiceDate: "2026-11-18",
+		GoodsCategory: "Electronics", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "CIF",
+		BOEID: firstCopyBOE.ID,
+	})
+	if err != nil {
+		t.Fatalf("create sh1: %v", err)
+	}
+
+	wiz := invoice_wizard.NewService(db, secSvc, auditSvc)
+	if _, err := wiz.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID: sh1.ID, Finalize: true, LineTotalDecimals: 2, InvoiceTotalDecimals: 2,
+		Lines: []models.InvoiceLineInput{{ItemID: it.ID, Quantity: 10, UnitPrice: 100, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18}},
+	}); err != nil {
+		t.Fatalf("finalize invoice 1: %v", err)
+	}
+
+	entrySvc := boe_entry.NewService(db, secSvc, auditSvc)
+	ctx1, err := entrySvc.LoadShipmentContext(sh1.ID)
+	if err != nil {
+		t.Fatalf("load ctx1: %v", err)
+	}
+	saved1, err := entrySvc.SaveCalculation(ctx1.Params)
+	if err != nil {
+		t.Fatalf("expected SaveCalculation to succeed when linked BOE duty_paid=0, got: %v", err)
+	}
+	if saved1.Status != "Awaiting BOE Data" {
+		t.Fatalf("expected status 'Awaiting BOE Data' when duty_paid=0, got %q", saved1.Status)
+	}
+
+	// Second shipment cannot steal firstCopyBOE (1:1 BOE guard)
+	sh2, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-FC-11", InvoiceDate: "2026-11-19",
+		GoodsCategory: "Electronics", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create sh2: %v", err)
+	}
+	if _, err := wiz.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID: sh2.ID, Finalize: true, LineTotalDecimals: 2, InvoiceTotalDecimals: 2,
+		Lines: []models.InvoiceLineInput{{ItemID: it.ID, Quantity: 10, UnitPrice: 100, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18}},
+	}); err != nil {
+		t.Fatalf("finalize invoice 2: %v", err)
+	}
+
+	ctx2, err := entrySvc.LoadShipmentContext(sh2.ID)
+	if err != nil {
+		t.Fatalf("load ctx2: %v", err)
+	}
+	ctx2.Params.BOEID = firstCopyBOE.ID
+	if _, err := entrySvc.SaveCalculation(ctx2.Params); err == nil {
+		t.Fatalf("expected 1:1 BOE guard to reject saving sh2 with BOE already claimed by sh1")
+	}
+
+	// Linked BOE with duty_paid > 0 that mismatches computed duty MUST still be blocked
+	mismatchBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-MM-11", BEDate: "2026-11-20", Location: "INMAA4", DutyPaid: 100,
+	})
+	if err != nil {
+		t.Fatalf("create mismatch BOE: %v", err)
+	}
+	ctx2.Params.BOEID = mismatchBOE.ID
+	if _, err := entrySvc.SaveCalculation(ctx2.Params); err == nil {
+		t.Fatalf("expected SaveCalculation to block mismatch when duty_paid > 0")
+	}
+
+	// Linked BOE with matching duty_paid > 0 syncs shipments.boe_id inside transaction
+	matchBOE, err := boeSvc.Create(models.BOEDetailInput{
+		BENumber: "BE-OK-11", BEDate: "2026-11-20", Location: "INMAA4", DutyPaid: ctx2.Result.CustomsDutyTotal,
+	})
+	if err != nil {
+		t.Fatalf("create match BOE: %v", err)
+	}
+	ctx2.Params.BOEID = matchBOE.ID
+	saved2, err := entrySvc.SaveCalculation(ctx2.Params)
+	if err != nil {
+		t.Fatalf("expected SaveCalculation with matching duty_paid to succeed, got: %v", err)
+	}
+	if saved2.Status != "Reconciled" {
+		t.Fatalf("expected status 'Reconciled', got %q", saved2.Status)
+	}
+	sh2After, err := shipSvc.GetByID(sh2.ID)
+	if err != nil || sh2After.BOEID != matchBOE.ID {
+		t.Fatalf("expected sh2.BOEID synced to %s, got %+v err=%v", matchBOE.ID, sh2After, err)
+	}
+}

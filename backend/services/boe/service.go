@@ -55,6 +55,14 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.db = db
 }
 
+var allowedBOEDocCategories = map[string]bool{
+	"FIRST_COPY": true,
+	"FINAL_COPY": true,
+	"CHALLAN":    true,
+	"DO_COPY":    true,
+	"OTHER":      true,
+}
+
 // List returns active BOE detail records filtered optionally by BE number, location, or challan.
 func (s *Service) List(search string) ([]models.BOEDetail, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
@@ -70,7 +78,9 @@ func (s *Service) List(search string) ([]models.BOEDetail, error) {
 	rows, err := s.db.Query(`
 		SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
 		       COALESCE(payment_date,''), COALESCE(duty_paid,0), COALESCE(challan_number,''),
-		       COALESCE(ref_id,''), COALESCE(transaction_id,'')
+		       COALESCE(ref_id,''), COALESCE(transaction_id,''),
+		       COALESCE(boe_stage,'FIRST_COPY'), COALESCE(first_copy_date,''),
+		       COALESCE(final_copy_date,''), COALESCE(ooc_date,'')
 		FROM boe_details
 		WHERE `+where+`
 		ORDER BY be_date DESC, id DESC`, args...)
@@ -85,6 +95,7 @@ func (s *Service) List(search string) ([]models.BOEDetail, error) {
 		if err := rows.Scan(
 			&b.ID, &b.BENumber, &b.BEDate, &b.Location, &b.TotalAssessmentValue, &b.DutyAmount,
 			&b.PaymentDate, &b.DutyPaid, &b.ChallanNumber, &b.RefID, &b.TransactionID,
+			&b.BOEStage, &b.FirstCopyDate, &b.FinalCopyDate, &b.OOCDate,
 		); err != nil {
 			return nil, err
 		}
@@ -106,11 +117,14 @@ func (s *Service) getByIDRaw(id string) (models.BOEDetail, error) {
 	err := s.db.QueryRow(`
 		SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
 		       COALESCE(payment_date,''), COALESCE(duty_paid,0), COALESCE(challan_number,''),
-		       COALESCE(ref_id,''), COALESCE(transaction_id,'')
+		       COALESCE(ref_id,''), COALESCE(transaction_id,''),
+		       COALESCE(boe_stage,'FIRST_COPY'), COALESCE(first_copy_date,''),
+		       COALESCE(final_copy_date,''), COALESCE(ooc_date,'')
 		FROM boe_details
 		WHERE id = ? AND deleted_at IS NULL`, strings.TrimSpace(id)).Scan(
 		&b.ID, &b.BENumber, &b.BEDate, &b.Location, &b.TotalAssessmentValue, &b.DutyAmount,
 		&b.PaymentDate, &b.DutyPaid, &b.ChallanNumber, &b.RefID, &b.TransactionID,
+		&b.BOEStage, &b.FirstCopyDate, &b.FinalCopyDate, &b.OOCDate,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.BOEDetail{}, fmt.Errorf("BOE %q not found", id)
@@ -127,6 +141,9 @@ func (s *Service) Create(in models.BOEDetailInput) (models.BOEDetail, error) {
 	if err := normalizeBOEInput(&in); err != nil {
 		return models.BOEDetail{}, err
 	}
+	if in.BOEStage == "" {
+		in.BOEStage = "FIRST_COPY"
+	}
 	var exists int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM boe_details WHERE be_number = ? AND be_date = ? AND deleted_at IS NULL`, in.BENumber, in.BEDate).Scan(&exists)
 	if exists > 0 {
@@ -139,10 +156,12 @@ func (s *Service) Create(in models.BOEDetailInput) (models.BOEDetail, error) {
 	_, err = s.db.Exec(`
 		INSERT INTO boe_details (
 			id, be_number, be_date, location, total_assessment_value, duty_amount,
-			payment_date, duty_paid, challan_number, ref_id, transaction_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			payment_date, duty_paid, challan_number, ref_id, transaction_id,
+			boe_stage, first_copy_date, final_copy_date, ooc_date
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.BENumber, in.BEDate, in.Location, in.TotalAssessmentValue, in.DutyAmount,
 		nullStr(in.PaymentDate), in.DutyPaid, nullStr(in.ChallanNumber), nullStr(in.RefID), nullStr(in.TransactionID),
+		in.BOEStage, in.FirstCopyDate, in.FinalCopyDate, in.OOCDate,
 	)
 	if err != nil {
 		return models.BOEDetail{}, fmt.Errorf("create BOE: %w", err)
@@ -161,32 +180,54 @@ func (s *Service) Update(id string, in models.BOEDetailInput) (models.BOEDetail,
 	if err != nil {
 		return models.BOEDetail{}, err
 	}
-	before, err := s.getByIDRaw(id)
+	cleanID := strings.TrimSpace(id)
+	before, err := s.getByIDRaw(cleanID)
 	if err != nil {
+		return models.BOEDetail{}, err
+	}
+	if err := s.checkLinkedShipmentNotFrozen("", cleanID); err != nil {
 		return models.BOEDetail{}, err
 	}
 	if err := normalizeBOEInput(&in); err != nil {
 		return models.BOEDetail{}, err
 	}
+	if in.BOEStage == "" {
+		in.BOEStage = before.BOEStage
+		if in.BOEStage == "" {
+			in.BOEStage = "FIRST_COPY"
+		}
+	}
+	if in.FirstCopyDate == "" {
+		in.FirstCopyDate = before.FirstCopyDate
+	}
+	if in.FinalCopyDate == "" {
+		in.FinalCopyDate = before.FinalCopyDate
+	}
+	if in.OOCDate == "" {
+		in.OOCDate = before.OOCDate
+	}
+
 	_, err = s.db.Exec(`
 		UPDATE boe_details SET
 			be_number = ?, be_date = ?, location = ?,
 			total_assessment_value = ?, duty_amount = ?,
 			payment_date = ?, duty_paid = ?, challan_number = ?,
-			ref_id = ?, transaction_id = ?
+			ref_id = ?, transaction_id = ?,
+			boe_stage = ?, first_copy_date = ?, final_copy_date = ?, ooc_date = ?
 		WHERE id = ? AND deleted_at IS NULL`,
 		in.BENumber, in.BEDate, in.Location, in.TotalAssessmentValue, in.DutyAmount,
 		nullStr(in.PaymentDate), in.DutyPaid, nullStr(in.ChallanNumber), nullStr(in.RefID), nullStr(in.TransactionID),
-		strings.TrimSpace(id),
+		in.BOEStage, in.FirstCopyDate, in.FinalCopyDate, in.OOCDate,
+		cleanID,
 	)
 	if err != nil {
 		return models.BOEDetail{}, fmt.Errorf("update BOE %s: %w", id, err)
 	}
-	after, err := s.getByIDRaw(id)
+	after, err := s.getByIDRaw(cleanID)
 	if err != nil {
 		return models.BOEDetail{}, err
 	}
-	_ = s.audit.RecordTableAudit("boe_details", id, "UPDATE", sess.UserID, before, after, nil)
+	_ = s.audit.RecordTableAudit("boe_details", cleanID, "UPDATE", sess.UserID, before, after, nil)
 	return after, nil
 }
 
@@ -302,24 +343,71 @@ func (s *Service) ImportCSV(content string) (models.CSVImportResult, error) {
 	return res, nil
 }
 
-// ListAttachments returns stored file attachments for a boe_calculations ID.
+// ListAttachments returns stored file attachments for a boe_calculations ID (including any attachments linked to its BOE).
 func (s *Service) ListAttachments(calcID string) ([]models.BOEAttachment, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`
-		SELECT id, boe_calculation_id, file_name, file_path, uploaded_at
-		FROM boe_attachments
-		WHERE boe_calculation_id = ?
-		ORDER BY uploaded_at DESC`, strings.TrimSpace(calcID))
+	cleanCalcID := strings.TrimSpace(calcID)
+	if cleanCalcID == "" {
+		return []models.BOEAttachment{}, nil
+	}
+	var linkedBOEID string
+	_ = s.db.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE id = ? AND deleted_at IS NULL`, cleanCalcID).Scan(&linkedBOEID)
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if strings.TrimSpace(linkedBOEID) != "" {
+		rows, err = s.db.Query(`
+			SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''), COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
+			FROM boe_attachments
+			WHERE boe_calculation_id = ? OR boe_id = ?
+			ORDER BY uploaded_at DESC, id DESC`, cleanCalcID, strings.TrimSpace(linkedBOEID))
+	} else {
+		rows, err = s.db.Query(`
+			SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''), COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
+			FROM boe_attachments
+			WHERE boe_calculation_id = ?
+			ORDER BY uploaded_at DESC, id DESC`, cleanCalcID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanBOEAttachments(rows)
+}
+
+// ListAttachmentsByBOE returns stored file attachments linked to a boe_details ID (directly or via boe_calculations).
+func (s *Service) ListAttachmentsByBOE(boeID string) ([]models.BOEAttachment, error) {
+	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
+		return nil, err
+	}
+	cleanBOEID := strings.TrimSpace(boeID)
+	if cleanBOEID == "" {
+		return []models.BOEAttachment{}, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT id, COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''), COALESCE(doc_category, 'OTHER'), file_name, file_path, uploaded_at
+		FROM boe_attachments
+		WHERE boe_id = ?
+		   OR boe_calculation_id IN (
+		       SELECT id FROM boe_calculations WHERE boe_id = ? AND deleted_at IS NULL
+		   )
+		ORDER BY uploaded_at DESC, id DESC`, cleanBOEID, cleanBOEID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanBOEAttachments(rows)
+}
+
+func scanBOEAttachments(rows *sql.Rows) ([]models.BOEAttachment, error) {
 	var out []models.BOEAttachment
 	for rows.Next() {
 		var a models.BOEAttachment
-		if err := rows.Scan(&a.ID, &a.BOECalculationID, &a.FileName, &a.FilePath, &a.UploadedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.BOECalculationID, &a.BOEID, &a.DocCategory, &a.FileName, &a.FilePath, &a.UploadedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -329,6 +417,11 @@ func (s *Service) ListAttachments(calcID string) ([]models.BOEAttachment, error)
 
 // SaveAttachment writes a BOE attachment safely into the sandboxed attachmentsDir/boe folder and indexes it in DB.
 func (s *Service) SaveAttachment(calcID, fileName string, content []byte) (models.BOEAttachment, error) {
+	return s.SaveAttachmentWithCategory(calcID, "", "OTHER", fileName, content)
+}
+
+// SaveAttachmentWithCategory writes a categorized BOE attachment linked to a calculation and/or directly to a BOE detail.
+func (s *Service) SaveAttachmentWithCategory(calcID, boeID, docCategory, fileName string, content []byte) (models.BOEAttachment, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataWrite); err != nil {
 		return models.BOEAttachment{}, err
 	}
@@ -343,38 +436,174 @@ func (s *Service) SaveAttachment(calcID, fileName string, content []byte) (model
 		return models.BOEAttachment{}, errors.New("invalid attachment file name")
 	}
 
-	safeDir := filepath.Join(s.attachmentsDir, "boe", strings.TrimSpace(calcID))
+	cleanCalcID := strings.TrimSpace(calcID)
+	cleanBOEID := strings.TrimSpace(boeID)
+	if cleanCalcID == "" && cleanBOEID == "" {
+		return models.BOEAttachment{}, errors.New("either boeCalculationId or boeId is required")
+	}
+
+	normCategory := strings.ToUpper(strings.TrimSpace(docCategory))
+	if normCategory == "" {
+		normCategory = "OTHER"
+	}
+	if !allowedBOEDocCategories[normCategory] {
+		return models.BOEAttachment{}, fmt.Errorf("invalid docCategory %q", docCategory)
+	}
+
+	if cleanCalcID != "" {
+		var calcBOEID string
+		err := s.db.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE id = ? AND deleted_at IS NULL`, cleanCalcID).Scan(&calcBOEID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return models.BOEAttachment{}, fmt.Errorf("BOE calculation %q not found", cleanCalcID)
+		}
+		if err != nil {
+			return models.BOEAttachment{}, err
+		}
+		if cleanBOEID == "" && strings.TrimSpace(calcBOEID) != "" {
+			cleanBOEID = strings.TrimSpace(calcBOEID)
+		}
+	}
+	if cleanBOEID != "" {
+		var boeExists int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM boe_details WHERE id = ? AND deleted_at IS NULL`, cleanBOEID).Scan(&boeExists); err != nil {
+			return models.BOEAttachment{}, err
+		}
+		if boeExists == 0 {
+			return models.BOEAttachment{}, fmt.Errorf("BOE %q not found", cleanBOEID)
+		}
+	}
+
+	if err := s.checkLinkedShipmentNotFrozen(cleanCalcID, cleanBOEID); err != nil {
+		return models.BOEAttachment{}, err
+	}
+
+	folderKey := cleanCalcID
+	if folderKey == "" {
+		folderKey = cleanBOEID
+	}
+	safeFolder := filepath.Base(folderKey)
+	if safeFolder == "" || safeFolder == "." || safeFolder == ".." || safeFolder != folderKey {
+		return models.BOEAttachment{}, errors.New("invalid attachment folder identifier")
+	}
+
+	safeDir := filepath.Join(s.attachmentsDir, "boe", safeFolder)
 	if err := os.MkdirAll(safeDir, 0o700); err != nil {
 		return models.BOEAttachment{}, err
 	}
 	attID := "ATT-" + strings.ToUpper(uuid.NewString()[:8])
-	relPath := filepath.Join("boe", strings.TrimSpace(calcID), attID+"_"+baseName)
-	if err := os.WriteFile(filepath.Join(s.attachmentsDir, relPath), content, 0o600); err != nil {
+	relPath := filepath.Join("boe", safeFolder, attID+"_"+baseName)
+	fullPath := filepath.Join(s.attachmentsDir, relPath)
+	if err := os.WriteFile(fullPath, content, 0o600); err != nil {
 		return models.BOEAttachment{}, err
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.db.Exec(`
-		INSERT INTO boe_attachments (id, boe_calculation_id, file_name, file_path, uploaded_at)
-		VALUES (?, ?, ?, ?, ?)`, attID, strings.TrimSpace(calcID), baseName, relPath, now); err != nil {
+		INSERT INTO boe_attachments (id, boe_calculation_id, boe_id, doc_category, file_name, file_path, uploaded_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		attID, nullStr(cleanCalcID), nullStr(cleanBOEID), normCategory, baseName, relPath, now,
+	); err != nil {
+		_ = os.Remove(fullPath)
 		return models.BOEAttachment{}, err
 	}
 	return models.BOEAttachment{
 		ID:               attID,
-		BOECalculationID: strings.TrimSpace(calcID),
+		BOECalculationID: cleanCalcID,
+		BOEID:            cleanBOEID,
+		DocCategory:      normCategory,
 		FileName:         baseName,
 		FilePath:         relPath,
 		UploadedAt:       now,
 	}, nil
 }
 
-// DeleteAttachment removes a BOE attachment DB record cleanly.
+// DeleteAttachment removes a BOE attachment DB record and underlying file after checking linked shipment freeze state.
 func (s *Service) DeleteAttachment(id string) error {
-	if _, err := s.sec.RequirePermission(security.PermDataDelete); err != nil {
+	sess, err := s.sec.RequirePermission(security.PermDataDelete)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM boe_attachments WHERE id = ?`, strings.TrimSpace(id))
-	return err
+	cleanID := strings.TrimSpace(id)
+	var calcID, boeID, relPath string
+	err = s.db.QueryRow(`
+		SELECT COALESCE(boe_calculation_id, ''), COALESCE(boe_id, ''), file_path
+		FROM boe_attachments
+		WHERE id = ?`, cleanID).Scan(&calcID, &boeID, &relPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("attachment %q not found", id)
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.checkLinkedShipmentNotFrozen(calcID, boeID); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM boe_attachments WHERE id = ?`, cleanID); err != nil {
+		return err
+	}
+	if s.attachmentsDir != "" && strings.TrimSpace(relPath) != "" {
+		_ = os.Remove(filepath.Join(s.attachmentsDir, relPath))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("boe_attachments", cleanID, "DELETE", sess.UserID, map[string]any{
+			"boeCalculationId": calcID,
+			"boeId":            boeID,
+		}, nil, nil)
+	}
+	return nil
+}
+
+func (s *Service) checkLinkedShipmentNotFrozen(calcID, boeID string) error {
+	cleanCalcID := strings.TrimSpace(calcID)
+	cleanBOEID := strings.TrimSpace(boeID)
+
+	var frozenShipmentID string
+	if cleanCalcID != "" {
+		err := s.db.QueryRow(`
+			SELECT s.id
+			FROM boe_calculations bc
+			JOIN shipments s ON s.id = bc.shipment_id
+			WHERE bc.id = ? AND bc.deleted_at IS NULL AND s.deleted_at IS NULL AND s.is_frozen = 1
+			LIMIT 1`, cleanCalcID).Scan(&frozenShipmentID)
+		if err == nil && frozenShipmentID != "" {
+			return fmt.Errorf("shipment %s is frozen and cannot accept BOE updates", frozenShipmentID)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if cleanBOEID == "" {
+			_ = s.db.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE id = ? AND deleted_at IS NULL`, cleanCalcID).Scan(&cleanBOEID)
+			cleanBOEID = strings.TrimSpace(cleanBOEID)
+		}
+	}
+
+	if cleanBOEID != "" {
+		err := s.db.QueryRow(`
+			SELECT id
+			FROM shipments
+			WHERE boe_id = ? AND deleted_at IS NULL AND is_frozen = 1
+			LIMIT 1`, cleanBOEID).Scan(&frozenShipmentID)
+		if err == nil && frozenShipmentID != "" {
+			return fmt.Errorf("shipment %s is frozen and cannot accept BOE updates", frozenShipmentID)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		err = s.db.QueryRow(`
+			SELECT s.id
+			FROM boe_calculations bc
+			JOIN shipments s ON s.id = bc.shipment_id
+			WHERE bc.boe_id = ? AND bc.deleted_at IS NULL AND s.deleted_at IS NULL AND s.is_frozen = 1
+			LIMIT 1`, cleanBOEID).Scan(&frozenShipmentID)
+		if err == nil && frozenShipmentID != "" {
+			return fmt.Errorf("shipment %s is frozen and cannot accept BOE updates", frozenShipmentID)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
 }
 
 func normalizeBOEInput(in *models.BOEDetailInput) error {
@@ -391,12 +620,20 @@ func normalizeBOEInput(in *models.BOEDetailInput) error {
 	if in.Location == "" {
 		in.Location = "INMAA4"
 	}
-	if in.PaymentDate != "" {
-		pDate, pErr := validation.NormalizeDate(in.PaymentDate)
-		if pErr != nil {
-			return pErr
+	in.BOEStage = strings.ToUpper(strings.TrimSpace(in.BOEStage))
+	if in.BOEStage != "" && in.BOEStage != "FIRST_COPY" && in.BOEStage != "FINAL_COPY" {
+		return fmt.Errorf("invalid boeStage %q (expected FIRST_COPY or FINAL_COPY)", in.BOEStage)
+	}
+	for _, ptr := range []*string{&in.PaymentDate, &in.FirstCopyDate, &in.FinalCopyDate, &in.OOCDate} {
+		if strings.TrimSpace(*ptr) != "" {
+			norm, dErr := validation.NormalizeDate(*ptr)
+			if dErr != nil {
+				return dErr
+			}
+			*ptr = norm
+		} else {
+			*ptr = ""
 		}
-		in.PaymentDate = pDate
 	}
 	if in.TotalAssessmentValue < 0 || in.DutyAmount < 0 || in.DutyPaid < 0 {
 		return errors.New("monetary BOE values cannot be negative")
