@@ -20,17 +20,23 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
 
+// CloudBackupUploader uploads verified local backups to a remote cloud destination (e.g. Google Drive).
+type CloudBackupUploader interface {
+	UploadScheduledBackup(ctx context.Context, actor, localFilePath string) (models.GoogleDriveRemoteFile, error)
+}
+
 // Service manages IMBK2 encrypted backups, IMBK2/IMBK1 restore workflows, .imkey export/import, and schedules.
 type Service struct {
-	db          *sql.DB
-	security    *security.Service
-	audit       *audit.Service
-	secrets     crypto.SecretStore
-	restoreCtrl *connection.RestoreControl
-	backupsDir  string
-	tempDir     string
-	dbKey       string
-	execMu      sync.Mutex
+	db            *sql.DB
+	security      *security.Service
+	audit         *audit.Service
+	secrets       crypto.SecretStore
+	restoreCtrl   *connection.RestoreControl
+	cloudUploader CloudBackupUploader
+	backupsDir    string
+	tempDir       string
+	dbKey         string
+	execMu        sync.Mutex
 }
 
 // NewService constructs a Backup Service instance.
@@ -54,6 +60,21 @@ func NewService(
 		tempDir:     tempDir,
 		dbKey:       dbKey,
 	}
+}
+
+// SetCloudUploader attaches a cloud backup uploader (e.g. Google Drive) to the backup service.
+func (s *Service) SetCloudUploader(uploader CloudBackupUploader) {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+	s.cloudUploader = uploader
+}
+
+// GetBackupsDirectory returns the local directory where encrypted backups are stored.
+func (s *Service) GetBackupsDirectory() (string, error) {
+	if _, err := s.security.RequireAnyPermission(security.PermBackupCreate, security.PermBackupRestore, security.PermBackupSchedule, security.PermBackupSettings); err != nil {
+		return "", err
+	}
+	return s.backupsDir, nil
 }
 
 // SetDB rebinds the service to an active database handle.
@@ -122,7 +143,25 @@ func (s *Service) ClearBackupPassphrase() error {
 	return nil
 }
 
+func normalizeBackupDestination(dest string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(dest)) {
+	case "", "local":
+		return "local", nil
+	case "gdrive", "drive":
+		return "gdrive", nil
+	case "both", "local+gdrive":
+		return "both", nil
+	default:
+		return "", fmt.Errorf("unsupported backup destination %q (expected 'local', 'gdrive', or 'both')", dest)
+	}
+}
+
+func isCloudDestination(dest string) bool {
+	return dest == "gdrive" || dest == "both"
+}
+
 // CreateBackup builds an atomic hot snapshot via VACUUM INTO, encrypts it as IMBK2 + .sha256, and logs it.
+// When destination is "gdrive" or "both", it also uploads the verified archive to Google Drive.
 func (s *Service) CreateBackup(req models.CreateBackupRequest) (models.BackupRecord, error) {
 	ctx := context.Background()
 	sess, err := s.security.RequirePermission(security.PermBackupCreate)
@@ -136,22 +175,29 @@ func (s *Service) CreateBackup(req models.CreateBackupRequest) (models.BackupRec
 	if err != nil {
 		return models.BackupRecord{}, err
 	}
-	dest := strings.TrimSpace(req.Destination)
-	if dest == "" {
-		dest = "local"
+	dest, err := normalizeBackupDestination(req.Destination)
+	if err != nil {
+		return models.BackupRecord{}, err
 	}
 	outDir := strings.TrimSpace(req.OutputDir)
 	if outDir == "" {
 		outDir = s.backupsDir
 	}
 
-	rec, err := s.createEncryptedBackupInternal(ctx, sess.UserID, passphrase, dest, outDir, "import_manager_backup", req.Notes, true)
+	rec, err := s.createEncryptedBackupInternal(ctx, sess.UserID, passphrase, dest, outDir, "import_manager_backup", req.Notes, 0, true)
 	if err != nil {
 		return models.BackupRecord{}, err
 	}
 
 	if req.SavePassToKey && s.secrets != nil && strings.TrimSpace(req.Passphrase) != "" {
 		_ = s.secrets.SetSecret(crypto.BackupPassphraseAccount, req.Passphrase)
+	}
+
+	if isCloudDestination(dest) {
+		if err := s.syncRecordToCloud(ctx, sess.UserID, &rec); err != nil {
+			_ = s.audit.RecordTableAudit("backups", fmt.Sprintf("%d", rec.ID), "CREATE", sess.UserID, nil, rec, nil)
+			return rec, fmt.Errorf("local backup created (%s), but Google Drive upload failed: %w", rec.Filename, err)
+		}
 	}
 
 	_ = s.audit.RecordTableAudit("backups", fmt.Sprintf("%d", rec.ID), "CREATE", sess.UserID, nil, rec, nil)
@@ -170,7 +216,7 @@ func (s *Service) CreateSafetySnapshot(ctx context.Context, actor, passphrase, n
 	if strings.TrimSpace(passphrase) == "" {
 		passphrase = s.dbKey
 	}
-	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "safety_backup", notes, false)
+	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "safety_backup", notes, 0, false)
 }
 
 func (s *Service) createEncryptedBackupInternal(
@@ -181,6 +227,7 @@ func (s *Service) createEncryptedBackupInternal(
 	outDir string,
 	prefix string,
 	notes string,
+	scheduleID int64,
 	recordInTable bool,
 ) (models.BackupRecord, error) {
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
@@ -212,8 +259,13 @@ func (s *Service) createEncryptedBackupInternal(
 
 	filename := fmt.Sprintf("%s_%s.imbk2", prefix, stamp)
 	targetPath := filepath.Join(outDir, filename)
-	if err := os.WriteFile(targetPath, encBytes, 0o600); err != nil {
+	tmpTargetPath := targetPath + ".tmp"
+	if err := os.WriteFile(tmpTargetPath, encBytes, 0o600); err != nil {
 		return models.BackupRecord{}, fmt.Errorf("write encrypted backup file: %w", err)
+	}
+	if err := os.Rename(tmpTargetPath, targetPath); err != nil {
+		_ = os.Remove(tmpTargetPath)
+		return models.BackupRecord{}, fmt.Errorf("finalize encrypted backup file: %w", err)
 	}
 	sumHex, err := crypto.WriteSidecarSHA256(targetPath, encBytes)
 	if err != nil {
@@ -234,6 +286,7 @@ func (s *Service) createEncryptedBackupInternal(
 		Notes:         notes,
 		Status:        "completed",
 		SidecarExists: true,
+		ScheduleID:    scheduleID,
 	}
 
 	if recordInTable {
@@ -244,6 +297,38 @@ func (s *Service) createEncryptedBackupInternal(
 		rec.ID = id
 	}
 	return rec, nil
+}
+
+func (s *Service) syncRecordToCloud(ctx context.Context, actor string, rec *models.BackupRecord) error {
+	if s.cloudUploader == nil {
+		err := errors.New("Google Drive uploader is not initialized")
+		rec.CloudStatus = "failed"
+		rec.CloudError = err.Error()
+		s.updateBackupCloudStatus(ctx, rec.ID, "", "failed", err.Error())
+		return err
+	}
+	remote, err := s.cloudUploader.UploadScheduledBackup(ctx, actor, rec.Path)
+	if err != nil {
+		rec.CloudStatus = "failed"
+		rec.CloudError = err.Error()
+		s.updateBackupCloudStatus(ctx, rec.ID, "", "failed", err.Error())
+		return err
+	}
+	rec.CloudFileID = remote.ID
+	rec.CloudStatus = "synced"
+	rec.CloudError = ""
+	s.updateBackupCloudStatus(ctx, rec.ID, remote.ID, "synced", "")
+	return nil
+}
+
+func (s *Service) updateBackupCloudStatus(ctx context.Context, id int64, cloudFileID, cloudStatus, cloudError string) {
+	if id <= 0 {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE backups SET cloud_file_id = ?, cloud_status = ?, cloud_error = ? WHERE id = ?`,
+		cloudFileID, cloudStatus, cloudError, id,
+	)
 }
 
 func (s *Service) exportConsistentSnapshot(ctx context.Context, snapPath string) error {
@@ -276,10 +361,15 @@ func (s *Service) exportConsistentSnapshot(ctx context.Context, snapPath string)
 }
 
 func (s *Service) insertBackupRow(ctx context.Context, rec models.BackupRecord) (int64, error) {
+	var schedID any
+	if rec.ScheduleID > 0 {
+		schedID = rec.ScheduleID
+	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO backups (filename, path, destination, size_bytes, sha256, created_by, notes, status)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO backups (filename, path, destination, size_bytes, sha256, created_by, notes, status, schedule_id, cloud_file_id, cloud_status, cloud_error)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.Filename, rec.Path, rec.Destination, rec.SizeBytes, rec.SHA256, rec.CreatedBy, rec.Notes, rec.Status,
+		schedID, rec.CloudFileID, rec.CloudStatus, rec.CloudError,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("record backup metadata: %w", err)
@@ -296,7 +386,8 @@ func (s *Service) ListBackups() ([]models.BackupRecord, error) {
 	rows, err := s.db.Query(
 		`SELECT id, filename, path, COALESCE(destination, 'local'), COALESCE(size_bytes, 0),
 		        COALESCE(sha256, ''), COALESCE(created_by, ''), COALESCE(created_at, ''),
-		        COALESCE(notes, ''), COALESCE(status, 'completed'), COALESCE(error_message, '')
+		        COALESCE(notes, ''), COALESCE(status, 'completed'), COALESCE(error_message, ''),
+		        COALESCE(schedule_id, 0), COALESCE(cloud_file_id, ''), COALESCE(cloud_status, ''), COALESCE(cloud_error, '')
 		 FROM backups ORDER BY id DESC`,
 	)
 	if err != nil {
@@ -307,7 +398,11 @@ func (s *Service) ListBackups() ([]models.BackupRecord, error) {
 	var out []models.BackupRecord
 	for rows.Next() {
 		var r models.BackupRecord
-		if err := rows.Scan(&r.ID, &r.Filename, &r.Path, &r.Destination, &r.SizeBytes, &r.SHA256, &r.CreatedBy, &r.CreatedAt, &r.Notes, &r.Status, &r.ErrorMessage); err != nil {
+		if err := rows.Scan(
+			&r.ID, &r.Filename, &r.Path, &r.Destination, &r.SizeBytes,
+			&r.SHA256, &r.CreatedBy, &r.CreatedAt, &r.Notes, &r.Status, &r.ErrorMessage,
+			&r.ScheduleID, &r.CloudFileID, &r.CloudStatus, &r.CloudError,
+		); err != nil {
 			return nil, err
 		}
 		if r.Path != "" {
@@ -577,8 +672,9 @@ func (s *Service) ListBackupSchedules() ([]models.BackupSchedule, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, COALESCE(cron_expr, ''), COALESCE(time_zone, 'UTC'), COALESCE(destination, 'local'),
 		        COALESCE(retention_count, 5), COALESCE(retention_days, 30), COALESCE(enabled, 1),
-		        COALESCE(last_run, ''), COALESCE(next_run, ''), COALESCE(created_by, ''),
-		        COALESCE(created_at, ''), COALESCE(notes, '')
+		        COALESCE(last_run, ''), COALESCE(next_run, ''),
+		        COALESCE(last_status, ''), COALESCE(last_error, ''), COALESCE(consecutive_failures, 0),
+		        COALESCE(created_by, ''), COALESCE(created_at, ''), COALESCE(notes, '')
 		 FROM backup_schedules ORDER BY id DESC`,
 	)
 	if err != nil {
@@ -590,7 +686,13 @@ func (s *Service) ListBackupSchedules() ([]models.BackupSchedule, error) {
 	for rows.Next() {
 		var sc models.BackupSchedule
 		var enabledInt int
-		if err := rows.Scan(&sc.ID, &sc.Name, &sc.CronExpr, &sc.TimeZone, &sc.Destination, &sc.RetentionCount, &sc.RetentionDays, &enabledInt, &sc.LastRun, &sc.NextRun, &sc.CreatedBy, &sc.CreatedAt, &sc.Notes); err != nil {
+		if err := rows.Scan(
+			&sc.ID, &sc.Name, &sc.CronExpr, &sc.TimeZone, &sc.Destination,
+			&sc.RetentionCount, &sc.RetentionDays, &enabledInt,
+			&sc.LastRun, &sc.NextRun,
+			&sc.LastStatus, &sc.LastError, &sc.ConsecutiveFailures,
+			&sc.CreatedBy, &sc.CreatedAt, &sc.Notes,
+		); err != nil {
 			return nil, err
 		}
 		sc.Enabled = enabledInt == 1
@@ -611,14 +713,20 @@ func (s *Service) SaveBackupSchedule(input models.SaveBackupScheduleInput) (mode
 	if strings.TrimSpace(input.Name) == "" {
 		return models.BackupSchedule{}, errors.New("schedule name is required")
 	}
-	if strings.TrimSpace(input.CronExpr) == "" {
-		input.CronExpr = "0 2 * * *"
+	cronExpr := strings.TrimSpace(input.CronExpr)
+	if cronExpr == "" {
+		cronExpr = "0 2 * * *"
 	}
-	if strings.TrimSpace(input.TimeZone) == "" {
-		input.TimeZone = "UTC"
+	timeZone := strings.TrimSpace(input.TimeZone)
+	if timeZone == "" {
+		timeZone = "UTC"
 	}
-	if strings.TrimSpace(input.Destination) == "" {
-		input.Destination = "local"
+	if err := ValidateCronAndTimezone(cronExpr, timeZone); err != nil {
+		return models.BackupSchedule{}, err
+	}
+	dest, err := normalizeBackupDestination(input.Destination)
+	if err != nil {
+		return models.BackupSchedule{}, err
 	}
 	if input.RetentionCount <= 0 {
 		input.RetentionCount = 5
@@ -631,13 +739,19 @@ func (s *Service) SaveBackupSchedule(input models.SaveBackupScheduleInput) (mode
 		enabledInt = 1
 	}
 
+	nextRunTime, err := NextRunAfter(cronExpr, timeZone, time.Now().UTC())
+	if err != nil {
+		return models.BackupSchedule{}, err
+	}
+	nextRunStr := nextRunTime.Format(time.RFC3339)
+
 	id := input.ID
 	if id == 0 {
 		res, err := s.db.Exec(
-			`INSERT INTO backup_schedules (name, cron_expr, time_zone, destination, retention_count, retention_days, enabled, created_by, notes)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			strings.TrimSpace(input.Name), strings.TrimSpace(input.CronExpr), strings.TrimSpace(input.TimeZone),
-			strings.TrimSpace(input.Destination), input.RetentionCount, input.RetentionDays, enabledInt, sess.UserID, input.Notes,
+			`INSERT INTO backup_schedules (name, cron_expr, time_zone, destination, retention_count, retention_days, enabled, next_run, created_by, notes)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			strings.TrimSpace(input.Name), cronExpr, timeZone,
+			dest, input.RetentionCount, input.RetentionDays, enabledInt, nextRunStr, sess.UserID, input.Notes,
 		)
 		if err != nil {
 			return models.BackupSchedule{}, fmt.Errorf("create backup schedule: %w", err)
@@ -646,10 +760,10 @@ func (s *Service) SaveBackupSchedule(input models.SaveBackupScheduleInput) (mode
 	} else {
 		if _, err := s.db.Exec(
 			`UPDATE backup_schedules SET name = ?, cron_expr = ?, time_zone = ?, destination = ?,
-			        retention_count = ?, retention_days = ?, enabled = ?, notes = ?
+			        retention_count = ?, retention_days = ?, enabled = ?, next_run = ?, notes = ?
 			 WHERE id = ?`,
-			strings.TrimSpace(input.Name), strings.TrimSpace(input.CronExpr), strings.TrimSpace(input.TimeZone),
-			strings.TrimSpace(input.Destination), input.RetentionCount, input.RetentionDays, enabledInt, input.Notes, id,
+			strings.TrimSpace(input.Name), cronExpr, timeZone,
+			dest, input.RetentionCount, input.RetentionDays, enabledInt, nextRunStr, input.Notes, id,
 		); err != nil {
 			return models.BackupSchedule{}, fmt.Errorf("update backup schedule: %w", err)
 		}
@@ -666,6 +780,56 @@ func (s *Service) SaveBackupSchedule(input models.SaveBackupScheduleInput) (mode
 		}
 	}
 	return models.BackupSchedule{}, fmt.Errorf("saved schedule %d not found", id)
+}
+
+// ToggleBackupSchedule enables or pauses an automated backup schedule.
+func (s *Service) ToggleBackupSchedule(id int64, enabled bool) (models.BackupSchedule, error) {
+	sess, err := s.security.RequirePermission(security.PermBackupSchedule)
+	if err != nil {
+		return models.BackupSchedule{}, err
+	}
+	var cronExpr, timeZone string
+	if err := s.db.QueryRow(`SELECT COALESCE(cron_expr, '0 2 * * *'), COALESCE(time_zone, 'UTC') FROM backup_schedules WHERE id = ?`, id).Scan(&cronExpr, &timeZone); err != nil {
+		return models.BackupSchedule{}, fmt.Errorf("backup schedule %d not found: %w", id, err)
+	}
+
+	enabledInt := 0
+	if enabled {
+		enabledInt = 1
+		nextRunTime, err := NextRunAfter(cronExpr, timeZone, time.Now().UTC())
+		if err != nil {
+			return models.BackupSchedule{}, err
+		}
+		if _, err := s.db.Exec(`UPDATE backup_schedules SET enabled = ?, next_run = ? WHERE id = ?`, enabledInt, nextRunTime.Format(time.RFC3339), id); err != nil {
+			return models.BackupSchedule{}, fmt.Errorf("toggle backup schedule: %w", err)
+		}
+	} else {
+		if _, err := s.db.Exec(`UPDATE backup_schedules SET enabled = ? WHERE id = ?`, enabledInt, id); err != nil {
+			return models.BackupSchedule{}, fmt.Errorf("toggle backup schedule: %w", err)
+		}
+	}
+
+	list, err := s.ListBackupSchedules()
+	if err != nil {
+		return models.BackupSchedule{}, err
+	}
+	for _, sc := range list {
+		if sc.ID == id {
+			_ = s.audit.RecordTableAudit("backup_schedules", fmt.Sprintf("%d", id), "TOGGLE", sess.UserID, nil, sc, nil)
+			return sc, nil
+		}
+	}
+	return models.BackupSchedule{}, fmt.Errorf("schedule %d not found", id)
+}
+
+// RunScheduleNow immediately executes a configured schedule regardless of next_run or enabled state.
+func (s *Service) RunScheduleNow(scheduleID int64) (models.BackupRecord, error) {
+	if _, err := s.security.RequireAnyPermission(security.PermBackupSchedule, security.PermBackupCreate); err != nil {
+		return models.BackupRecord{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return s.executeScheduledBackupInternal(ctx, scheduleID, true)
 }
 
 // DeleteBackupSchedule removes a scheduled backup configuration.
@@ -687,9 +851,39 @@ func (s *Service) MarkScheduleExecuted(id int64, lastRun, nextRun string) error 
 	return err
 }
 
-// ExecuteScheduledBackup executes a scheduled backup job with hot snapshotting, encryption,
-// cryptographic sidecar verification, and atomic retention pruning.
+func (s *Service) markScheduleRunOutcome(id int64, lastRun, nextRun, status, errMsg string, failures int) {
+	_, _ = s.db.Exec(
+		`UPDATE backup_schedules SET last_run = ?, next_run = ?, last_status = ?, last_error = ?, consecutive_failures = ? WHERE id = ?`,
+		lastRun, nextRun, status, errMsg, failures, id,
+	)
+}
+
+func computeNextRunOrFallback(cronExpr, timeZone string, after time.Time) string {
+	if t, err := NextRunAfter(cronExpr, timeZone, after); err == nil {
+		return t.Format(time.RFC3339)
+	}
+	return after.Add(24 * time.Hour).Format(time.RFC3339)
+}
+
+func computeRetryNextRun(cronExpr, timeZone string, now time.Time, failures int) string {
+	backoff := 15 * time.Minute
+	for i := 1; i < failures && i < 6; i++ {
+		backoff *= 2
+	}
+	retryAt := now.Add(backoff)
+	if scheduledAt, err := NextRunAfter(cronExpr, timeZone, now); err == nil && scheduledAt.Before(retryAt) {
+		return scheduledAt.Format(time.RFC3339)
+	}
+	return retryAt.Format(time.RFC3339)
+}
+
+// ExecuteScheduledBackup executes an enabled scheduled backup job with hot snapshotting, encryption,
+// cryptographic sidecar verification, optional Google Drive upload, and scoped retention pruning.
 func (s *Service) ExecuteScheduledBackup(ctx context.Context, scheduleID int64) (models.BackupRecord, error) {
+	return s.executeScheduledBackupInternal(ctx, scheduleID, false)
+}
+
+func (s *Service) executeScheduledBackupInternal(ctx context.Context, scheduleID int64, force bool) (models.BackupRecord, error) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
@@ -704,17 +898,19 @@ func (s *Service) ExecuteScheduledBackup(ctx context.Context, scheduleID int64) 
 	var lastRunNull, nextRunNull sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, name, cron_expr, time_zone, destination, retention_count, retention_days, enabled,
-		       last_run, next_run, created_by, created_at, COALESCE(notes, '')
+		       last_run, next_run, COALESCE(last_status, ''), COALESCE(last_error, ''), COALESCE(consecutive_failures, 0),
+		       created_by, created_at, COALESCE(notes, '')
 		FROM backup_schedules WHERE id = ?`, scheduleID).Scan(
 		&sched.ID, &sched.Name, &sched.CronExpr, &sched.TimeZone, &sched.Destination,
 		&sched.RetentionCount, &sched.RetentionDays, &enabledInt,
-		&lastRunNull, &nextRunNull, &sched.CreatedBy, &sched.CreatedAt, &sched.Notes,
+		&lastRunNull, &nextRunNull, &sched.LastStatus, &sched.LastError, &sched.ConsecutiveFailures,
+		&sched.CreatedBy, &sched.CreatedAt, &sched.Notes,
 	)
 	if err != nil {
 		return models.BackupRecord{}, fmt.Errorf("scheduled backup %d not found: %w", scheduleID, err)
 	}
 	sched.Enabled = enabledInt == 1
-	if !sched.Enabled {
+	if !sched.Enabled && !force {
 		return models.BackupRecord{}, nil
 	}
 
@@ -723,24 +919,31 @@ func (s *Service) ExecuteScheduledBackup(ctx context.Context, scheduleID int64) 
 		passphrase = s.dbKey
 	}
 	if passphrase == "" {
-		return models.BackupRecord{}, errors.New("cannot execute scheduled backup: no backup passphrase or database key available")
+		err := errors.New("cannot execute scheduled backup: no backup passphrase or database key available")
+		now := time.Now().UTC()
+		failures := sched.ConsecutiveFailures + 1
+		s.markScheduleRunOutcome(sched.ID, now.Format(time.RFC3339), computeRetryNextRun(sched.CronExpr, sched.TimeZone, now, failures), "failed", err.Error(), failures)
+		return models.BackupRecord{}, err
 	}
 
-	dest := strings.TrimSpace(sched.Destination)
-	if dest == "" {
+	dest, normErr := normalizeBackupDestination(sched.Destination)
+	if normErr != nil {
 		dest = "local"
 	}
 
 	// 1. Create hot snapshot + IMBK2 file + .sha256 sidecar
 	prefix := fmt.Sprintf("sched_%d", sched.ID)
-	rec, err := s.createEncryptedBackupInternal(ctx, "scheduler", passphrase, dest, s.backupsDir, prefix, sched.Notes, true)
+	rec, err := s.createEncryptedBackupInternal(ctx, "scheduler", passphrase, dest, s.backupsDir, prefix, sched.Notes, sched.ID, true)
 	if err != nil {
-		now := time.Now().UTC().Format(time.RFC3339)
+		now := time.Now().UTC()
+		nowStr := now.Format(time.RFC3339)
 		_, _ = s.db.ExecContext(ctx, `
-			INSERT INTO backups (filename, path, destination, created_by, notes, status, error_message, created_at)
-			VALUES (?, ?, ?, 'scheduler', ?, 'failed', ?, ?)`,
-			prefix+"_failed.imbk2", "", dest, sched.Notes, err.Error(), now,
+			INSERT INTO backups (filename, path, destination, created_by, notes, status, error_message, schedule_id, created_at)
+			VALUES (?, ?, ?, 'scheduler', ?, 'failed', ?, ?, ?)`,
+			prefix+"_failed.imbk2", "", dest, sched.Notes, err.Error(), sched.ID, nowStr,
 		)
+		failures := sched.ConsecutiveFailures + 1
+		s.markScheduleRunOutcome(sched.ID, nowStr, computeRetryNextRun(sched.CronExpr, sched.TimeZone, now, failures), "failed", err.Error(), failures)
 		return models.BackupRecord{}, fmt.Errorf("scheduled snapshot creation failed: %w", err)
 	}
 
@@ -767,32 +970,37 @@ func (s *Service) ExecuteScheduledBackup(ctx context.Context, scheduleID int64) 
 		_ = os.Remove(rec.Path)
 		_ = os.Remove(rec.Path + ".sha256")
 		_, _ = s.db.ExecContext(ctx, `UPDATE backups SET status = 'failed', error_message = ? WHERE id = ?`, verifyErr.Error(), rec.ID)
+		now := time.Now().UTC()
+		failures := sched.ConsecutiveFailures + 1
+		s.markScheduleRunOutcome(sched.ID, now.Format(time.RFC3339), computeRetryNextRun(sched.CronExpr, sched.TimeZone, now, failures), "failed", verifyErr.Error(), failures)
 		return models.BackupRecord{}, fmt.Errorf("backup safety verification check failed: %w", verifyErr)
 	}
 
-	// 3. Mark schedule run & compute next execution time
+	// 3. Upload to Google Drive if configured for cloud sync
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
-	interval := 24 * time.Hour
-	cronLower := strings.ToLower(sched.CronExpr)
-	if strings.Contains(cronLower, "weekly") || strings.Contains(cronLower, "0 0 * * 0") {
-		interval = 7 * 24 * time.Hour
-	} else if strings.Contains(cronLower, "monthly") || strings.Contains(cronLower, "0 0 1 * *") {
-		interval = 30 * 24 * time.Hour
-	}
-	nextRunStr := now.Add(interval).Format(time.RFC3339)
-	_ = s.MarkScheduleExecuted(sched.ID, nowStr, nextRunStr)
+	nextRunStr := computeNextRunOrFallback(sched.CronExpr, sched.TimeZone, now)
 
-	// 4. Enforce retention policy with safety invariant
+	if isCloudDestination(dest) {
+		if uploadErr := s.syncRecordToCloud(ctx, "scheduler", &rec); uploadErr != nil {
+			failures := sched.ConsecutiveFailures + 1
+			s.markScheduleRunOutcome(sched.ID, nowStr, nextRunStr, "partial", "Local backup verified, but Drive upload failed: "+uploadErr.Error(), failures)
+			_, _ = s.PruneRetainedBackups(ctx, sched)
+			return rec, nil
+		}
+	}
+
+	// 4. Mark schedule run & enforce retention policy with safety invariant
+	s.markScheduleRunOutcome(sched.ID, nowStr, nextRunStr, "completed", "", 0)
 	_, _ = s.PruneRetainedBackups(ctx, sched)
 
 	return rec, nil
 }
 
-// PruneRetainedBackups deletes older completed backups beyond the retention threshold,
-// strictly enforcing the invariant that the latest verified recovery point is never deleted.
+// PruneRetainedBackups deletes older completed scheduled backups beyond the retention count/days thresholds,
+// strictly enforcing the invariant that the latest verified recovery point is never deleted and manual backups are preserved.
 func (s *Service) PruneRetainedBackups(ctx context.Context, sched models.BackupSchedule) (int, error) {
-	// Safety Invariant 1: If 1 or fewer completed backups exist, do NOT delete anything!
+	// Safety Invariant 1: If 1 or fewer completed backups exist globally, do NOT delete anything!
 	var totalCompleted int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM backups WHERE status = 'completed'`).Scan(&totalCompleted); err != nil {
 		return 0, err
@@ -801,9 +1009,9 @@ func (s *Service) PruneRetainedBackups(ctx context.Context, sched models.BackupS
 		return 0, nil
 	}
 
-	// Safety Invariant 2: Find the single latest completed backup ID to protect it permanently from pruning
-	var latestVerifiedID int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM backups WHERE status = 'completed' ORDER BY id DESC LIMIT 1`).Scan(&latestVerifiedID); err != nil {
+	// Safety Invariant 2: Find the single latest completed backup ID globally to protect it permanently from pruning.
+	var latestGlobalVerifiedID int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM backups WHERE status = 'completed' ORDER BY id DESC LIMIT 1`).Scan(&latestGlobalVerifiedID); err != nil {
 		return 0, err
 	}
 
@@ -811,34 +1019,62 @@ func (s *Service) PruneRetainedBackups(ctx context.Context, sched models.BackupS
 	if keepCount <= 0 {
 		keepCount = 5
 	}
+	keepDays := int(sched.RetentionDays)
 
-	// Select completed backups beyond the top keepCount, strictly excluding latestVerifiedID
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, path FROM backups
-		WHERE status = 'completed' AND id != ?
-		ORDER BY id DESC
-		LIMIT -1 OFFSET ?`, latestVerifiedID, keepCount)
+	var rows *sql.Rows
+	var err error
+	if sched.ID > 0 {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, path, COALESCE(created_at, '') FROM backups
+			WHERE status = 'completed'
+			  AND (schedule_id = ? OR (schedule_id IS NULL AND created_by = 'scheduler'))
+			ORDER BY id DESC`, sched.ID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, path, COALESCE(created_at, '') FROM backups
+			WHERE status = 'completed'
+			ORDER BY id DESC`)
+	}
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 
-	var toPrune []struct {
-		id   int64
-		path string
+	type candidate struct {
+		id        int64
+		path      string
+		createdAt string
 	}
+	var candidates []candidate
 	for rows.Next() {
-		var item struct {
-			id   int64
-			path string
-		}
-		if err := rows.Scan(&item.id, &item.path); err == nil {
-			toPrune = append(toPrune, item)
+		var item candidate
+		if scanErr := rows.Scan(&item.id, &item.path, &item.createdAt); scanErr == nil {
+			candidates = append(candidates, item)
 		}
 	}
 
+	// Never prune if this scope only has 0 or 1 backup.
+	if len(candidates) <= 1 {
+		return 0, nil
+	}
+
+	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays)
 	prunedCount := 0
-	for _, p := range toPrune {
+	for idx, p := range candidates {
+		// Never delete the newest backup in this scope or the global latest verified backup.
+		if idx == 0 || p.id == latestGlobalVerifiedID {
+			continue
+		}
+		overCount := idx >= keepCount
+		overAge := false
+		if keepDays > 0 && p.createdAt != "" {
+			if t, parseErr := parseBackupTimestamp(p.createdAt); parseErr == nil && t.Before(cutoff) {
+				overAge = true
+			}
+		}
+		if !overCount && !overAge {
+			continue
+		}
 		if p.path != "" {
 			_ = os.Remove(p.path)
 			_ = os.Remove(p.path + ".sha256")
@@ -851,6 +1087,16 @@ func (s *Service) PruneRetainedBackups(ctx context.Context, sched models.BackupS
 	return prunedCount, nil
 }
 
+func parseBackupTimestamp(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", raw); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("unrecognized timestamp %q", raw)
+}
+
 // CheckAndRunDueSchedules finds all enabled backup schedules that are due or missed,
 // executing each sequentially with safety verification.
 func (s *Service) CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupRecord, error) {
@@ -861,7 +1107,7 @@ func (s *Service) CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupR
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id FROM backup_schedules
-		WHERE enabled = 1 AND (last_run IS NULL OR next_run IS NULL OR next_run <= ?)
+		WHERE enabled = 1 AND (next_run IS NULL OR next_run = '' OR next_run <= ?)
 		ORDER BY id ASC`, nowStr)
 	if err != nil {
 		return nil, err
@@ -879,7 +1125,7 @@ func (s *Service) CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupR
 	var results []models.BackupRecord
 	for _, id := range dueIDs {
 		rec, runErr := s.ExecuteScheduledBackup(ctx, id)
-		if runErr == nil {
+		if runErr == nil && rec.ID > 0 {
 			results = append(results, rec)
 		}
 	}
@@ -910,22 +1156,33 @@ func (s *Service) GetBackupHealth(ctx context.Context) (models.BackupHealthStatu
 		return status, nil
 	}
 
-	var lastCreated, lastFilename, lastStatus string
+	var lastCreated, lastFilename, lastStatus, lastCloudStatus string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(created_at, ''), COALESCE(filename, ''), COALESCE(status, '')
-		FROM backups ORDER BY id DESC LIMIT 1`).Scan(&lastCreated, &lastFilename, &lastStatus)
+		SELECT COALESCE(created_at, ''), COALESCE(filename, ''), COALESCE(status, ''), COALESCE(cloud_status, '')
+		FROM backups ORDER BY id DESC LIMIT 1`).Scan(&lastCreated, &lastFilename, &lastStatus, &lastCloudStatus)
 	if err == nil {
 		status.LastBackupTime = lastCreated
 		status.LastBackupFilename = lastFilename
 
-		if t, parseErr := time.Parse(time.RFC3339, lastCreated); parseErr == nil {
+		if t, parseErr := parseBackupTimestamp(lastCreated); parseErr == nil {
 			status.HoursSinceLast = math.Round(time.Since(t).Hours()*10) / 10.0
 		}
 	}
 
+	var failingSchedules int
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM backup_schedules
+		WHERE enabled = 1 AND last_status IN ('failed', 'partial')`).Scan(&failingSchedules)
+
 	if lastStatus == "failed" {
 		status.Status = "WARNING"
 		status.Message = "The most recent backup attempt failed. Please check system logs and retry."
+	} else if lastCloudStatus == "failed" {
+		status.Status = "WARNING"
+		status.Message = "Latest local backup succeeded, but Google Drive cloud upload failed. Check Drive connection."
+	} else if failingSchedules > 0 {
+		status.Status = "WARNING"
+		status.Message = fmt.Sprintf("%d automated backup schedule(s) reported an error or partial cloud sync.", failingSchedules)
 	} else if status.HoursSinceLast > 48.0 {
 		status.Status = "WARNING"
 		status.Message = fmt.Sprintf("Last backup was completed %.1f hours ago. Consider running a scheduled or manual backup.", status.HoursSinceLast)

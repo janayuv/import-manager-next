@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Calculator, FileDown, FileSpreadsheet, PackageSearch, Search } from 'lucide-react';
+import { FileDown, FileSpreadsheet, PackageSearch, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,6 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { SkeletonTable } from '@/components/ui/skeleton';
-import { LandedCostSimulatorDialog } from '@/components/reports/LandedCostSimulatorDialog';
 import { downloadTextFile } from '@/lib/download';
 import { exportLandedCostPdf } from '@/lib/expense-export';
 import {
@@ -43,7 +42,6 @@ export function LandedCostReportPage() {
   const [partNo, setPartNo] = React.useState('');
   const [search, setSearch] = React.useState('');
   const [allocationMethod, setAllocationMethod] = React.useState<'av' | 'qty' | 'weight'>('av');
-  const [simulatorOpen, setSimulatorOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const { currentCompany } = useCompany();
 
@@ -131,15 +129,6 @@ export function LandedCostReportPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            className="border-primary/40 text-primary hover:bg-primary/10"
-            onClick={() => setSimulatorOpen(true)}
-            title="Simulate landed costs under exchange rate or tariff shifts"
-          >
-            <Calculator className="h-4 w-4 mr-1.5" />
-            What-If Simulator
-          </Button>
           {report && (
             <>
               <Button variant="outline" onClick={() => void handleExportCsv()}>
@@ -414,8 +403,6 @@ export function LandedCostReportPage() {
           </CardContent>
         </Card>
       )}
-
-      <LandedCostSimulatorDialog open={simulatorOpen} onOpenChange={setSimulatorOpen} />
     </div>
   );
 }

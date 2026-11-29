@@ -2,17 +2,24 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
   Cloud,
   Copy,
   Database,
   ExternalLink,
   FileKey2,
+  FolderOpen,
   HardDriveDownload,
   History,
   KeyRound,
+  Loader2,
+  Pencil,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
@@ -46,6 +53,7 @@ import {
   databaseAdminService,
   googleDriveService,
   mobileSyncService,
+  type BackupHealthStatus,
   type BackupRecord,
   type BackupSchedule,
   type BrowseTableResponse,
@@ -58,6 +66,53 @@ import {
   type MobileSyncServerInfo,
   type RestoreVerificationSummary,
 } from '@/services/data-ops-service';
+
+const CRON_PRESETS = [
+  { label: 'Daily at 2:00 AM', value: '0 2 * * *' },
+  { label: 'Daily at 11:00 PM', value: '0 23 * * *' },
+  { label: 'Every 6 Hours', value: '0 */6 * * *' },
+  { label: 'Every 12 Hours', value: '0 */12 * * *' },
+  { label: 'Hourly', value: '0 * * * *' },
+  { label: 'Weekly (Sun 2:00 AM)', value: '0 2 * * 0' },
+  { label: 'Monthly (1st at 2:00 AM)', value: '0 2 1 * *' },
+];
+
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Europe/London',
+  'America/New_York',
+  'America/Los_Angeles',
+];
+
+function detectDefaultTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz || 'Asia/Kolkata';
+  } catch {
+    return 'UTC';
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function formatDateTime(raw?: string): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString();
+}
+
+function describeCronPreset(cronExpr: string): string {
+  const found = CRON_PRESETS.find((p) => p.value === cronExpr.trim());
+  return found ? found.label : `Custom (${cronExpr})`;
+}
 
 export function DatabaseBackupsPage() {
   const [activeTab, setActiveTab] = useState<string>('overview');
@@ -92,9 +147,15 @@ export function DatabaseBackupsPage() {
   const [undoSecondsLeft, setUndoSecondsLeft] = useState<number>(0);
 
   // Backup / Restore / IMKey state
+  const [backupHealth, setBackupHealth] = useState<BackupHealthStatus | null>(null);
+  const [backupsDir, setBackupsDir] = useState<string>('');
   const [backupPass, setBackupPass] = useState<string>('');
   const [backupNotes, setBackupNotes] = useState<string>('');
+  const [backupDest, setBackupDest] = useState<string>('local');
   const [savePassToKeyring, setSavePassToKeyring] = useState<boolean>(true);
+  const [creatingBackup, setCreatingBackup] = useState<boolean>(false);
+  const [uploadingBackupId, setUploadingBackupId] = useState<number | null>(null);
+  const [verifyingBackupId, setVerifyingBackupId] = useState<number | null>(null);
   const [restorePath, setRestorePath] = useState<string>('');
   const [restorePass, setRestorePass] = useState<string>('');
   const [verifySidecar, setVerifySidecar] = useState<boolean>(true);
@@ -107,6 +168,9 @@ export function DatabaseBackupsPage() {
   const [gdriveClientSecret, setGdriveClientSecret] = useState<string>('');
   const [gdriveAuthUrl, setGdriveAuthUrl] = useState<string>('');
   const [gdriveAuthCode, setGdriveAuthCode] = useState<string>('');
+  const [loadingDriveFiles, setLoadingDriveFiles] = useState<boolean>(false);
+  const [testingDrive, setTestingDrive] = useState<boolean>(false);
+  const [downloadingDriveId, setDownloadingDriveId] = useState<string | null>(null);
 
   // Delete backup state
   const [deleteLocalTarget, setDeleteLocalTarget] = useState<BackupRecord | null>(null);
@@ -116,10 +180,18 @@ export function DatabaseBackupsPage() {
   const [deletingDrive, setDeletingDrive] = useState<boolean>(false);
 
   // Schedule state
+  const [editingScheduleId, setEditingScheduleId] = useState<number | null>(null);
   const [schedName, setSchedName] = useState<string>('Nightly Vault Backup');
   const [schedCron, setSchedCron] = useState<string>('0 2 * * *');
+  const [schedPreset, setSchedPreset] = useState<string>('0 2 * * *');
+  const [schedTimeZone, setSchedTimeZone] = useState<string>(() => detectDefaultTimezone());
   const [schedDest, setSchedDest] = useState<string>('local');
   const [schedRetCount, setSchedRetCount] = useState<string>('7');
+  const [schedRetDays, setSchedRetDays] = useState<string>('30');
+  const [schedEnabled, setSchedEnabled] = useState<boolean>(true);
+  const [schedNotes, setSchedNotes] = useState<string>('');
+  const [savingSchedule, setSavingSchedule] = useState<boolean>(false);
+  const [runningScheduleId, setRunningScheduleId] = useState<number | null>(null);
 
   // Legacy Migration Wizard state
   const [legacyPath, setLegacyPath] = useState<string>('');
@@ -127,10 +199,28 @@ export function DatabaseBackupsPage() {
   const [legacyInspect, setLegacyInspect] = useState<LegacyInspectResult | null>(null);
   const [legacyReport, setLegacyReport] = useState<LegacyMigrationReport | null>(null);
 
+  const refreshDriveFiles = async () => {
+    setLoadingDriveFiles(true);
+    try {
+      const files = await googleDriveService.listBackups();
+      setDriveFiles(files ?? []);
+    } catch (err) {
+      setDriveFiles([]);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission missing') || msg.includes('insufficient') || msg.includes('403')) {
+        toast.error('Google Drive permission missing. Please Disconnect and re-connect, ensuring Drive access is checked.');
+      } else {
+        toast.error(msg || 'Failed to list Google Drive backups');
+      }
+    } finally {
+      setLoadingDriveFiles(false);
+    }
+  };
+
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [ov, tbls, bkList, schList, drvStat, savedPass, syncInfo] = await Promise.all([
+      const [ov, tbls, bkList, schList, drvStat, savedPass, syncInfo, bkHealth, bkDir] = await Promise.all([
         databaseAdminService.getOverviewStats(),
         databaseAdminService.listBrowseableTables(),
         backupService.listBackups(),
@@ -140,6 +230,8 @@ export function DatabaseBackupsPage() {
         mobileSyncService?.getServerInfo
           ? mobileSyncService.getServerInfo().catch(() => null)
           : Promise.resolve(null),
+        backupService.getBackupHealth ? backupService.getBackupHealth().catch(() => null) : Promise.resolve(null),
+        backupService.getBackupsDirectory ? backupService.getBackupsDirectory().catch(() => '') : Promise.resolve(''),
       ]);
       setStats(ov);
       setTables(tbls ?? []);
@@ -148,17 +240,12 @@ export function DatabaseBackupsPage() {
       setDriveStatus(drvStat);
       setHasSavedPass(savedPass);
       setMobileSyncInfo(syncInfo);
+      setBackupHealth(bkHealth);
+      setBackupsDir(bkDir || '');
       if (drvStat?.connected) {
-        googleDriveService
-          .listBackups()
-          .then(setDriveFiles)
-          .catch((err) => {
-            setDriveFiles([]);
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('permission missing') || msg.includes('insufficient') || msg.includes('403')) {
-              toast.error('Google Drive permission missing. Please Disconnect and re-connect, ensuring Drive access is checked.');
-            }
-          });
+        void refreshDriveFiles();
+      } else {
+        setDriveFiles([]);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load database console');
@@ -275,25 +362,59 @@ export function DatabaseBackupsPage() {
   };
 
   const handleCreateBackup = async () => {
+    setCreatingBackup(true);
     try {
       const rec = await backupService.createBackup({
         passphrase: backupPass || undefined,
         savePassToKey: savePassToKeyring,
-        destination: 'local',
+        destination: backupDest,
         notes: backupNotes,
       });
-      toast.success(`Encrypted IMBK2 backup created: ${rec.filename}`);
+      toast.success(
+        backupDest === 'gdrive'
+          ? `Backup created & uploaded to Google Drive: ${rec.filename}`
+          : `Encrypted IMBK2 backup created: ${rec.filename}`
+      );
       setRestorePath(rec.path);
+      setBackupNotes('');
       await loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Backup creation failed');
+      await loadAll();
+    } finally {
+      setCreatingBackup(false);
     }
   };
 
-  const handleRestore = async (dryRun: boolean) => {
+  const handleSavePassphraseOnly = async () => {
+    if (!backupPass.trim()) {
+      toast.error('Enter a passphrase to save in Windows Credential Manager');
+      return;
+    }
+    try {
+      await backupService.saveBackupPassphrase(backupPass);
+      setHasSavedPass(true);
+      toast.success('Backup passphrase saved in Credential Manager');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save passphrase');
+    }
+  };
+
+  const handleClearPassphrase = async () => {
+    try {
+      await backupService.clearBackupPassphrase();
+      setHasSavedPass(false);
+      toast.success('Cleared saved backup passphrase from Credential Manager');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to clear passphrase');
+    }
+  };
+
+  const handleRestore = async (dryRun: boolean, overridePath?: string) => {
+    const target = overridePath ?? restorePath;
     try {
       const summary = await backupService.restoreBackup({
-        backupPath: restorePath,
+        backupPath: target,
         passphrase: restorePass || undefined,
         dryRun,
         verifySidecar,
@@ -305,6 +426,138 @@ export function DatabaseBackupsPage() {
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Restore failed');
+    }
+  };
+
+  const handleVerifyLocalBackup = async (b: BackupRecord) => {
+    setVerifyingBackupId(b.id);
+    setRestorePath(b.path);
+    try {
+      await handleRestore(true, b.path);
+    } finally {
+      setVerifyingBackupId(null);
+    }
+  };
+
+  const handleUploadLocalToDrive = async (b: BackupRecord) => {
+    setUploadingBackupId(b.id);
+    try {
+      await googleDriveService.uploadBackup(b.path);
+      toast.success(`Uploaded "${b.filename}" to Google Drive`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Google Drive upload failed');
+    } finally {
+      setUploadingBackupId(null);
+    }
+  };
+
+  const handleTestDriveConnection = async () => {
+    setTestingDrive(true);
+    try {
+      const st = await googleDriveService.testConnection();
+      setDriveStatus(st);
+      toast.success(`Google Drive connection healthy (${st.accountEmail || 'Authorized'})`);
+      await refreshDriveFiles();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Drive connection test failed');
+    } finally {
+      setTestingDrive(false);
+    }
+  };
+
+  const handleDownloadDriveBackup = async (f: GoogleDriveRemoteFile, verifyAfter: boolean) => {
+    setDownloadingDriveId(f.id);
+    try {
+      const p = await googleDriveService.downloadBackup(f.locator, f.name);
+      setRestorePath(p);
+      toast.success(`Downloaded to ${p}`);
+      if (verifyAfter) {
+        await handleRestore(true, p);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Drive download failed');
+    } finally {
+      setDownloadingDriveId(null);
+    }
+  };
+
+  const resetScheduleForm = () => {
+    setEditingScheduleId(null);
+    setSchedName('Nightly Vault Backup');
+    setSchedCron('0 2 * * *');
+    setSchedPreset('0 2 * * *');
+    setSchedTimeZone(detectDefaultTimezone());
+    setSchedDest('local');
+    setSchedRetCount('7');
+    setSchedRetDays('30');
+    setSchedEnabled(true);
+    setSchedNotes('');
+  };
+
+  const handleEditSchedule = (sc: BackupSchedule) => {
+    setEditingScheduleId(sc.id);
+    setSchedName(sc.name);
+    setSchedCron(sc.cronExpr || '0 2 * * *');
+    const matched = CRON_PRESETS.find((p) => p.value === (sc.cronExpr || '').trim());
+    setSchedPreset(matched ? matched.value : '__custom__');
+    setSchedTimeZone(sc.timeZone || detectDefaultTimezone());
+    setSchedDest(sc.destination || 'local');
+    setSchedRetCount(String(sc.retentionCount || 7));
+    setSchedRetDays(String(sc.retentionDays || 30));
+    setSchedEnabled(Boolean(sc.enabled));
+    setSchedNotes(sc.notes || '');
+  };
+
+  const handleSaveSchedule = async () => {
+    setSavingSchedule(true);
+    try {
+      await backupService.saveSchedule({
+        id: editingScheduleId ?? undefined,
+        name: schedName,
+        cronExpr: schedCron,
+        timeZone: schedTimeZone,
+        destination: schedDest,
+        retentionCount: Number(schedRetCount) || 7,
+        retentionDays: Number(schedRetDays) || 30,
+        enabled: schedEnabled,
+        notes: schedNotes,
+      });
+      toast.success(editingScheduleId ? 'Backup schedule updated' : 'Backup schedule saved');
+      resetScheduleForm();
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save schedule');
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleToggleSchedule = async (sc: BackupSchedule, enabled: boolean) => {
+    try {
+      await backupService.toggleSchedule(sc.id, enabled);
+      toast.success(enabled ? `Schedule "${sc.name}" enabled` : `Schedule "${sc.name}" paused`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update schedule');
+    }
+  };
+
+  const handleRunScheduleNow = async (sc: BackupSchedule) => {
+    setRunningScheduleId(sc.id);
+    try {
+      const rec = await backupService.runScheduleNow(sc.id);
+      if (rec.cloudStatus === 'failed') {
+        toast.warning(`Local backup ${rec.filename} verified, but Google Drive upload failed: ${rec.cloudError}`);
+      } else {
+        toast.success(`Schedule "${sc.name}" ran successfully (${rec.filename})`);
+      }
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Scheduled backup run failed');
+      await loadAll();
+    } finally {
+      setRunningScheduleId(null);
     }
   };
 
@@ -670,12 +923,85 @@ export function DatabaseBackupsPage() {
         </TabsContent>
 
         <TabsContent value="backup" className="space-y-4">
+          {backupHealth && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-xs ${
+                backupHealth.status === 'CRITICAL'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : backupHealth.status === 'WARNING'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {backupHealth.status === 'HEALTHY' ? (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                )}
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold">
+                    <Badge
+                      variant={
+                        backupHealth.status === 'CRITICAL'
+                          ? 'destructive'
+                          : backupHealth.status === 'WARNING'
+                            ? 'outline'
+                            : 'secondary'
+                      }
+                    >
+                      {backupHealth.status}
+                    </Badge>
+                    <span>{backupHealth.message}</span>
+                  </div>
+                  <div className="text-muted-foreground">
+                    Verified: <strong>{backupHealth.verifiedBackups}</strong> · Failed:{' '}
+                    <strong>{backupHealth.failedBackups}</strong>
+                    {backupHealth.lastBackupTime && (
+                      <>
+                        {' '}
+                        · Last: <strong>{backupHealth.lastBackupFilename}</strong> ({formatDateTime(backupHealth.lastBackupTime)})
+                      </>
+                    )}
+                  </div>
+                  {backupsDir && (
+                    <div className="flex items-center gap-1.5 text-muted-foreground">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate font-mono text-[11px]">{backupsDir}</span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-5 px-1.5 text-[11px]"
+                        onClick={() => {
+                          navigator.clipboard.writeText(backupsDir);
+                          toast.success('Backups folder path copied');
+                        }}
+                      >
+                        <Copy className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {!hasSavedPass && schedules.some((s) => s.enabled) && (
+                <div className="rounded border border-amber-500/40 bg-background/60 px-2.5 py-1.5 text-[11px] text-amber-200">
+                  Scheduled backups are active without a saved passphrase (using machine DB key; save a passphrase + export <code>.imkey</code> for cross-PC recovery).
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid gap-4 md:grid-cols-2">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Database className="h-4 w-4" /> Create Encrypted IMBK2 Backup
-                </CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Database className="h-4 w-4" /> Create Encrypted IMBK2 Backup
+                  </CardTitle>
+                  <Badge variant={hasSavedPass ? 'secondary' : 'outline'}>
+                    {hasSavedPass ? 'Vault Passphrase Saved' : 'Manual Passphrase'}
+                  </Badge>
+                </div>
                 <CardDescription>Hot VACUUM INTO snapshot encrypted with AES-256-GCM + .sha256 sidecar.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -685,16 +1011,48 @@ export function DatabaseBackupsPage() {
                   value={backupPass}
                   onChange={(e) => setBackupPass(e.target.value)}
                 />
-                <Input
-                  placeholder="Backup notes (optional)"
-                  value={backupNotes}
-                  onChange={(e) => setBackupNotes(e.target.value)}
-                />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Select value={backupDest} onValueChange={setBackupDest}>
+                    <SelectTrigger aria-label="Backup Destination">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="local">Local Disk Only</SelectItem>
+                      <SelectItem value="gdrive" disabled={!driveStatus?.connected}>
+                        Local + Upload to Google Drive{!driveStatus?.connected ? ' (Connect Drive first)' : ''}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    placeholder="Backup notes (optional)"
+                    value={backupNotes}
+                    onChange={(e) => setBackupNotes(e.target.value)}
+                  />
+                </div>
                 <div className="flex items-center gap-2 text-sm">
                   <Switch checked={savePassToKeyring} onCheckedChange={setSavePassToKeyring} />
                   <span>Remember passphrase in Windows Credential Manager</span>
                 </div>
-                <Button onClick={handleCreateBackup}>Create IMBK2 Backup</Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button disabled={creatingBackup} onClick={() => void handleCreateBackup()}>
+                    {creatingBackup && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    {creatingBackup
+                      ? backupDest === 'gdrive'
+                        ? 'Backing up & Uploading...'
+                        : 'Creating Backup...'
+                      : 'Create IMBK2 Backup'}
+                  </Button>
+                  {backupPass.trim() && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => void handleSavePassphraseOnly()}>
+                      Save Passphrase
+                    </Button>
+                  )}
+                  {hasSavedPass && (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => void handleClearPassphrase()}>
+                      Clear Saved Key
+                    </Button>
+                  )}
+                </div>
               </CardContent>
             </Card>
 
@@ -707,7 +1065,7 @@ export function DatabaseBackupsPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <Input
-                  placeholder="Path to .imbk2 / .imbk1 archive"
+                  placeholder="Path to .imbk2 / .imbk1 archive (or click Use for Restore below)"
                   value={restorePath}
                   onChange={(e) => setRestorePath(e.target.value)}
                 />
@@ -800,80 +1158,140 @@ export function DatabaseBackupsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Cloud className="h-4 w-4" /> Google Drive Cloud Sync ({driveStatus?.folderName || 'ImportManagerBackups'})
-              </CardTitle>
-              <CardDescription>
-                Loopback OAuth2 (`127.0.0.1:8765`) · Retains up to {driveStatus?.retentionLimit ?? 30} encrypted cloud archives.
-              </CardDescription>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Cloud className="h-4 w-4" /> Google Drive Cloud Sync ({driveStatus?.folderName || 'ImportManagerBackups'})
+                  </CardTitle>
+                  <CardDescription>
+                    Loopback OAuth2 (<code>127.0.0.1:8765</code>) · Retains up to {driveStatus?.retentionLimit ?? 30} encrypted cloud archives.
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={driveStatus?.hasClientConfig ? 'secondary' : 'outline'}>
+                    {driveStatus?.hasClientConfig ? 'OAuth Client Saved' : 'Client Config Needed'}
+                  </Badge>
+                  {driveStatus?.connected && (
+                    <Badge
+                      variant={driveStatus.tokenStatus === 'expired' ? 'destructive' : 'secondary'}
+                    >
+                      {driveStatus.tokenStatus === 'expired'
+                        ? 'Session Expired'
+                        : driveStatus.tokenStatus === 'refreshable'
+                          ? 'Auto-Refresh Ready'
+                          : 'Token Active'}
+                    </Badge>
+                  )}
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="space-y-3">
               {!driveStatus?.connected ? (
-                <div className="grid gap-2 md:grid-cols-3">
-                  <Input
-                    placeholder="Google OAuth Client ID"
-                    value={gdriveClientId}
-                    onChange={(e) => setGdriveClientId(e.target.value)}
-                  />
-                  <Input
-                    type="password"
-                    placeholder="Google OAuth Client Secret"
-                    value={gdriveClientSecret}
-                    onChange={(e) => setGdriveClientSecret(e.target.value)}
-                  />
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        googleDriveService
-                          .saveClientConfig({ clientId: gdriveClientId, clientSecret: gdriveClientSecret })
-                          .then(() => toast.success('OAuth client saved'))
-                          .catch((e) => toast.error(e.message))
+                <div className="space-y-2">
+                  <div className="grid gap-2 md:grid-cols-3">
+                    <Input
+                      placeholder={
+                        driveStatus?.hasClientConfig
+                          ? 'Client ID saved (enter new to replace)'
+                          : 'Google OAuth Client ID'
                       }
-                    >
-                      Save Client
-                    </Button>
-                    <Button
-                      onClick={() =>
-                        googleDriveService
-                          .startOAuthFlow()
-                          .then((url) => {
-                            setGdriveAuthUrl(url);
-                            openExternalURL(url)
-                              .then(() => toast.info('Opened Google sign-in in your default browser'))
-                              .catch(() => toast.info('OAuth listener ready. Click "Open in Browser" below.'));
-                          })
-                          .catch((e) => toast.error(e.message))
+                      value={gdriveClientId}
+                      onChange={(e) => setGdriveClientId(e.target.value)}
+                    />
+                    <Input
+                      type="password"
+                      placeholder={
+                        driveStatus?.hasClientConfig
+                          ? 'Client Secret saved (enter new to replace)'
+                          : 'Google OAuth Client Secret'
                       }
-                    >
-                      Connect Drive
-                    </Button>
+                      value={gdriveClientSecret}
+                      onChange={(e) => setGdriveClientSecret(e.target.value)}
+                    />
+                    <div className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          googleDriveService
+                            .saveClientConfig({ clientId: gdriveClientId, clientSecret: gdriveClientSecret })
+                            .then(() => {
+                              toast.success('OAuth client saved');
+                              void loadAll();
+                            })
+                            .catch((e) => toast.error(e.message))
+                        }
+                      >
+                        Save Client
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          googleDriveService
+                            .startOAuthFlow()
+                            .then((url) => {
+                              setGdriveAuthUrl(url);
+                              openExternalURL(url)
+                                .then(() => toast.info('Opened Google sign-in in your default browser'))
+                                .catch(() => toast.info('OAuth listener ready. Click "Open in Browser" below.'));
+                            })
+                            .catch((e) => toast.error(e.message))
+                        }
+                      >
+                        Connect Drive
+                      </Button>
+                    </div>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5 text-sm">
-                  <span>
-                    Connected as <strong>{driveStatus.accountEmail || 'Authorized Account'}</strong>
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      googleDriveService
-                        .disconnect()
-                        .then(() => {
-                          setDriveStatus(null);
-                          setDriveFiles([]);
-                          setGdriveAuthUrl('');
-                          setGdriveAuthCode('');
-                          toast.success('Disconnected from Google Drive');
-                          void loadAll();
-                        })
-                        .catch((e) => toast.error(e.message))
-                    }
-                  >
-                    Disconnect
-                  </Button>
+                  <div className="space-y-0.5">
+                    <div>
+                      Connected as <strong>{driveStatus.accountEmail || 'Authorized Account'}</strong>
+                    </div>
+                    {driveStatus.tokenExpiry && (
+                      <div className="text-xs text-muted-foreground">
+                        Access token expiry: {formatDateTime(driveStatus.tokenExpiry)}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={testingDrive}
+                      onClick={() => void handleTestDriveConnection()}
+                    >
+                      {testingDrive && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                      Test Connection
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={loadingDriveFiles}
+                      onClick={() => void refreshDriveFiles()}
+                    >
+                      <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loadingDriveFiles ? 'animate-spin' : ''}`} />
+                      Refresh Files
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        googleDriveService
+                          .disconnect()
+                          .then(() => {
+                            setDriveStatus(null);
+                            setDriveFiles([]);
+                            setGdriveAuthUrl('');
+                            setGdriveAuthCode('');
+                            toast.success('Disconnected from Google Drive');
+                            void loadAll();
+                          })
+                          .catch((e) => toast.error(e.message))
+                      }
+                    >
+                      Disconnect
+                    </Button>
+                  </div>
                 </div>
               )}
 
@@ -964,26 +1382,47 @@ export function DatabaseBackupsPage() {
                 </div>
               )}
 
+              {driveStatus?.connected && loadingDriveFiles && driveFiles.length === 0 && (
+                <div className="flex items-center gap-2 rounded border p-3 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading backups from Google Drive...
+                </div>
+              )}
+
+              {driveStatus?.connected && !loadingDriveFiles && driveFiles.length === 0 && (
+                <div className="rounded border border-dashed p-3 text-xs text-muted-foreground">
+                  No backups found in Google Drive folder &quot;{driveStatus.folderName}&quot; yet. Create a backup with Google Drive destination or click &quot;Sync Drive&quot; on any local backup below.
+                </div>
+              )}
+
               {driveFiles.length > 0 && (
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {driveFiles.map((f) => (
-                    <div key={f.id} className="flex items-center justify-between rounded border px-2.5 py-1.5 text-xs">
-                      <span>
-                        {f.name} ({f.locator})
-                      </span>
-                      <div className="flex gap-1.5">
+                    <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-2 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="font-medium">{f.name}</div>
+                        <div className="text-muted-foreground">
+                          {formatBytes(f.sizeBytes)} · Uploaded: {formatDateTime(f.createdTime)} · <code>{f.locator}</code>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
-                            googleDriveService
-                              .downloadBackup(f.locator, f.name)
-                              .then((p) => {
-                                setRestorePath(p);
-                                toast.success(`Downloaded to ${p}`);
-                              })
-                              .catch((e) => toast.error(e.message))
-                          }
+                          disabled={downloadingDriveId === f.id}
+                          onClick={() => void handleDownloadDriveBackup(f, true)}
+                        >
+                          {downloadingDriveId === f.id ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                          )}
+                          Download &amp; Verify
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={downloadingDriveId === f.id}
+                          onClick={() => void handleDownloadDriveBackup(f, false)}
                         >
                           <HardDriveDownload className="mr-1 h-3.5 w-3.5" />
                           Download
@@ -1089,6 +1528,7 @@ export function DatabaseBackupsPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Local Backup History</CardTitle>
+              <CardDescription>Verified IMBK2 snapshots stored locally with SHA-256 sidecar checksums and cloud sync tracking.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {backups.length === 0 ? (
@@ -1096,32 +1536,56 @@ export function DatabaseBackupsPage() {
               ) : (
                 backups.map((b) => (
                   <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5 text-xs">
-                    <div>
-                      <div className="font-medium">{b.filename}</div>
-                      <div className="text-muted-foreground">
-                        {b.path} · {(b.sizeBytes / 1024).toFixed(1)} KB · SHA256 {b.sha256.slice(0, 12)}...
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium">{b.filename}</span>
+                        <Badge variant={b.status === 'failed' ? 'destructive' : 'secondary'}>
+                          {b.status || 'completed'}
+                        </Badge>
+                        {b.sidecarExists && <Badge variant="outline">.sha256</Badge>}
+                        {b.cloudStatus === 'synced' && <Badge variant="secondary">Drive Synced</Badge>}
+                        {b.cloudStatus === 'failed' && <Badge variant="destructive">Drive Failed</Badge>}
+                        {b.scheduleId ? <Badge variant="outline">Scheduled #{b.scheduleId}</Badge> : null}
                       </div>
+                      <div className="text-muted-foreground">
+                        {formatBytes(b.sizeBytes)} · {formatDateTime(b.createdAt)} · by {b.createdBy || 'system'}
+                        {b.sha256 ? ` · SHA256 ${b.sha256.slice(0, 12)}...` : ''}
+                      </div>
+                      {b.path && <div className="text-muted-foreground truncate max-w-2xl">{b.path}</div>}
+                      {b.notes && <div className="text-muted-foreground italic">Note: {b.notes}</div>}
+                      {b.errorMessage && <div className="text-destructive">Error: {b.errorMessage}</div>}
+                      {b.cloudError && <div className="text-amber-300">Cloud sync error: {b.cloudError}</div>}
                     </div>
-                    <div className="flex gap-1.5">
-                      <Button size="sm" variant="outline" onClick={() => setRestorePath(b.path)}>
-                        Use for Restore
-                      </Button>
-                      {driveStatus?.connected && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {b.path && b.status !== 'failed' && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={verifyingBackupId === b.id}
+                            onClick={() => void handleVerifyLocalBackup(b)}
+                          >
+                            {verifyingBackupId === b.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+                            Verify
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setRestorePath(b.path)}>
+                            Use for Restore
+                          </Button>
+                        </>
+                      )}
+                      {driveStatus?.connected && b.path && b.status !== 'failed' && (
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
-                            googleDriveService
-                              .uploadBackup(b.path)
-                              .then(() => {
-                                toast.success('Uploaded to Google Drive');
-                                void loadAll();
-                              })
-                              .catch((e) => toast.error(e.message))
-                          }
+                          disabled={uploadingBackupId === b.id}
+                          onClick={() => void handleUploadLocalToDrive(b)}
                         >
-                          <Upload className="mr-1 h-3.5 w-3.5" />
-                          Sync Drive
+                          {uploadingBackupId === b.id ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="mr-1 h-3.5 w-3.5" />
+                          )}
+                          {b.cloudStatus === 'synced' ? 'Re-Sync Drive' : 'Sync Drive'}
                         </Button>
                       )}
                       <Button
@@ -1148,68 +1612,238 @@ export function DatabaseBackupsPage() {
           <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 text-xs space-y-2">
             <div className="flex items-center gap-2 font-semibold text-primary">
               <ShieldAlert className="h-4 w-4" />
-              <span>v1.7.0 Disaster Recovery Safety Invariants</span>
+              <span>Disaster Recovery Safety Invariants</span>
             </div>
             <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
               <li><strong>Offline Startup Catch-Up:</strong> If the computer was shut down when a schedule was due, the scheduler automatically detects the missed run and triggers it upon startup.</li>
-              <li><strong>Zero-Data-Loss Pruning Guard:</strong> The retention policy will <em>never</em> prune or delete the sole/latest verified recovery point, even if retention thresholds are exceeded.</li>
-              <li><strong>SHA-256 Validation:</strong> Backups are verified against sidecar checksums and restore readiness before being marked as successful recovery points.</li>
+              <li><strong>Zero-Data-Loss Pruning Guard:</strong> Retention pruning scopes to scheduled backups only (preserving manual backups) and <em>never</em> deletes the sole/latest verified recovery point.</li>
+              <li><strong>SHA-256 + SQLite Header Validation:</strong> Scheduled backups verify sidecar checksums and decryptability before advancing schedule checkpoints or uploading to Google Drive.</li>
             </ul>
           </div>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Automated Backup Schedules</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <CalendarClock className="h-4 w-4" />
+                {editingScheduleId ? 'Edit Automated Backup Schedule' : 'Automated Backup Schedules'}
+              </CardTitle>
+              <CardDescription>
+                Configure cron frequency, timezone, destination (Local or Local + Google Drive), and count/day retention limits.
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-2 md:grid-cols-5">
-                <Input placeholder="Schedule Name" value={schedName} onChange={(e) => setSchedName(e.target.value)} />
-                <Input placeholder="Cron (e.g. 0 2 * * *)" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} />
-                <Input placeholder="Destination (local|gdrive)" value={schedDest} onChange={(e) => setSchedDest(e.target.value)} />
-                <Input placeholder="Retention Count" value={schedRetCount} onChange={(e) => setSchedRetCount(e.target.value)} />
-                <Button
-                  onClick={() =>
-                    backupService
-                      .saveSchedule({
-                        name: schedName,
-                        cronExpr: schedCron,
-                        timeZone: 'UTC',
-                        destination: schedDest,
-                        retentionCount: Number(schedRetCount) || 7,
-                        retentionDays: 30,
-                        enabled: true,
-                        notes: '',
-                      })
-                      .then(() => {
-                        toast.success('Backup schedule saved');
-                        void loadAll();
-                      })
-                      .catch((e) => toast.error(e.message))
-                  }
-                >
-                  Add Schedule
-                </Button>
-              </div>
-              <div className="space-y-2">
-                {schedules.map((sc) => (
-                  <div key={sc.id} className="flex items-center justify-between rounded border p-2.5 text-sm">
-                    <div>
-                      <span className="font-medium">{sc.name}</span> · <code>{sc.cronExpr}</code> · {sc.destination}
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() =>
-                        backupService
-                          .deleteSchedule(sc.id)
-                          .then(() => void loadAll())
-                          .catch((e) => toast.error(e.message))
+              <div className="grid gap-3 md:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label>Schedule Name</Label>
+                  <Input placeholder="Schedule Name" value={schedName} onChange={(e) => setSchedName(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Frequency Preset</Label>
+                  <Select
+                    value={schedPreset}
+                    onValueChange={(val) => {
+                      setSchedPreset(val);
+                      if (val !== '__custom__') {
+                        setSchedCron(val);
                       }
-                    >
-                      Remove
+                    }}
+                  >
+                    <SelectTrigger aria-label="Schedule Frequency">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CRON_PRESETS.map((p) => (
+                        <SelectItem key={p.value} value={p.value}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="__custom__">Custom Cron Expression...</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Cron Expression (5-field)</Label>
+                  <Input
+                    placeholder="0 2 * * *"
+                    value={schedCron}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setSchedCron(v);
+                      const matched = CRON_PRESETS.find((p) => p.value === v.trim());
+                      setSchedPreset(matched ? matched.value : '__custom__');
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Time Zone</Label>
+                  <Select value={schedTimeZone} onValueChange={setSchedTimeZone}>
+                    <SelectTrigger aria-label="Schedule Time Zone">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Array.from(new Set([detectDefaultTimezone(), ...COMMON_TIMEZONES])).map((tz) => (
+                        <SelectItem key={tz} value={tz}>
+                          {tz}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Destination</Label>
+                  <Select value={schedDest} onValueChange={setSchedDest}>
+                    <SelectTrigger aria-label="Schedule Destination">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="local">Local Disk Only</SelectItem>
+                      <SelectItem value="gdrive">Local + Google Drive Cloud</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5">
+                    <Label>Keep Count</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      placeholder="7"
+                      value={schedRetCount}
+                      onChange={(e) => setSchedRetCount(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Max Days</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      placeholder="30"
+                      value={schedRetDays}
+                      onChange={(e) => setSchedRetDays(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3 items-end">
+                <div className="md:col-span-2 space-y-1.5">
+                  <Label>Notes (optional)</Label>
+                  <Input
+                    placeholder="e.g. Nightly encrypted vault sync"
+                    value={schedNotes}
+                    onChange={(e) => setSchedNotes(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm">
+                    <Switch checked={schedEnabled} onCheckedChange={setSchedEnabled} />
+                    <span>Enabled</span>
+                  </div>
+                  <div className="flex gap-2">
+                    {editingScheduleId && (
+                      <Button type="button" variant="outline" onClick={resetScheduleForm}>
+                        Cancel
+                      </Button>
+                    )}
+                    <Button disabled={savingSchedule} onClick={() => void handleSaveSchedule()}>
+                      {savingSchedule && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                      {editingScheduleId ? 'Update Schedule' : 'Add Schedule'}
                     </Button>
                   </div>
-                ))}
+                </div>
+              </div>
+
+              {schedDest === 'gdrive' && !driveStatus?.connected && (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                  Google Drive is currently disconnected. Local backups will still succeed, but cloud uploads will fail until you connect Google Drive in the Backups &amp; Drive tab.
+                </div>
+              )}
+
+              <div className="space-y-2 pt-2">
+                {schedules.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No automated backup schedules configured yet.</p>
+                ) : (
+                  schedules.map((sc) => (
+                    <div key={sc.id} className="flex flex-wrap items-center justify-between gap-3 rounded border p-3 text-sm">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{sc.name}</span>
+                          <Badge variant={sc.enabled ? 'secondary' : 'outline'}>
+                            {sc.enabled ? 'Enabled' : 'Paused'}
+                          </Badge>
+                          <Badge variant="outline">
+                            {sc.destination === 'gdrive' || sc.destination === 'both' ? 'Local + Google Drive' : 'Local Only'}
+                          </Badge>
+                          {sc.lastStatus && (
+                            <Badge
+                              variant={
+                                sc.lastStatus === 'completed'
+                                  ? 'secondary'
+                                  : sc.lastStatus === 'partial'
+                                    ? 'outline'
+                                    : 'destructive'
+                              }
+                            >
+                              Last: {sc.lastStatus}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {describeCronPreset(sc.cronExpr)} · <code>{sc.cronExpr}</code> ({sc.timeZone || 'UTC'}) · Keep{' '}
+                          {sc.retentionCount} backups / {sc.retentionDays} days
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          Last run: <strong>{formatDateTime(sc.lastRun)}</strong> · Next run:{' '}
+                          <strong>{formatDateTime(sc.nextRun)}</strong>
+                        </div>
+                        {sc.lastError && (
+                          <div className="text-xs text-destructive">
+                            Last error ({sc.consecutiveFailures} failure{sc.consecutiveFailures === 1 ? '' : 's'}): {sc.lastError}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Switch
+                          checked={sc.enabled}
+                          aria-label={`Toggle ${sc.name}`}
+                          onCheckedChange={(checked) => void handleToggleSchedule(sc, checked)}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={runningScheduleId === sc.id}
+                          onClick={() => void handleRunScheduleNow(sc)}
+                        >
+                          {runningScheduleId === sc.id ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="mr-1 h-3.5 w-3.5" />
+                          )}
+                          Run Now
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleEditSchedule(sc)}>
+                          <Pencil className="mr-1 h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={() =>
+                            backupService
+                              .deleteSchedule(sc.id)
+                              .then(() => {
+                                toast.success(`Removed schedule "${sc.name}"`);
+                                void loadAll();
+                              })
+                              .catch((e) => toast.error(e.message))
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </CardContent>
           </Card>

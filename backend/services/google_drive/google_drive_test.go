@@ -161,3 +161,79 @@ func TestGoogleDriveOAuthUploadListRetentionAndDownload(t *testing.T) {
 		t.Fatalf("expected GDRIVE_ERROR after disconnect, got %v", err)
 	}
 }
+
+func TestGoogleDriveTestConnectionAnd401AutoRefresh(t *testing.T) {
+	rt := setupDriveEnv(t)
+
+	var mu sync.Mutex
+	refreshCalls := 0
+	currentValidToken := "initial-access-token"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			grantType := r.FormValue("grant_type")
+			if grantType == "refresh_token" {
+				refreshCalls++
+				currentValidToken = "refreshed-access-token"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  currentValidToken,
+				"refresh_token": "mock-refresh-token",
+				"expires_in":    3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "ops@importmanager.local"})
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files":
+			auth := r.Header.Get("Authorization")
+			if auth != "Bearer refreshed-access-token" {
+				// Simulate an early-revoked token that triggers 401 -> refresh -> retry
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":401,"message":"Invalid Credentials"}}`))
+				return
+			}
+			q := r.URL.Query().Get("q")
+			if strings.Contains(q, "application/vnd.google-apps.folder") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{map[string]any{"id": "folder-1", "name": "ImportManagerBackups"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
+		default:
+			http.Error(w, "unexpected route: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rt.GoogleDrive.AuthBaseURL = srv.URL + "/auth"
+	rt.GoogleDrive.TokenURL = srv.URL + "/token"
+	rt.GoogleDrive.APIBaseURL = srv.URL
+	rt.GoogleDrive.RedirectURI = "http://127.0.0.1:0/callback"
+
+	if err := rt.GoogleDrive.SaveClientConfig(models.GoogleDriveConfigInput{
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+	}); err != nil {
+		t.Fatalf("SaveClientConfig failed: %v", err)
+	}
+	if _, err := rt.GoogleDrive.CompleteOAuthCode("mock-code", ""); err != nil {
+		t.Fatalf("CompleteOAuthCode failed: %v", err)
+	}
+
+	// TestConnection succeeds
+	st, err := rt.GoogleDrive.TestConnection()
+	if err != nil || !st.Connected || st.TokenStatus != "valid" {
+		t.Fatalf("TestConnection failed: st=%+v err=%v", st, err)
+	}
+
+	// ListBackups hits 401 with initial-access-token, refreshes automatically, and succeeds on retry
+	list, err := rt.GoogleDrive.ListBackups()
+	if err != nil {
+		t.Fatalf("expected ListBackups to recover from 401 via refresh, got err=%v", err)
+	}
+	if len(list) != 0 || refreshCalls != 1 {
+		t.Fatalf("expected empty list and 1 refresh call, got len=%d refreshCalls=%d", len(list), refreshCalls)
+	}
+}

@@ -583,12 +583,12 @@ func buildAlerts(kpis models.DashboardKPIs) []models.DashboardAlertItem {
 	if kpis.BackupHealthStatus == "CRITICAL" {
 		alerts = append(alerts, models.DashboardAlertItem{
 			Kind: "BACKUP_CRITICAL", Severity: "critical",
-			Title: "Database backup required (no verified backups found)", Count: 1, NavigationTarget: "/data-ops",
+			Title: "Database backup required (no verified backups found)", Count: 1, NavigationTarget: "/database",
 		})
 	} else if kpis.BackupHealthStatus == "WARNING" {
 		alerts = append(alerts, models.DashboardAlertItem{
 			Kind: "BACKUP_WARNING", Severity: "warning",
-			Title: "Database backup needs attention (>48h or last attempt failed)", Count: 1, NavigationTarget: "/data-ops",
+			Title: "Database backup needs attention (>48h or last attempt failed)", Count: 1, NavigationTarget: "/database",
 		})
 	}
 	return alerts

@@ -24,6 +24,45 @@ const mockListBackups = vi.fn().mockResolvedValue([]);
 const mockDeleteBackupRecord = vi.fn().mockResolvedValue(undefined);
 const mockDeleteBackupFile = vi.fn().mockResolvedValue(undefined);
 const mockListSchedules = vi.fn().mockResolvedValue([]);
+const mockSaveSchedule = vi.fn().mockResolvedValue({
+  id: 1,
+  name: 'Nightly Vault Backup',
+  cronExpr: '0 2 * * *',
+  timeZone: 'Asia/Kolkata',
+  destination: 'local',
+  retentionCount: 7,
+  retentionDays: 30,
+  enabled: true,
+  createdBy: 'admin',
+  createdAt: '2026-11-29T00:00:00Z',
+  notes: '',
+  consecutiveFailures: 0,
+});
+const mockToggleSchedule = vi.fn();
+const mockRunScheduleNow = vi.fn().mockResolvedValue({
+  id: 202,
+  filename: 'sched_1_now.imbk2',
+  path: 'C:\\backups\\sched_1_now.imbk2',
+  destination: 'local',
+  sizeBytes: 1024,
+  sha256: 'abc123',
+  createdBy: 'scheduler',
+  createdAt: '2026-11-29T10:00:00Z',
+  notes: '',
+  status: 'completed',
+  sidecarExists: true,
+});
+const mockGetBackupHealth = vi.fn().mockResolvedValue({
+  status: 'HEALTHY',
+  lastBackupTime: '2026-11-29T08:00:00Z',
+  lastBackupFilename: 'backup_20261129.imbk2',
+  hoursSinceLast: 2.5,
+  totalBackups: 1,
+  verifiedBackups: 1,
+  failedBackups: 0,
+  message: 'Backup system is healthy. Last backup completed 2.5 hours ago.',
+});
+const mockGetBackupsDirectory = vi.fn().mockResolvedValue('C:\\AppData\\ImportManager\\backups');
 const mockGetDriveStatus = vi.fn().mockResolvedValue({
   connected: false,
   hasClientConfig: false,
@@ -114,15 +153,22 @@ vi.mock('@/services/data-ops-service', () => ({
     deleteBackupFile: (...args: unknown[]) => mockDeleteBackupFile(...args),
     listSchedules: () => mockListSchedules(),
     hasSavedBackupPassphrase: () => mockHasSavedPass(),
+    getBackupHealth: () => mockGetBackupHealth(),
+    getBackupsDirectory: () => mockGetBackupsDirectory(),
     createBackup: vi.fn(),
     restoreBackup: vi.fn(),
+    saveBackupPassphrase: vi.fn(),
+    clearBackupPassphrase: vi.fn(),
     exportIMKey: vi.fn(),
     importIMKey: vi.fn(),
-    saveSchedule: vi.fn(),
+    saveSchedule: (...args: unknown[]) => mockSaveSchedule(...args),
+    toggleSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
+    runScheduleNow: (...args: unknown[]) => mockRunScheduleNow(...args),
     deleteSchedule: vi.fn(),
   },
   googleDriveService: {
     getStatus: () => mockGetDriveStatus(),
+    testConnection: () => mockGetDriveStatus(),
     listBackups: () => mockListDriveBackups(),
     deleteBackup: (...args: unknown[]) => mockDeleteDriveBackup(...args),
     saveClientConfig: vi.fn(),
@@ -219,14 +265,14 @@ describe('Stage 9 Data Ops Pages', () => {
         notes: 'Test backup',
       },
     ]);
-    mockGetDriveStatus.mockResolvedValueOnce({
+    const connectedDriveStatus = {
       connected: true,
       hasClientConfig: true,
       folderName: 'ImportManagerBackups',
       retentionLimit: 30,
       accountEmail: 'test@example.com',
-    });
-    mockListDriveBackups.mockResolvedValueOnce([
+    };
+    const driveList = [
       {
         id: 'gdrive-file-1',
         name: 'gdrive_backup.imbk2',
@@ -234,7 +280,13 @@ describe('Stage 9 Data Ops Pages', () => {
         sizeBytes: 4096,
         createdTime: '2026-11-17T10:00:00Z',
       },
-    ]);
+    ];
+    mockGetDriveStatus
+      .mockResolvedValueOnce(connectedDriveStatus)
+      .mockResolvedValueOnce(connectedDriveStatus);
+    mockListDriveBackups
+      .mockResolvedValueOnce(driveList)
+      .mockResolvedValueOnce(driveList);
 
     render(
       <MemoryRouter>
@@ -292,6 +344,66 @@ describe('Stage 9 Data Ops Pages', () => {
 
     await waitFor(() => {
       expect(mockDeleteDriveBackup).toHaveBeenCalledWith('gdrive:gdrive-file-1');
+    });
+  });
+
+  it('displays backup health banner and supports running and saving automated schedules', async () => {
+    mockListSchedules.mockResolvedValueOnce([
+      {
+        id: 11,
+        name: 'Cloud Nightly',
+        cronExpr: '0 2 * * *',
+        timeZone: 'Asia/Kolkata',
+        destination: 'gdrive',
+        retentionCount: 7,
+        retentionDays: 30,
+        enabled: true,
+        lastRun: '2026-11-28T20:30:00Z',
+        nextRun: '2026-11-29T20:30:00Z',
+        lastStatus: 'completed',
+        consecutiveFailures: 0,
+        createdBy: 'admin',
+        createdAt: '2026-11-20T10:00:00Z',
+        notes: '',
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <DatabaseBackupsPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('4.4.2 community')).toBeInTheDocument();
+    });
+
+    const backupTab = screen.getByRole('tab', { name: 'Backups & Drive' });
+    fireEvent.mouseDown(backupTab, { button: 0 });
+    fireEvent.click(backupTab);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Backup system is healthy/i)).toBeInTheDocument();
+      expect(screen.getByText('C:\\AppData\\ImportManager\\backups')).toBeInTheDocument();
+    });
+
+    const schedulesTab = screen.getByRole('tab', { name: 'Schedules' });
+    fireEvent.mouseDown(schedulesTab, { button: 0 });
+    fireEvent.click(schedulesTab);
+
+    await waitFor(() => {
+      expect(screen.getByText('Cloud Nightly')).toBeInTheDocument();
+      expect(screen.getByText('Local + Google Drive')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Now/i }));
+    await waitFor(() => {
+      expect(mockRunScheduleNow).toHaveBeenCalledWith(11);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Schedule' }));
+    await waitFor(() => {
+      expect(mockSaveSchedule).toHaveBeenCalled();
     });
   });
 });

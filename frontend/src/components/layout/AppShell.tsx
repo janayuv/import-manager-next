@@ -37,7 +37,6 @@ import {
   Ship,
   ShoppingBag,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Truck,
   Users,
@@ -45,13 +44,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { ThemeModeToggle } from '@/components/layout/ThemeModeToggle';
 import { AppStatusBar } from '@/components/layout/AppStatusBar';
 import { CommandPaletteDialog } from '@/components/system/CommandPaletteDialog';
 import { KeyboardShortcutsDialog } from '@/components/system/KeyboardShortcutsDialog';
-import { LandedCostSimulatorDialog } from '@/components/reports/LandedCostSimulatorDialog';
-import { IcegateIngestionDialog, type ParsedIcegateBoe } from '@/components/boe/IcegateIngestionDialog';
 import { DocumentPreviewDialog, type DocumentPreviewFile } from '@/components/system/DocumentPreviewDialog';
 import { UpdateDialog } from '@/components/system/UpdateDialog';
 import { Button } from '@/components/ui/button';
@@ -60,6 +56,7 @@ import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
 import { LoadingState, StatusBanner } from '@/components/ui/state-view';
 import { CompanySwitcher } from '@/components/company/CompanySwitcher';
 import { useAuth } from '@/contexts/AuthContext';
+import { subscribeAppActions } from '@/lib/app-events';
 import { cn } from '@/lib/utils';
 
 interface NavItem {
@@ -163,8 +160,6 @@ export function AppShell() {
   const [updateOpen, setUpdateOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
-  const [simulatorOpen, setSimulatorOpen] = React.useState(false);
-  const [icegateOpen, setIcegateOpen] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<DocumentPreviewFile | null>(null);
 
   const toggleSidebar = React.useCallback((hidden: boolean) => {
@@ -196,6 +191,22 @@ export function AppShell() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [sidebarHidden, toggleSidebar]);
+
+  React.useEffect(() => {
+    return subscribeAppActions((action) => {
+      switch (action.type) {
+        case 'open-command-palette':
+          setCommandPaletteOpen(true);
+          break;
+        case 'open-shortcuts':
+          setShortcutsOpen(true);
+          break;
+        case 'open-updates':
+          setUpdateOpen(true);
+          break;
+      }
+    });
+  }, []);
 
   // Premium desktop lifecycle memory management:
   // Trigger proactive memory optimization when user minimizes or switches away
@@ -457,30 +468,6 @@ export function AppShell() {
           <div className="flex items-center gap-1 sm:gap-1.5">
             <Button
               variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => setSimulatorOpen(true)}
-              title="Open Landed Cost 'What-If' Sensitivity Simulator"
-            >
-              <Calculator className="h-4 w-4 text-primary" strokeWidth={ICON_STROKE_WIDTH} />
-              <span className="hidden lg:inline">Simulator</span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => setIcegateOpen(true)}
-              title="Open ICEGATE BOE Auto-Parser"
-            >
-              <Sparkles className="h-4 w-4 text-warning" strokeWidth={ICON_STROKE_WIDTH} />
-              <span className="hidden lg:inline">ICEGATE Parser</span>
-            </Button>
-
-            <div className="mx-1 hidden h-4 w-px bg-border sm:block" />
-
-            <Button
-              variant="ghost"
               size="icon"
               className="h-8 w-8 text-muted-foreground hover:text-foreground"
               onClick={() => setShortcutsOpen(true)}
@@ -503,27 +490,16 @@ export function AppShell() {
         <AppStatusBar
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
-          onOpenSimulator={() => setSimulatorOpen(true)}
         />
       </div>
 
       <CommandPaletteDialog
         open={commandPaletteOpen}
         onOpenChange={setCommandPaletteOpen}
-        onOpenSimulator={() => setSimulatorOpen(true)}
-        onOpenIcegate={() => setIcegateOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenUpdates={() => setUpdateOpen(true)}
       />
       <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-      <LandedCostSimulatorDialog open={simulatorOpen} onOpenChange={setSimulatorOpen} />
-      <IcegateIngestionDialog
-        open={icegateOpen}
-        onOpenChange={setIcegateOpen}
-        onApply={(parsed: ParsedIcegateBoe) => {
-          toast.success(`Parsed BE #${parsed.beNumber} (${parsed.customsDutyTotal.toLocaleString()} duty)`);
-        }}
-      />
       <DocumentPreviewDialog
         open={Boolean(previewDoc)}
         onOpenChange={(open) => !open && setPreviewDoc(null)}

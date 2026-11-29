@@ -410,3 +410,137 @@ func TestBackupSchedulerSafetyAndHealthIndicators(t *testing.T) {
 		t.Fatalf("expected dueBackups to catch up on schedule in the past, got 0")
 	}
 }
+
+type stubCloudUploader struct {
+	uploaded []string
+	failErr  error
+}
+
+func (s *stubCloudUploader) UploadScheduledBackup(_ context.Context, _ string, localFilePath string) (models.GoogleDriveRemoteFile, error) {
+	if s.failErr != nil {
+		return models.GoogleDriveRemoteFile{}, s.failErr
+	}
+	s.uploaded = append(s.uploaded, localFilePath)
+	return models.GoogleDriveRemoteFile{
+		ID:      "cloud-id-" + filepath.Base(localFilePath),
+		Name:    filepath.Base(localFilePath),
+		Locator: "gdrive:cloud-id-" + filepath.Base(localFilePath),
+	}, nil
+}
+
+func TestBackupDriveUploadScopedRetentionAndScheduleControls(t *testing.T) {
+	rt := setupBackupEnv(t)
+	ctx := context.Background()
+
+	// 1. Create a manual backup first — must NEVER be pruned by a schedule's retention limit
+	manualRec, err := rt.Backup.CreateBackup(models.CreateBackupRequest{
+		Passphrase:    "ManualVault#1",
+		SavePassToKey: true,
+		Destination:   "local",
+		Notes:         "Pre-audit manual backup",
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup manual failed: %v", err)
+	}
+
+	// 2. Attach stub cloud uploader and test CreateBackup with destination='gdrive'
+	uploader := &stubCloudUploader{}
+	rt.Backup.SetCloudUploader(uploader)
+
+	cloudManual, err := rt.Backup.CreateBackup(models.CreateBackupRequest{
+		Destination: "gdrive",
+		Notes:       "Manual cloud backup",
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup gdrive failed: %v", err)
+	}
+	if cloudManual.CloudStatus != "synced" || cloudManual.CloudFileID == "" {
+		t.Fatalf("expected cloudManual synced with cloudFileId, got %+v", cloudManual)
+	}
+
+	// 3. Create a schedule with destination='gdrive', retentionCount=1, enabled=true
+	sched, err := rt.Backup.SaveBackupSchedule(models.SaveBackupScheduleInput{
+		Name:           "Cloud Nightly",
+		CronExpr:       "0 2 * * *",
+		TimeZone:       "Asia/Kolkata",
+		Destination:    "gdrive",
+		RetentionCount: 1,
+		RetentionDays:  30,
+		Enabled:        true,
+	})
+	if err != nil {
+		t.Fatalf("SaveBackupSchedule failed: %v", err)
+	}
+	if sched.NextRun == "" {
+		t.Fatalf("expected SaveBackupSchedule to compute initial NextRun, got empty")
+	}
+
+	// Verify brand-new future schedule does NOT run immediately on CheckAndRunDueSchedules
+	due0, err := rt.Backup.CheckAndRunDueSchedules(ctx)
+	if err != nil {
+		t.Fatalf("CheckAndRunDueSchedules failed: %v", err)
+	}
+	if len(due0) != 0 {
+		t.Fatalf("expected 0 due schedules for future schedule, got %d", len(due0))
+	}
+
+	// 4. Pause schedule, verify RunScheduleNow still works on demand
+	paused, err := rt.Backup.ToggleBackupSchedule(sched.ID, false)
+	if err != nil || paused.Enabled {
+		t.Fatalf("ToggleBackupSchedule pause failed: %+v err=%v", paused, err)
+	}
+	run1, err := rt.Backup.RunScheduleNow(sched.ID)
+	if err != nil {
+		t.Fatalf("RunScheduleNow 1 failed: %v", err)
+	}
+	if run1.CloudStatus != "synced" || run1.ScheduleID != sched.ID {
+		t.Fatalf("expected run1 cloud synced for schedule %d, got %+v", sched.ID, run1)
+	}
+
+	// Re-enable and simulate a Drive outage on run 2 -> local succeeds, schedule marks 'partial'
+	resumed, err := rt.Backup.ToggleBackupSchedule(sched.ID, true)
+	if err != nil || !resumed.Enabled {
+		t.Fatalf("ToggleBackupSchedule enable failed: %+v err=%v", resumed, err)
+	}
+	uploader.failErr = os.ErrDeadlineExceeded
+	run2, err := rt.Backup.RunScheduleNow(sched.ID)
+	if err != nil {
+		t.Fatalf("expected RunScheduleNow 2 to preserve verified local backup on cloud error, got err=%v", err)
+	}
+	if run2.Status != "completed" || run2.CloudStatus != "failed" {
+		t.Fatalf("expected run2 local completed + cloud failed, got %+v", run2)
+	}
+
+	scheds, err := rt.Backup.ListBackupSchedules()
+	if err != nil || len(scheds) != 1 || scheds[0].LastStatus != "partial" || scheds[0].ConsecutiveFailures != 1 {
+		t.Fatalf("expected schedule lastStatus='partial' failures=1, got %+v (err=%v)", scheds, err)
+	}
+
+	// 5. Verify manual backups were NOT pruned by schedule retentionCount=1
+	allBackups, err := rt.Backup.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups failed: %v", err)
+	}
+	foundManual := false
+	foundCloudManual := false
+	foundRun1 := false
+	foundRun2 := false
+	for _, b := range allBackups {
+		switch b.ID {
+		case manualRec.ID:
+			foundManual = true
+		case cloudManual.ID:
+			foundCloudManual = true
+		case run1.ID:
+			foundRun1 = true
+		case run2.ID:
+			foundRun2 = true
+		}
+	}
+	if !foundManual || !foundCloudManual {
+		t.Fatalf("manual backups must never be pruned by schedule retention! manual=%v cloudManual=%v", foundManual, foundCloudManual)
+	}
+	if foundRun1 || !foundRun2 {
+		t.Fatalf("expected run1 pruned and run2 retained under retentionCount=1; foundRun1=%v foundRun2=%v", foundRun1, foundRun2)
+	}
+}

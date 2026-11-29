@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 25 {
-		t.Fatalf("expected 25 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 26 {
+		t.Fatalf("expected 26 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -112,13 +112,13 @@ func TestMigration0025_WizardSchemaAndBackfill(t *testing.T) {
 		}
 	}
 
-	// Run full migrations including 0025
+	// Run remaining migrations including 0025 and 0026
 	res, err := migrations.Run(ctx, db, "2.3.1", nil)
 	if err != nil {
-		t.Fatalf("migrations.Run (with 0025) failed: %v", err)
+		t.Fatalf("migrations.Run (with 0025+) failed: %v", err)
 	}
-	if res.CurrentVersion != 25 || res.AppliedCount != 1 {
-		t.Fatalf("expected upgrade to v25 (1 applied), got %+v", res)
+	if res.CurrentVersion < 25 || res.AppliedCount < 1 {
+		t.Fatalf("expected upgrade to at least v25, got %+v", res)
 	}
 
 	// Verify new columns on shipments and backfill

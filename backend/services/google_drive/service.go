@@ -67,17 +67,29 @@ type Service struct {
 
 	mu           sync.Mutex
 	pendingState string
+	oauthSrv     *http.Server
+	oauthLn      net.Listener
 }
 
 // NewService creates a Google Drive sync service.
 func NewService(db *sql.DB, sec *security.Service, aud *audit.Service, secrets crypto.SecretStore, backupsDir string) *Service {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	}
 	return &Service{
 		db:          db,
 		security:    sec,
 		audit:       aud,
 		secrets:     secrets,
 		backupsDir:  backupsDir,
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		httpClient:  &http.Client{Transport: transport},
 		AuthBaseURL: DefaultAuthBaseURL,
 		TokenURL:    DefaultTokenURL,
 		APIBaseURL:  DefaultAPIBaseURL,
@@ -143,6 +155,7 @@ func (s *Service) GetStatus() (models.GoogleDriveStatus, error) {
 	status := models.GoogleDriveStatus{
 		FolderName:     DefaultFolderName,
 		RetentionLimit: DefaultRetentionLimit,
+		TokenStatus:    "disconnected",
 	}
 	if _, err := s.loadClientConfig(); err == nil {
 		status.HasClientConfig = true
@@ -152,8 +165,47 @@ func (s *Service) GetStatus() (models.GoogleDriveStatus, error) {
 		status.AccountEmail = tok.Email
 		status.FolderID = tok.FolderID
 		status.TokenExpiry = tok.Expiry
+		status.TokenStatus = computeTokenStatus(tok)
 	}
 	return status, nil
+}
+
+func computeTokenStatus(tok storedTokens) string {
+	if tok.AccessToken == "" {
+		return "disconnected"
+	}
+	if tok.Expiry != "" {
+		if exp, err := time.Parse(time.RFC3339, tok.Expiry); err == nil {
+			if time.Now().UTC().Add(60 * time.Second).Before(exp) {
+				return "valid"
+			}
+			if tok.RefreshToken != "" {
+				return "refreshable"
+			}
+			return "expired"
+		}
+	}
+	if tok.RefreshToken != "" {
+		return "refreshable"
+	}
+	return "valid"
+}
+
+// TestConnection verifies token validity (refreshing if needed) and confirms the Drive backup folder is accessible.
+func (s *Service) TestConnection() (models.GoogleDriveStatus, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := s.security.RequireAnyPermission(security.PermBackupCreate, security.PermBackupRestore, security.PermBackupSettings); err != nil {
+		return models.GoogleDriveStatus{}, err
+	}
+	tok, err := s.ensureValidAccessToken(ctx)
+	if err != nil {
+		return models.GoogleDriveStatus{}, err
+	}
+	if _, err := s.ensureBackupFolder(ctx, &tok); err != nil {
+		return models.GoogleDriveStatus{}, err
+	}
+	return s.GetStatus()
 }
 
 // Disconnect removes stored OAuth tokens from Credential Manager.
@@ -183,6 +235,8 @@ func (s *Service) StartOAuthFlow() (string, error) {
 	_, _ = rand.Read(stateBytes)
 	state := hex.EncodeToString(stateBytes)
 
+	s.closeActiveOAuthListener()
+
 	s.mu.Lock()
 	s.pendingState = state
 	s.mu.Unlock()
@@ -191,11 +245,30 @@ func (s *Service) StartOAuthFlow() (string, error) {
 
 	parsedRedirect, err := url.Parse(s.RedirectURI)
 	if err == nil && parsedRedirect.Host != "" {
-		if ln, listenErr := net.Listen("tcp", parsedRedirect.Host); listenErr == nil {
-			go s.serveLoopbackCallback(ln, state)
+		ln, listenErr := net.Listen("tcp", parsedRedirect.Host)
+		if listenErr != nil {
+			return "", gdriveErr(fmt.Sprintf("OAuth loopback listener could not bind to %s (port may be in use)", parsedRedirect.Host), listenErr)
 		}
+		go s.serveLoopbackCallback(ln, state)
 	}
 	return authURL, nil
+}
+
+func (s *Service) closeActiveOAuthListener() {
+	s.mu.Lock()
+	srv := s.oauthSrv
+	ln := s.oauthLn
+	s.oauthSrv = nil
+	s.oauthLn = nil
+	s.mu.Unlock()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_ = srv.Shutdown(ctx)
+		cancel()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 func (s *Service) buildAuthorizeURL(clientID, redirectURI, state string) string {
@@ -211,9 +284,25 @@ func (s *Service) buildAuthorizeURL(clientID, redirectURI, state string) string 
 }
 
 func (s *Service) serveLoopbackCallback(ln net.Listener, expectedState string) {
-	defer ln.Close()
 	mux := http.NewServeMux()
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	s.mu.Lock()
+	s.oauthLn = ln
+	s.oauthSrv = srv
+	s.mu.Unlock()
+
+	defer func() {
+		_ = ln.Close()
+		s.mu.Lock()
+		if s.oauthLn == ln {
+			s.oauthLn = nil
+		}
+		if s.oauthSrv == srv {
+			s.oauthSrv = nil
+		}
+		s.mu.Unlock()
+	}()
 
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -243,6 +332,11 @@ func (s *Service) serveLoopbackCallback(ln net.Listener, expectedState string) {
 			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Failed</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authorization Incomplete</h2><p>%s</p><p>Please return to Import Manager and try again.</p></div></body></html>`, err.Error()))
 			return
 		}
+		s.mu.Lock()
+		if s.pendingState == expectedState {
+			s.pendingState = ""
+		}
+		s.mu.Unlock()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connected to Google Drive</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#22c55e}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>✓ Google Drive Connected!</h2><p>Your Google Drive account has been successfully linked to Import Manager for backups.</p><p style="color:#94a3b8">You may close this browser tab and return to Import Manager.</p></div></body></html>`)
 	})
@@ -264,10 +358,14 @@ func (s *Service) CompleteOAuthCode(code, state string) (models.GoogleDriveStatu
 	}
 	s.mu.Lock()
 	expected := s.pendingState
-	s.mu.Unlock()
 	if expected != "" && state != "" && state != expected {
+		s.mu.Unlock()
 		return models.GoogleDriveStatus{}, gdriveErr("state mismatch during OAuth exchange", nil)
 	}
+	s.pendingState = ""
+	s.mu.Unlock()
+	s.closeActiveOAuthListener()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.exchangeCodeAndPersist(ctx, code); err != nil {
@@ -379,7 +477,19 @@ func (s *Service) ensureValidAccessToken(ctx context.Context) (storedTokens, err
 		}
 	}
 	if tok.RefreshToken == "" {
+		if tok.Expiry != "" {
+			if exp, parseErr := time.Parse(time.RFC3339, tok.Expiry); parseErr == nil && !time.Now().UTC().Before(exp) {
+				return storedTokens{}, gdriveErr("Google session expired and no refresh token is available. Please click 'Disconnect' and re-connect your Google account", nil)
+			}
+		}
 		return tok, nil
+	}
+	return s.refreshAccessToken(ctx, tok)
+}
+
+func (s *Service) refreshAccessToken(ctx context.Context, tok storedTokens) (storedTokens, error) {
+	if tok.RefreshToken == "" {
+		return storedTokens{}, gdriveErr("Google session expired or unauthorized and no refresh token is available. Please Disconnect and re-connect", nil)
 	}
 	cfg, err := s.loadClientConfig()
 	if err != nil {
@@ -405,6 +515,9 @@ func (s *Service) ensureValidAccessToken(ctx context.Context) (storedTokens, err
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if strings.Contains(string(body), "invalid_grant") {
+			return storedTokens{}, gdriveErr("Google session expired or revoked. Please click 'Disconnect' and re-connect your Google account", nil)
+		}
 		return storedTokens{}, gdriveErr(fmt.Sprintf("refresh HTTP %d: %s", resp.StatusCode, string(body)), nil)
 	}
 	var parsed struct {
@@ -420,18 +533,50 @@ func (s *Service) ensureValidAccessToken(ctx context.Context) (storedTokens, err
 	return tok, nil
 }
 
-func (s *Service) ensureBackupFolder(ctx context.Context, tok storedTokens) (string, error) {
+// doAuthorized executes an HTTP request and retries once with a refreshed token on HTTP 401.
+func (s *Service) doAuthorized(ctx context.Context, tok storedTokens, makeReq func(accessToken string) (*http.Request, error)) (*http.Response, storedTokens, error) {
+	req, err := makeReq(tok.AccessToken)
+	if err != nil {
+		return nil, tok, err
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, tok, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && tok.RefreshToken != "" {
+		_ = resp.Body.Close()
+		refreshed, rErr := s.refreshAccessToken(ctx, tok)
+		if rErr != nil {
+			return nil, tok, rErr
+		}
+		tok = refreshed
+		retryReq, reqErr := makeReq(tok.AccessToken)
+		if reqErr != nil {
+			return nil, tok, reqErr
+		}
+		resp, err = s.httpClient.Do(retryReq)
+		if err != nil {
+			return nil, tok, err
+		}
+	}
+	return resp, tok, nil
+}
+
+func (s *Service) ensureBackupFolder(ctx context.Context, tok *storedTokens) (string, error) {
 	if tok.FolderID != "" {
 		return tok.FolderID, nil
 	}
 	query := url.QueryEscape(fmt.Sprintf("name='%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", DefaultFolderName))
 	listURL := fmt.Sprintf("%s/drive/v3/files?q=%s&fields=files(id,name)", s.APIBaseURL, query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-	if err != nil {
-		return "", gdriveErr("build folder lookup request", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	resp, err := s.httpClient.Do(req)
+	resp, updatedTok, err := s.doAuthorized(ctx, *tok, func(accessToken string) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+		if reqErr != nil {
+			return nil, gdriveErr("build folder lookup request", reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		return req, nil
+	})
+	*tok = updatedTok
 	if err != nil {
 		return "", gdriveErr("folder lookup failed", err)
 	}
@@ -449,7 +594,7 @@ func (s *Service) ensureBackupFolder(ctx context.Context, tok storedTokens) (str
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&listResp); err == nil && len(listResp.Files) > 0 {
 		tok.FolderID = listResp.Files[0].ID
-		_ = s.saveTokens(tok)
+		_ = s.saveTokens(*tok)
 		return tok.FolderID, nil
 	}
 
@@ -457,13 +602,16 @@ func (s *Service) ensureBackupFolder(ctx context.Context, tok storedTokens) (str
 		"name":     DefaultFolderName,
 		"mimeType": "application/vnd.google-apps.folder",
 	})
-	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.APIBaseURL+"/drive/v3/files?fields=id", bytes.NewReader(metaBody))
-	if err != nil {
-		return "", gdriveErr("build create folder request", err)
-	}
-	createReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	createReq.Header.Set("Content-Type", "application/json")
-	createResp, err := s.httpClient.Do(createReq)
+	createResp, updatedTok, err := s.doAuthorized(ctx, *tok, func(accessToken string) (*http.Request, error) {
+		createReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.APIBaseURL+"/drive/v3/files?fields=id", bytes.NewReader(metaBody))
+		if reqErr != nil {
+			return nil, gdriveErr("build create folder request", reqErr)
+		}
+		createReq.Header.Set("Authorization", "Bearer "+accessToken)
+		createReq.Header.Set("Content-Type", "application/json")
+		return createReq, nil
+	})
+	*tok = updatedTok
 	if err != nil {
 		return "", gdriveErr("create backup folder failed", err)
 	}
@@ -479,24 +627,38 @@ func (s *Service) ensureBackupFolder(ctx context.Context, tok storedTokens) (str
 		return "", gdriveErr("parse created folder id", err)
 	}
 	tok.FolderID = created.ID
-	_ = s.saveTokens(tok)
+	_ = s.saveTokens(*tok)
 	return created.ID, nil
 }
 
 // UploadBackup uploads a local encrypted backup file into Google Drive's ImportManagerBackups folder
 // and enforces retention of at most 30 cloud backups.
 func (s *Service) UploadBackup(localFilePath string) (models.GoogleDriveRemoteFile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	sess, err := s.security.RequirePermission(security.PermBackupCreate)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err
 	}
+	return s.uploadBackupInternal(ctx, sess.UserID, localFilePath)
+}
+
+// UploadScheduledBackup uploads an encrypted backup file from background schedulers without requiring an interactive user session.
+func (s *Service) UploadScheduledBackup(ctx context.Context, actor, localFilePath string) (models.GoogleDriveRemoteFile, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+	}
+	return s.uploadBackupInternal(ctx, actor, localFilePath)
+}
+
+func (s *Service) uploadBackupInternal(ctx context.Context, actor, localFilePath string) (models.GoogleDriveRemoteFile, error) {
 	tok, err := s.ensureValidAccessToken(ctx)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err
 	}
-	folderID, err := s.ensureBackupFolder(ctx, tok)
+	folderID, err := s.ensureBackupFolder(ctx, &tok)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err
 	}
@@ -507,40 +669,60 @@ func (s *Service) UploadBackup(localFilePath string) (models.GoogleDriveRemoteFi
 	}
 	filename := filepath.Base(localFilePath)
 
-	var bodyBuf bytes.Buffer
-	writer := multipart.NewWriter(&bodyBuf)
-	metaHeader := make(textproto.MIMEHeader)
-	metaHeader.Set("Content-Type", "application/json; charset=UTF-8")
-	metaPart, err := writer.CreatePart(metaHeader)
-	if err != nil {
-		return models.GoogleDriveRemoteFile{}, gdriveErr("create metadata part", err)
-	}
-	metaJSON, _ := json.Marshal(map[string]any{
-		"name":    filename,
-		"parents": []string{folderID},
-	})
-	_, _ = metaPart.Write(metaJSON)
+	uploadOnce := func(curTok storedTokens, targetFolderID string) (*http.Response, storedTokens, error) {
+		var bodyBuf bytes.Buffer
+		writer := multipart.NewWriter(&bodyBuf)
+		metaHeader := make(textproto.MIMEHeader)
+		metaHeader.Set("Content-Type", "application/json; charset=UTF-8")
+		metaPart, err := writer.CreatePart(metaHeader)
+		if err != nil {
+			return nil, curTok, gdriveErr("create metadata part", err)
+		}
+		metaJSON, _ := json.Marshal(map[string]any{
+			"name":    filename,
+			"parents": []string{targetFolderID},
+		})
+		_, _ = metaPart.Write(metaJSON)
 
-	mediaHeader := make(textproto.MIMEHeader)
-	mediaHeader.Set("Content-Type", "application/octet-stream")
-	mediaPart, err := writer.CreatePart(mediaHeader)
-	if err != nil {
-		return models.GoogleDriveRemoteFile{}, gdriveErr("create media part", err)
-	}
-	_, _ = mediaPart.Write(payload)
-	_ = writer.Close()
+		mediaHeader := make(textproto.MIMEHeader)
+		mediaHeader.Set("Content-Type", "application/octet-stream")
+		mediaPart, err := writer.CreatePart(mediaHeader)
+		if err != nil {
+			return nil, curTok, gdriveErr("create media part", err)
+		}
+		_, _ = mediaPart.Write(payload)
+		_ = writer.Close()
 
-	uploadURL := s.APIBaseURL + "/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,createdTime,modifiedTime"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, &bodyBuf)
-	if err != nil {
-		return models.GoogleDriveRemoteFile{}, gdriveErr("build upload request", err)
+		boundary := writer.Boundary()
+		bodyBytes := bodyBuf.Bytes()
+		uploadURL := s.APIBaseURL + "/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,createdTime,modifiedTime"
+		return s.doAuthorized(ctx, curTok, func(accessToken string) (*http.Request, error) {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(bodyBytes))
+			if reqErr != nil {
+				return nil, gdriveErr("build upload request", reqErr)
+			}
+			req.Header.Set("Authorization", "Bearer "+accessToken)
+			req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
+			return req, nil
+		})
 	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	req.Header.Set("Content-Type", "multipart/related; boundary="+writer.Boundary())
 
-	resp, err := s.httpClient.Do(req)
+	resp, tok, err := uploadOnce(tok, folderID)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, gdriveErr("upload request failed", err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		// Cached folderID may have been deleted/trashed in Drive; clear and recreate folder once.
+		tok.FolderID = ""
+		_ = s.saveTokens(tok)
+		if newFolderID, fErr := s.ensureBackupFolder(ctx, &tok); fErr == nil {
+			folderID = newFolderID
+			resp, tok, err = uploadOnce(tok, folderID)
+			if err != nil {
+				return models.GoogleDriveRemoteFile{}, gdriveErr("upload retry failed", err)
+			}
+		}
 	}
 	defer resp.Body.Close()
 
@@ -574,7 +756,9 @@ func (s *Service) UploadBackup(localFilePath string) (models.GoogleDriveRemoteFi
 	}
 
 	_ = s.enforceRetention(ctx, tok, folderID)
-	_ = s.audit.RecordTableAudit("google_drive", uploaded.ID, "UPLOAD", sess.UserID, nil, remote, nil)
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("google_drive", uploaded.ID, "UPLOAD", actor, nil, remote, nil)
+	}
 	return remote, nil
 }
 
@@ -589,7 +773,7 @@ func (s *Service) ListBackups() ([]models.GoogleDriveRemoteFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	folderID, err := s.ensureBackupFolder(ctx, tok)
+	folderID, err := s.ensureBackupFolder(ctx, &tok)
 	if err != nil {
 		return nil, err
 	}
@@ -598,45 +782,68 @@ func (s *Service) ListBackups() ([]models.GoogleDriveRemoteFile, error) {
 
 func (s *Service) listFolderFiles(ctx context.Context, tok storedTokens, folderID string) ([]models.GoogleDriveRemoteFile, error) {
 	q := url.QueryEscape(fmt.Sprintf("'%s' in parents and trashed=false", folderID))
-	listURL := fmt.Sprintf("%s/drive/v3/files?q=%s&orderBy=createdTime%%20desc&fields=files(id,name,size,createdTime,modifiedTime)", s.APIBaseURL, q)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-	if err != nil {
-		return nil, gdriveErr("build list request", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, gdriveErr("list remote backups failed", err)
-	}
-	defer resp.Body.Close()
+	var out []models.GoogleDriveRemoteFile
+	pageToken := ""
 
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, formatDriveAPIError("list remote backups", resp.StatusCode, body)
-	}
-	var parsed struct {
-		Files []struct {
-			ID           string `json:"id"`
-			Name         string `json:"name"`
-			Size         string `json:"size"`
-			CreatedTime  string `json:"createdTime"`
-			ModifiedTime string `json:"modifiedTime"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, gdriveErr("parse drive file list", err)
-	}
-	out := make([]models.GoogleDriveRemoteFile, 0, len(parsed.Files))
-	for _, f := range parsed.Files {
-		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		out = append(out, models.GoogleDriveRemoteFile{
-			ID:           f.ID,
-			Name:         f.Name,
-			SizeBytes:    sz,
-			CreatedTime:  f.CreatedTime,
-			ModifiedTime: f.ModifiedTime,
-			Locator:      "gdrive:" + f.ID,
+	for {
+		listURL := fmt.Sprintf("%s/drive/v3/files?q=%s&pageSize=100&orderBy=createdTime%%20desc&fields=nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime)", s.APIBaseURL, q)
+		if pageToken != "" {
+			listURL += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		resp, updatedTok, err := s.doAuthorized(ctx, tok, func(accessToken string) (*http.Request, error) {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+			if reqErr != nil {
+				return nil, gdriveErr("build list request", reqErr)
+			}
+			req.Header.Set("Authorization", "Bearer "+accessToken)
+			return req, nil
 		})
+		tok = updatedTok
+		if err != nil {
+			return nil, gdriveErr("list remote backups failed", err)
+		}
+
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, formatDriveAPIError("list remote backups", resp.StatusCode, body)
+		}
+		var parsed struct {
+			NextPageToken string `json:"nextPageToken"`
+			Files         []struct {
+				ID           string `json:"id"`
+				Name         string `json:"name"`
+				MimeType     string `json:"mimeType"`
+				Size         string `json:"size"`
+				CreatedTime  string `json:"createdTime"`
+				ModifiedTime string `json:"modifiedTime"`
+			} `json:"files"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return nil, gdriveErr("parse drive file list", err)
+		}
+		for _, f := range parsed.Files {
+			if f.MimeType == "application/vnd.google-apps.folder" {
+				continue
+			}
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			out = append(out, models.GoogleDriveRemoteFile{
+				ID:           f.ID,
+				Name:         f.Name,
+				SizeBytes:    sz,
+				CreatedTime:  f.CreatedTime,
+				ModifiedTime: f.ModifiedTime,
+				Locator:      "gdrive:" + f.ID,
+			})
+		}
+		if parsed.NextPageToken == "" || parsed.NextPageToken == pageToken {
+			break
+		}
+		pageToken = parsed.NextPageToken
+	}
+
+	if out == nil {
+		out = []models.GoogleDriveRemoteFile{}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].CreatedTime > out[j].CreatedTime
@@ -646,16 +853,30 @@ func (s *Service) listFolderFiles(ctx context.Context, tok storedTokens, folderI
 
 func (s *Service) enforceRetention(ctx context.Context, tok storedTokens, folderID string) error {
 	files, err := s.listFolderFiles(ctx, tok, folderID)
-	if err != nil || len(files) <= DefaultRetentionLimit {
+	if err != nil {
 		return err
 	}
-	for _, extra := range files[DefaultRetentionLimit:] {
-		delReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.APIBaseURL+"/drive/v3/files/"+url.PathEscape(extra.ID), nil)
-		if err != nil {
-			continue
+	var backupFiles []models.GoogleDriveRemoteFile
+	for _, f := range files {
+		lower := strings.ToLower(f.Name)
+		if strings.HasSuffix(lower, ".imbk2") || strings.HasSuffix(lower, ".imbk1") {
+			backupFiles = append(backupFiles, f)
 		}
-		delReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-		if resp, err := s.httpClient.Do(delReq); err == nil {
+	}
+	if len(backupFiles) <= DefaultRetentionLimit {
+		return nil
+	}
+	for _, extra := range backupFiles[DefaultRetentionLimit:] {
+		resp, updatedTok, err := s.doAuthorized(ctx, tok, func(accessToken string) (*http.Request, error) {
+			delReq, reqErr := http.NewRequestWithContext(ctx, http.MethodDelete, s.APIBaseURL+"/drive/v3/files/"+url.PathEscape(extra.ID), nil)
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			delReq.Header.Set("Authorization", "Bearer "+accessToken)
+			return delReq, nil
+		})
+		tok = updatedTok
+		if err == nil && resp != nil {
 			_ = resp.Body.Close()
 		}
 	}
@@ -664,7 +885,7 @@ func (s *Service) enforceRetention(ctx context.Context, tok storedTokens, folder
 
 // DownloadBackup downloads a cloud backup (accepts raw fileId or "gdrive:<fileId>") into local backupsDir.
 func (s *Service) DownloadBackup(fileIDOrLocator, targetFilename string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	sess, err := s.security.RequirePermission(security.PermBackupRestore)
 	if err != nil {
@@ -680,12 +901,14 @@ func (s *Service) DownloadBackup(fileIDOrLocator, targetFilename string) (string
 	}
 
 	dlURL := fmt.Sprintf("%s/drive/v3/files/%s?alt=media", s.APIBaseURL, url.PathEscape(fileID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if err != nil {
-		return "", gdriveErr("build download request", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	resp, err := s.httpClient.Do(req)
+	resp, _, err := s.doAuthorized(ctx, tok, func(accessToken string) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+		if reqErr != nil {
+			return nil, gdriveErr("build download request", reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		return req, nil
+	})
 	if err != nil {
 		return "", gdriveErr("download request failed", err)
 	}
@@ -733,12 +956,14 @@ func (s *Service) DeleteBackup(fileIDOrLocator string) error {
 	}
 
 	delURL := fmt.Sprintf("%s/drive/v3/files/%s", s.APIBaseURL, url.PathEscape(fileID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
-	if err != nil {
-		return gdriveErr("build delete request", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	resp, err := s.httpClient.Do(req)
+	resp, _, err := s.doAuthorized(ctx, tok, func(accessToken string) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+		if reqErr != nil {
+			return nil, gdriveErr("build delete request", reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		return req, nil
+	})
 	if err != nil {
 		return gdriveErr("delete remote backup failed", err)
 	}

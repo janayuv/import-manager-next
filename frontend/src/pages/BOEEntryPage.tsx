@@ -15,7 +15,6 @@ import {
   Save,
   Search,
   ShieldCheck,
-  Sparkles,
   Upload,
   Wand2,
   X,
@@ -54,7 +53,6 @@ import { exportBOEExcel, exportBOEPdf } from '@/lib/boe-export';
 import { useSearchParams } from 'react-router-dom';
 import { QuickOptionDialog } from '@/components/master/QuickOptionDialog';
 import { LinkedBoeSelector } from '@/components/boe/LinkedBoeSelector';
-import { IcegateIngestionDialog, type ParsedIcegateBoe } from '@/components/boe/IcegateIngestionDialog';
 import { optionsService, type LookupOption } from '@/services/master-service';
 import { cbicRatesService } from '@/services/cbic-rates-service';
 import {
@@ -109,7 +107,6 @@ export function BOEEntryPage() {
   const overrideFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [showOriginBreakdown, setShowOriginBreakdown] = React.useState(false);
-  const [icegateOpen, setIcegateOpen] = React.useState(false);
   const [itemSearch, setItemSearch] = React.useState('');
   const [insuranceRateOptions, setInsuranceRateOptions] = React.useState<LookupOption[]>([
     { value: '0.015', label: '0.015% (Open Cover Policy)' },
@@ -438,23 +435,6 @@ export function BOEEntryPage() {
   const freightIncluded = Boolean(cifLocked || result?.incotermRule?.freightIncluded);
   const insuranceIncluded = Boolean(cifLocked || result?.incotermRule?.insuranceIncluded);
 
-  const handleIcegateApply = (parsed: ParsedIcegateBoe) => {
-    if (params) {
-      const updated: BOECalcParams = {
-        ...params,
-        exchangeRate: parsed.exchangeRate > 0 ? parsed.exchangeRate : params.exchangeRate,
-      };
-      void recompute(updated);
-      toast.success(
-        `Applied ICEGATE fields: Exchange Rate ₹${parsed.exchangeRate.toFixed(2)}, Extracted Total Duty: ₹${parsed.customsDutyTotal.toLocaleString()}`,
-      );
-    } else {
-      toast.info(
-        `Parsed ICEGATE BE #${parsed.beNumber} with ₹${parsed.customsDutyTotal.toLocaleString()} duty. Select an active shipment to apply calculation.`,
-      );
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -465,15 +445,6 @@ export function BOEEntryPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            className="border-primary/40 text-primary hover:bg-primary/10"
-            onClick={() => setIcegateOpen(true)}
-            title="Paste or upload ICEGATE text dump to extract duty heads"
-          >
-            <Sparkles className="h-4 w-4 mr-1 text-amber-500" />
-            ICEGATE Parser
-          </Button>
           {params && result && (
             <>
               <Button variant="outline" onClick={() => setOverrideOpen(true)}>
@@ -1480,12 +1451,6 @@ export function BOEEntryPage() {
           onUpdated={loadInsuranceRates}
         />
       )}
-
-      <IcegateIngestionDialog
-        open={icegateOpen}
-        onOpenChange={setIcegateOpen}
-        onApply={handleIcegateApply}
-      />
     </div>
   );
 }

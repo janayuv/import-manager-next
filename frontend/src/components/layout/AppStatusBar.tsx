@@ -1,5 +1,4 @@
 import {
-  Calculator,
   Command,
   HelpCircle,
   Lock,
@@ -9,14 +8,12 @@ import { cn } from '@/lib/utils';
 interface AppStatusBarProps {
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
-  onOpenSimulator: () => void;
   className?: string;
 }
 
 export function AppStatusBar({
   onOpenCommandPalette,
   onOpenShortcuts,
-  onOpenSimulator,
   className,
 }: AppStatusBarProps) {
   return (
@@ -51,18 +48,6 @@ export function AppStatusBar({
       </div>
 
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onOpenSimulator}
-          className="hidden md:inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
-          title="Open Landed Cost 'What-If' Sensitivity Simulator"
-        >
-          <Calculator className="h-3.5 w-3.5 text-primary" strokeWidth={1.75} />
-          <span>Duty Simulator</span>
-        </button>
-
-        <span className="hidden md:inline text-border">|</span>
-
         <button
           type="button"
           onClick={onOpenCommandPalette}

@@ -15,6 +15,10 @@ type BackupRecord struct {
 	Status        string `json:"status"`
 	ErrorMessage  string `json:"errorMessage,omitempty"`
 	SidecarExists bool   `json:"sidecarExists"`
+	ScheduleID    int64  `json:"scheduleId,omitempty"`
+	CloudFileID   string `json:"cloudFileId,omitempty"`
+	CloudStatus   string `json:"cloudStatus,omitempty"` // '' | synced | failed
+	CloudError    string `json:"cloudError,omitempty"`
 }
 
 // CreateBackupRequest configures encrypted IMBK2 snapshot creation.
@@ -51,19 +55,22 @@ type RestoreVerificationSummary struct {
 
 // BackupSchedule represents a scheduled backup rule in backup_schedules.
 type BackupSchedule struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	CronExpr       string `json:"cronExpr"`
-	TimeZone       string `json:"timeZone"`
-	Destination    string `json:"destination"`
-	RetentionCount int64  `json:"retentionCount"`
-	RetentionDays  int64  `json:"retentionDays"`
-	Enabled        bool   `json:"enabled"`
-	LastRun        string `json:"lastRun,omitempty"`
-	NextRun        string `json:"nextRun,omitempty"`
-	CreatedBy      string `json:"createdBy"`
-	CreatedAt      string `json:"createdAt"`
-	Notes          string `json:"notes"`
+	ID                  int64  `json:"id"`
+	Name                string `json:"name"`
+	CronExpr            string `json:"cronExpr"`
+	TimeZone            string `json:"timeZone"`
+	Destination         string `json:"destination"`
+	RetentionCount      int64  `json:"retentionCount"`
+	RetentionDays       int64  `json:"retentionDays"`
+	Enabled             bool   `json:"enabled"`
+	LastRun             string `json:"lastRun,omitempty"`
+	NextRun             string `json:"nextRun,omitempty"`
+	LastStatus          string `json:"lastStatus,omitempty"` // '' | completed | partial | failed
+	LastError           string `json:"lastError,omitempty"`
+	ConsecutiveFailures int    `json:"consecutiveFailures"`
+	CreatedBy           string `json:"createdBy"`
+	CreatedAt           string `json:"createdAt"`
+	Notes               string `json:"notes"`
 }
 
 // SaveBackupScheduleInput creates or updates a scheduled backup configuration.
@@ -107,6 +114,7 @@ type GoogleDriveStatus struct {
 	FolderID        string `json:"folderId,omitempty"`
 	FolderName      string `json:"folderName"`
 	TokenExpiry     string `json:"tokenExpiry,omitempty"`
+	TokenStatus     string `json:"tokenStatus,omitempty"` // valid | refreshable | expired | disconnected
 	RetentionLimit  int    `json:"retentionLimit"`
 }
 

@@ -1602,6 +1602,14 @@ export class BackupRecord {
     "status": string;
     "errorMessage"?: string;
     "sidecarExists": boolean;
+    "scheduleId"?: number;
+    "cloudFileId"?: string;
+
+    /**
+     * '' | synced | failed
+     */
+    "cloudStatus"?: string;
+    "cloudError"?: string;
 
     /** Creates a new BackupRecord instance. */
     constructor($$source: Partial<BackupRecord> = {}) {
@@ -1665,6 +1673,13 @@ export class BackupSchedule {
     "enabled": boolean;
     "lastRun"?: string;
     "nextRun"?: string;
+
+    /**
+     * '' | completed | partial | failed
+     */
+    "lastStatus"?: string;
+    "lastError"?: string;
+    "consecutiveFailures": number;
     "createdBy": string;
     "createdAt": string;
     "notes": string;
@@ -1694,6 +1709,9 @@ export class BackupSchedule {
         }
         if (!("enabled" in $$source)) {
             this["enabled"] = false;
+        }
+        if (!("consecutiveFailures" in $$source)) {
+            this["consecutiveFailures"] = 0;
         }
         if (!("createdBy" in $$source)) {
             this["createdBy"] = "";
@@ -6052,6 +6070,11 @@ export class GoogleDriveStatus {
     "folderId"?: string;
     "folderName": string;
     "tokenExpiry"?: string;
+
+    /**
+     * valid | refreshable | expired | disconnected
+     */
+    "tokenStatus"?: string;
     "retentionLimit": number;
 
     /** Creates a new GoogleDriveStatus instance. */

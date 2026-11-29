@@ -5,8 +5,6 @@ import { CommandPaletteDialog } from './CommandPaletteDialog';
 
 describe('Phase 1: Command Palette (Ctrl+K)', () => {
   const onOpenChange = vi.fn();
-  const onOpenSimulator = vi.fn();
-  const onOpenIcegate = vi.fn();
   const onOpenShortcuts = vi.fn();
   const onOpenUpdates = vi.fn();
 
@@ -20,8 +18,6 @@ describe('Phase 1: Command Palette (Ctrl+K)', () => {
         <CommandPaletteDialog
           open={true}
           onOpenChange={onOpenChange}
-          onOpenSimulator={onOpenSimulator}
-          onOpenIcegate={onOpenIcegate}
           onOpenShortcuts={onOpenShortcuts}
           onOpenUpdates={onOpenUpdates}
         />
@@ -41,8 +37,6 @@ describe('Phase 1: Command Palette (Ctrl+K)', () => {
         <CommandPaletteDialog
           open={true}
           onOpenChange={onOpenChange}
-          onOpenSimulator={onOpenSimulator}
-          onOpenIcegate={onOpenIcegate}
           onOpenShortcuts={onOpenShortcuts}
           onOpenUpdates={onOpenUpdates}
         />
@@ -50,20 +44,18 @@ describe('Phase 1: Command Palette (Ctrl+K)', () => {
     );
 
     const input = screen.getByPlaceholderText(/Type a command or search/i);
-    fireEvent.change(input, { target: { value: 'simulator' } });
+    fireEvent.change(input, { target: { value: 'shortcuts' } });
 
-    expect(screen.getByText(/Landed Cost "What-If" Simulator/i)).toBeInTheDocument();
+    expect(screen.getByText(/Keyboard Shortcuts Cheat Sheet/i)).toBeInTheDocument();
     expect(screen.queryByText('Shipments Registry')).not.toBeInTheDocument();
   });
 
-  it('executes quick actions like simulator and closes palette', () => {
+  it('executes quick actions like shortcuts and closes palette', () => {
     render(
       <MemoryRouter>
         <CommandPaletteDialog
           open={true}
           onOpenChange={onOpenChange}
-          onOpenSimulator={onOpenSimulator}
-          onOpenIcegate={onOpenIcegate}
           onOpenShortcuts={onOpenShortcuts}
           onOpenUpdates={onOpenUpdates}
         />
@@ -71,12 +63,12 @@ describe('Phase 1: Command Palette (Ctrl+K)', () => {
     );
 
     const input = screen.getByPlaceholderText(/Type a command or search/i);
-    fireEvent.change(input, { target: { value: 'simulator' } });
+    fireEvent.change(input, { target: { value: 'shortcuts' } });
 
-    const simItem = screen.getByText(/Landed Cost "What-If" Simulator/i);
-    fireEvent.click(simItem);
+    const shortcutsItem = screen.getByText(/Keyboard Shortcuts Cheat Sheet/i);
+    fireEvent.click(shortcutsItem);
 
-    expect(onOpenSimulator).toHaveBeenCalledTimes(1);
+    expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

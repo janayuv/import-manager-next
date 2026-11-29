@@ -17,6 +17,10 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 // @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * CheckAndRunDueSchedules finds all enabled backup schedules that are due or missed,
  * executing each sequentially with safety verification.
@@ -36,6 +40,7 @@ export function ClearBackupPassphrase(): $CancellablePromise<void> {
 
 /**
  * CreateBackup builds an atomic hot snapshot via VACUUM INTO, encrypts it as IMBK2 + .sha256, and logs it.
+ * When destination is "gdrive" or "both", it also uploads the verified archive to Google Drive.
  */
 export function CreateBackup(req: models$0.CreateBackupRequest): $CancellablePromise<models$0.BackupRecord> {
     return $Call.ByID(1219269920, req).then(($result: any) => {
@@ -74,8 +79,8 @@ export function DeleteBackupSchedule(id: number): $CancellablePromise<void> {
 }
 
 /**
- * ExecuteScheduledBackup executes a scheduled backup job with hot snapshotting, encryption,
- * cryptographic sidecar verification, and atomic retention pruning.
+ * ExecuteScheduledBackup executes an enabled scheduled backup job with hot snapshotting, encryption,
+ * cryptographic sidecar verification, optional Google Drive upload, and scoped retention pruning.
  */
 export function ExecuteScheduledBackup(scheduleID: number): $CancellablePromise<models$0.BackupRecord> {
     return $Call.ByID(2659279810, scheduleID).then(($result: any) => {
@@ -99,6 +104,13 @@ export function GetBackupHealth(): $CancellablePromise<models$0.BackupHealthStat
     return $Call.ByID(1384334046).then(($result: any) => {
         return $$createType3($result);
     });
+}
+
+/**
+ * GetBackupsDirectory returns the local directory where encrypted backups are stored.
+ */
+export function GetBackupsDirectory(): $CancellablePromise<string> {
+    return $Call.ByID(2201873212);
 }
 
 /**
@@ -143,8 +155,8 @@ export function MarkScheduleExecuted(id: number, lastRun: string, nextRun: strin
 }
 
 /**
- * PruneRetainedBackups deletes older completed backups beyond the retention threshold,
- * strictly enforcing the invariant that the latest verified recovery point is never deleted.
+ * PruneRetainedBackups deletes older completed scheduled backups beyond the retention count/days thresholds,
+ * strictly enforcing the invariant that the latest verified recovery point is never deleted and manual backups are preserved.
  */
 export function PruneRetainedBackups(sched: models$0.BackupSchedule): $CancellablePromise<number> {
     return $Call.ByID(3586264533, sched);
@@ -157,6 +169,15 @@ export function PruneRetainedBackups(sched: models$0.BackupSchedule): $Cancellab
 export function RestoreBackup(req: models$0.RestoreBackupRequest): $CancellablePromise<models$0.RestoreVerificationSummary> {
     return $Call.ByID(899315846, req).then(($result: any) => {
         return $$createType6($result);
+    });
+}
+
+/**
+ * RunScheduleNow immediately executes a configured schedule regardless of next_run or enabled state.
+ */
+export function RunScheduleNow(scheduleID: number): $CancellablePromise<models$0.BackupRecord> {
+    return $Call.ByID(2957219626, scheduleID).then(($result: any) => {
+        return $$createType0($result);
     });
 }
 
@@ -177,10 +198,26 @@ export function SaveBackupSchedule(input: models$0.SaveBackupScheduleInput): $Ca
 }
 
 /**
+ * SetCloudUploader attaches a cloud backup uploader (e.g. Google Drive) to the backup service.
+ */
+export function SetCloudUploader(uploader: $models.CloudBackupUploader): $CancellablePromise<void> {
+    return $Call.ByID(3230586205, uploader);
+}
+
+/**
  * SetDB rebinds the service to an active database handle.
  */
 export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
     return $Call.ByID(2129375424, db);
+}
+
+/**
+ * ToggleBackupSchedule enables or pauses an automated backup schedule.
+ */
+export function ToggleBackupSchedule(id: number, enabled: boolean): $CancellablePromise<models$0.BackupSchedule> {
+    return $Call.ByID(874017585, id, enabled).then(($result: any) => {
+        return $$createType4($result);
+    });
 }
 
 // Private type creation functions

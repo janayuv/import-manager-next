@@ -47,8 +47,6 @@ export interface CommandItem {
 interface CommandPaletteDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpenSimulator?: () => void;
-  onOpenIcegate?: () => void;
   onOpenShortcuts?: () => void;
   onOpenUpdates?: () => void;
 }
@@ -56,8 +54,6 @@ interface CommandPaletteDialogProps {
 export function CommandPaletteDialog({
   open,
   onOpenChange,
-  onOpenSimulator,
-  onOpenIcegate,
   onOpenShortcuts,
   onOpenUpdates,
 }: CommandPaletteDialogProps) {
@@ -225,30 +221,6 @@ export function CommandPaletteDialog({
 
       // Tools & Actions
       {
-        id: 'act-simulator',
-        title: 'Landed Cost "What-If" Simulator',
-        subtitle: 'Interactive sensitivity analysis for exchange rate, freight & tariffs',
-        category: 'Tools & Actions',
-        icon: Calculator,
-        keywords: ['what if', 'sensitivity', 'simulation', 'forecast'],
-        action: () => {
-          onOpenChange(false);
-          onOpenSimulator?.();
-        },
-      },
-      {
-        id: 'act-icegate',
-        title: 'ICEGATE BOE Ingestion Assistant',
-        subtitle: 'Paste or upload ICEGATE Bill of Entry text to auto-fill duty fields',
-        category: 'Tools & Actions',
-        icon: FileSpreadsheet,
-        keywords: ['icegate', 'import boe', 'parser', 'customs copy'],
-        action: () => {
-          onOpenChange(false);
-          onOpenIcegate?.();
-        },
-      },
-      {
         id: 'act-shortcuts',
         title: 'Keyboard Shortcuts Cheat Sheet',
         subtitle: 'Display hotkeys and navigation shortcuts',
@@ -380,7 +352,7 @@ export function CommandPaletteDialog({
     ];
 
     return list;
-  }, [nav, onOpenChange, onOpenSimulator, onOpenIcegate, onOpenShortcuts, onOpenUpdates, themeCtx]);
+  }, [nav, onOpenChange, onOpenShortcuts, onOpenUpdates, themeCtx]);
 
   // Filter commands
   const filtered = React.useMemo(() => {

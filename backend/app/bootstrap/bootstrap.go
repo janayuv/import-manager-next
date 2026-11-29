@@ -188,6 +188,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	restoreCtrl := connection.NewRestoreControl()
 	backupSvc := backup.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, restoreCtrl, cfg.Paths.BackupsDir, cfg.Paths.TempDir, dbKey)
 	gdriveSvc := google_drive.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, cfg.Paths.BackupsDir)
+	backupSvc.SetCloudUploader(gdriveSvc)
 	recycleSvc := recycle_bin.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl)
 	dbAdminSvc := database_management.NewService(dbMgr.DB(), dbMgr, securitySvc, auditSvc, restoreCtrl, backupSvc, cfg.Paths.DatabasePath, dbKey, cfg.Paths.TempDir)
 	cbicRatesSvc := cbic_rates.NewService(dbMgr.DB(), securitySvc, auditSvc)

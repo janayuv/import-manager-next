@@ -100,11 +100,20 @@ export const backupService = {
   saveSchedule(input: SaveBackupScheduleInput): Promise<BackupSchedule> {
     return BackupBindings.SaveBackupSchedule(input);
   },
+  toggleSchedule(id: number, enabled: boolean): Promise<BackupSchedule> {
+    return BackupBindings.ToggleBackupSchedule(id, enabled);
+  },
+  runScheduleNow(scheduleId: number): Promise<BackupRecord> {
+    return BackupBindings.RunScheduleNow(scheduleId);
+  },
   deleteSchedule(id: number): Promise<void> {
     return BackupBindings.DeleteBackupSchedule(id);
   },
   getBackupHealth(): Promise<BackupHealthStatus> {
     return BackupBindings.GetBackupHealth();
+  },
+  getBackupsDirectory(): Promise<string> {
+    return BackupBindings.GetBackupsDirectory();
   },
 };
 
@@ -114,6 +123,9 @@ export const googleDriveService = {
   },
   getStatus(): Promise<GoogleDriveStatus> {
     return DriveBindings.GetStatus();
+  },
+  testConnection(): Promise<GoogleDriveStatus> {
+    return DriveBindings.TestConnection();
   },
   startOAuthFlow(): Promise<string> {
     return DriveBindings.StartOAuthFlow();

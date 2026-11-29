@@ -1,32 +1,21 @@
 import * as React from 'react';
-import { Link } from 'react-router-dom';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  Activity,
-  AlertTriangle,
-  DatabaseBackup,
-  FileCheck2,
-  Landmark,
-  Package,
-  RefreshCw,
-  ShieldCheck,
-  Ship,
-  Users,
-} from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { DatabaseBackup, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { Badge } from '@/components/ui/badge';
+import { CommunicationHubRow } from '@/components/dashboard/CommunicationHubRow';
+import { DashboardAnalyticsCharts } from '@/components/dashboard/DashboardAnalyticsCharts';
+import { DashboardKpiGrid } from '@/components/dashboard/DashboardKpiGrid';
+import { ExecutiveHeroBanner } from '@/components/dashboard/ExecutiveHeroBanner';
+import { PipelineAndOpsRow } from '@/components/dashboard/PipelineAndOpsRow';
+import { SuggestionsPanel } from '@/components/dashboard/SuggestionsPanel';
+import {
+  buildDashboardSuggestions,
+  computeDerivedMetrics,
+  type DashboardSuggestion,
+} from '@/components/dashboard/dashboard-utils';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
+import { PageHeader } from '@/components/ui/page-header';
 import {
   Select,
   SelectContent,
@@ -34,38 +23,48 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { SkeletonCard, SkeletonChart } from '@/components/ui/skeleton';
-import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
-import { PageHeader } from '@/components/ui/page-header';
-import { ErrorState, StatusBanner } from '@/components/ui/state-view';
+import { ErrorState } from '@/components/ui/state-view';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
+import { cepaService } from '@/services/cepa-service';
 import {
   dashboardService,
   type DashboardOverview,
 } from '@/services/dashboard-settings-service';
-import {
-  backupService,
-  type BackupHealthStatus,
-} from '@/services/data-ops-service';
+import { backupService, type BackupHealthStatus } from '@/services/data-ops-service';
+import { fetchSystemHealthSummary, runVerifiedBackup, type SystemHealthSummary } from '@/services/health-service';
+import { rodtepService } from '@/services/rodtep-service';
+import { shipmentService, type TransitShipmentReport } from '@/services/shipment-invoice-service';
+import { workflowService, type OperationsOverview } from '@/services/workflow-service';
+import type { CEPASavingsReport } from '@/types/cepa';
+import type { RoDTEPScrip } from '@/types/rodtep';
 
 export function DashboardPage() {
-  const { hasPermission } = useAuth();
+  const navigate = useNavigate();
+  const { session, hasPermission } = useAuth();
+  const { currentCompany } = useCompany();
+
   const canRebuild = hasPermission('data.write');
   const canViewAudit = hasPermission('admin.activity_log');
+  const canBackup = hasPermission('backup.create');
+  const canOpsCenter = hasPermission('automation.ops_center');
+  const canSystemHealth = hasPermission('admin.system_health');
 
   const [financialYear, setFinancialYear] = React.useState('all');
   const [overview, setOverview] = React.useState<DashboardOverview | null>(null);
   const [backupHealth, setBackupHealth] = React.useState<BackupHealthStatus | null>(null);
+  const [transitReport, setTransitReport] = React.useState<TransitShipmentReport | null>(null);
+  const [rodtepScrips, setRodtepScrips] = React.useState<RoDTEPScrip[]>([]);
+  const [cepaReport, setCepaReport] = React.useState<CEPASavingsReport | null>(null);
+  const [opsOverview, setOpsOverview] = React.useState<OperationsOverview | null>(null);
+  const [systemHealth, setSystemHealth] = React.useState<SystemHealthSummary | null>(null);
+
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = React.useState<string | null>(null);
+  const [runningBackup, setRunningBackup] = React.useState(false);
+  const [scanningExceptions, setScanningExceptions] = React.useState(false);
 
   const load = React.useCallback(
     async (forceRefresh = false) => {
@@ -83,20 +82,53 @@ export function DashboardPage() {
         ]);
         setOverview(data);
         if (bh) setBackupHealth(bh);
+
+        // Non-blocking cross-module enrichment for deeper insights and smart suggestions
+        const [transitRes, rodtepRes, cepaRes, opsRes, healthRes] = await Promise.allSettled([
+          shipmentService.getTransitShipmentReport({}),
+          rodtepService.listScrips('ALL', 'ACTIVE', ''),
+          cepaService.getSavingsReport({
+            startDate: data.startDate || '',
+            endDate: data.endDate || '',
+            tradeAgreement: '',
+            supplierId: '',
+            countryOfOrigin: '',
+            onlyReconciled: false,
+            search: '',
+          }),
+          canOpsCenter ? workflowService.getOperationsOverview() : Promise.resolve(null),
+          canSystemHealth ? fetchSystemHealthSummary() : Promise.resolve(null),
+        ]);
+
+        if (transitRes.status === 'fulfilled' && transitRes.value) {
+          setTransitReport(transitRes.value);
+        }
+        if (rodtepRes.status === 'fulfilled' && Array.isArray(rodtepRes.value)) {
+          setRodtepScrips(rodtepRes.value);
+        }
+        if (cepaRes.status === 'fulfilled' && cepaRes.value) {
+          setCepaReport(cepaRes.value);
+        }
+        if (opsRes.status === 'fulfilled' && opsRes.value) {
+          setOpsOverview(opsRes.value);
+        }
+        if (healthRes.status === 'fulfilled' && healthRes.value) {
+          setSystemHealth(healthRes.value);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
     },
-    [financialYear],
+    [financialYear, canOpsCenter, canSystemHealth],
   );
 
   React.useEffect(() => {
     void load(false);
   }, [load]);
 
-  const handleRebuildSnapshot = async () => {
+  const handleRebuildSnapshot = React.useCallback(async () => {
     try {
       const snapDate = await dashboardService.rebuildDailySnapshot();
       toast.success(`Daily KPI snapshot saved (${snapDate})`);
@@ -104,19 +136,106 @@ export function DashboardPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  };
+  }, [load]);
 
-  const k = overview?.kpis;
+  const handleRunBackup = React.useCallback(async () => {
+    setRunningBackup(true);
+    try {
+      const rec = await runVerifiedBackup();
+      toast.success(`Verified backup created (${rec.filename})`);
+      await load(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg, {
+        description: 'Open Backups Console to configure or enter your backup passphrase.',
+      });
+    } finally {
+      setRunningBackup(false);
+    }
+  }, [load]);
+
+  const handleScanExceptions = React.useCallback(async () => {
+    setScanningExceptions(true);
+    try {
+      const res = await workflowService.detectExceptions();
+      toast.success(
+        `Exception scan finished: ${res.createdCount} created, ${res.escalatedCount} escalated, ${res.selfHealedCount} self-healed`,
+      );
+      await load(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScanningExceptions(false);
+    }
+  }, [load]);
+
+  const handleExecuteSuggestion = React.useCallback(
+    async (suggestion: DashboardSuggestion) => {
+      const { action } = suggestion;
+      if (action.kind === 'navigate') {
+        navigate(action.path);
+        return;
+      }
+
+      setBusyActionId(suggestion.id);
+      try {
+        if (action.kind === 'run-backup') {
+          await handleRunBackup();
+        } else if (action.kind === 'detect-exceptions') {
+          await handleScanExceptions();
+        } else if (action.kind === 'rebuild-snapshot') {
+          await handleRebuildSnapshot();
+        }
+      } finally {
+        setBusyActionId(null);
+      }
+    },
+    [navigate, handleRunBackup, handleScanExceptions, handleRebuildSnapshot],
+  );
+
+  const derived = React.useMemo(
+    () => (overview ? computeDerivedMetrics(overview, rodtepScrips) : null),
+    [overview, rodtepScrips],
+  );
+
+  const suggestions = React.useMemo(() => {
+    if (!overview || !derived) return [];
+    return buildDashboardSuggestions({
+      overview,
+      derived,
+      backupHealth,
+      transitReport,
+      cepaReport,
+      opsOverview,
+      systemHealth,
+      currentCompany,
+      canWrite: canRebuild,
+      canBackup,
+      canOpsCenter,
+    });
+  }, [
+    overview,
+    derived,
+    backupHealth,
+    transitReport,
+    cepaReport,
+    opsOverview,
+    systemHealth,
+    currentCompany,
+    canRebuild,
+    canBackup,
+    canOpsCenter,
+  ]);
 
   return (
     <div className="ui-page-stack">
       <PageHeader
         title="ERP Executive Dashboard"
-        description="Real-time operational analytics sourced directly from encrypted SQLite records."
+        description="Real-time operational analytics, intelligent recommendations, and cross-module telemetry sourced from encrypted SQLite records."
         actions={
           <>
             <Select value={financialYear} onValueChange={setFinancialYear}>
-              <SelectTrigger className="w-40" aria-label="Financial Year">
+              <SelectTrigger className="w-44" aria-label="Financial Year">
                 <SelectValue placeholder="All FYs" />
               </SelectTrigger>
               <SelectContent>
@@ -168,329 +287,46 @@ export function DashboardPage() {
         </div>
       )}
 
-      {overview && k && (
+      {overview && derived && (
         <>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant={overview.cacheHit ? 'secondary' : 'success'}>
-              {overview.cacheHit ? '180s Cache Hit' : 'Live SQL Aggregation'}
-            </Badge>
-            <span>Window: {overview.financialYear === 'all' ? 'All Dates' : `FY ${overview.financialYear} (${overview.startDate} to ${overview.endDate})`}</span>
-            {overview.lastSnapshotDate && <span>Last Snapshot: {overview.lastSnapshotDate}</span>}
-          </div>
+          <ExecutiveHeroBanner
+            username={session?.username}
+            currentCompany={currentCompany}
+            overview={overview}
+            derived={derived}
+            backupHealth={backupHealth}
+            transitReport={transitReport}
+          />
 
-          {/* Backup Reliability & Disaster Recovery Safety Status */}
-          {backupHealth && (
-            <StatusBanner
-              variant={
-                backupHealth.status === 'HEALTHY'
-                  ? 'success'
-                  : backupHealth.status === 'WARNING'
-                  ? 'warning'
-                  : 'destructive'
-              }
-              icon={DatabaseBackup}
-              className="py-2.5 text-xs"
-              title={
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge
-                    variant={
-                      backupHealth.status === 'HEALTHY'
-                        ? 'success'
-                        : backupHealth.status === 'WARNING'
-                        ? 'warning'
-                        : 'destructive'
-                    }
-                    className="text-[10px] uppercase font-semibold"
-                  >
-                    {backupHealth.status} BACKUPS
-                  </Badge>
-                  <span>{backupHealth.message}</span>
-                </div>
-              }
-              description={`Latest verified point: ${backupHealth.lastBackupTime || 'None recorded'} • Verified points: ${backupHealth.verifiedBackups} / ${backupHealth.totalBackups} • Protected from deletion`}
-              action={
-                <Button size="sm" variant="outline" className="h-7 text-xs bg-background/80" asChild>
-                  <Link to="/database">Backups Console</Link>
-                </Button>
-              }
-            />
-          )}
+          <SuggestionsPanel
+            suggestions={suggestions}
+            busyActionId={busyActionId}
+            onExecuteAction={(s) => void handleExecuteSuggestion(s)}
+          />
 
-          {/* 8 Primary KPI Cards */}
-          <div className="ui-grid-cards">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Suppliers (Active / Total)</CardDescription>
-                <Users className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  {k.activeSuppliers} / {k.totalSuppliers}
-                </div>
-                <p className="text-xs text-muted-foreground">{k.totalInvoices} commercial invoices</p>
-              </CardContent>
-            </Card>
+          <DashboardKpiGrid overview={overview} derived={derived} />
 
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Shipments (Pending / Completed)</CardDescription>
-                <Ship className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  {k.totalShipments}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {k.pendingShipments} pending · {k.completedShipments} completed · {k.overdueEtaCount} overdue ETA
-                </p>
-              </CardContent>
-            </Card>
+          <DashboardAnalyticsCharts overview={overview} />
 
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>BOE Reconciliation</CardDescription>
-                <FileCheck2 className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  {k.reconciledBoes} Reconciled
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {k.pendingBoes} pending BOEs · {k.shipmentsMissingBoe} missing calc
-                </p>
-              </CardContent>
-            </Card>
+          <PipelineAndOpsRow
+            overview={overview}
+            derived={derived}
+            backupHealth={backupHealth}
+            transitReport={transitReport}
+            cepaReport={cepaReport}
+            systemHealth={systemHealth}
+            canBackup={canBackup}
+            runningBackup={runningBackup}
+            onRunBackup={() => void handleRunBackup()}
+          />
 
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Import Value &amp; Customs Duty</CardDescription>
-                <Landmark className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  INR {k.totalImportValueInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Customs Duty: INR {k.totalCustomsDutyInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Import Expenses (Basic / Gross)</CardDescription>
-                <Package className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-xl font-bold">
-                  INR {k.totalBasicExpensesInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Gross (incl. GST): INR {k.totalGrossExpensesInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Workflow Health Score</CardDescription>
-                <ShieldCheck className="h-4 w-4 text-primary" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold text-primary">
-                  {k.workflowHealthScore.toFixed(1)} / 100
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {k.openExceptionCount} exceptions · {k.slaBreachCount} SLA breaches
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Missing Documentation</CardDescription>
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-xl font-bold">
-                  {k.shipmentsMissingBoe + k.shipmentsMissingExpense}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {k.shipmentsMissingBoe} no BOE · {k.shipmentsMissingExpense} no Expenses
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardDescription>Active System Incidents</CardDescription>
-                <Activity className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">{k.openIncidentCount}</div>
-                <p className="text-xs text-muted-foreground">Monitored runtime &amp; job alerts</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Operational Alerts */}
-          {overview.alerts.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Alerts &amp; Exceptions</CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-3">
-                {overview.alerts.map((al) => (
-                  <Link
-                    key={al.kind}
-                    to={al.navigationTarget}
-                    className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs hover:bg-accent"
-                  >
-                    <Badge variant={al.severity === 'critical' ? 'destructive' : 'warning'}>
-                      {al.count}
-                    </Badge>
-                    <span className="font-medium">{al.title}</span>
-                  </Link>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-
-          {/* Charts */}
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Monthly Import &amp; Customs Duty Trends</CardTitle>
-                <CardDescription>Assessable value, customs duty, and basic spend per month (INR)</CardDescription>
-              </CardHeader>
-              <CardContent className="h-64">
-                {overview.monthlyTrends.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    No shipment activity in selected period.
-                  </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={overview.monthlyTrends}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
-                      <Area
-                        type="monotone"
-                        dataKey="importValueInr"
-                        name="Assessable Value"
-                        stroke="#2563eb"
-                        fill="#2563eb"
-                        fillOpacity={0.2}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="customsDutyInr"
-                        name="Customs Duty"
-                        stroke="#d97706"
-                        fill="#d97706"
-                        fillOpacity={0.2}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Top Suppliers by Assessable Import Value</CardTitle>
-                <CardDescription>Cumulative customs valuation &amp; duty liability per supplier</CardDescription>
-              </CardHeader>
-              <CardContent className="h-64">
-                {overview.supplierBreakdown.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    No supplier valuation data recorded yet.
-                  </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={overview.supplierBreakdown}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="supplierName" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip />
-                      <Bar dataKey="totalAssessableInr" name="Assessable INR" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="totalDutyInr" name="Duty INR" fill="#0f766e" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Shipment Statuses & Recent Activity */}
-          <div className="grid gap-4 lg:grid-cols-3">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Shipment Statuses</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {overview.statusBreakdown.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No shipments recorded.</p>
-                ) : (
-                  overview.statusBreakdown.map((st) => (
-                    <div key={st.status} className="flex items-center justify-between text-sm">
-                      <span className="font-mono text-xs uppercase">{st.status}</span>
-                      <Badge variant="outline">{st.count}</Badge>
-                    </div>
-                  ))
-                )}
-              </CardContent>
-            </Card>
-
-            <Card className="lg:col-span-2">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-base">Recent ERP Activity</CardTitle>
-                {canViewAudit && (
-                  <Link
-                    to="/admin/activity-log"
-                    className="text-xs text-muted-foreground hover:text-primary transition-colors underline-offset-4 hover:underline"
-                  >
-                    View all
-                  </Link>
-                )}
-              </CardHeader>
-              <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Table / Record</TableHead>
-                      <TableHead>User</TableHead>
-                      <TableHead>Timestamp</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {overview.recentActivity.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={4} className="text-center text-muted-foreground">
-                          No recent audit activity.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      overview.recentActivity.slice(0, 5).map((act) => (
-                        <TableRow key={act.id}>
-                          <TableCell>
-                            <Badge variant="outline">{act.action}</Badge>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {act.tableName} ({act.rowId})
-                          </TableCell>
-                          <TableCell>{act.userId}</TableCell>
-                          <TableCell className="font-mono text-xs">{act.createdAt}</TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
-          </div>
+          <CommunicationHubRow
+            overview={overview}
+            canViewAudit={canViewAudit}
+            canOpsCenter={canOpsCenter}
+            scanningExceptions={scanningExceptions}
+            onScanExceptions={() => void handleScanExceptions()}
+          />
         </>
       )}
     </div>

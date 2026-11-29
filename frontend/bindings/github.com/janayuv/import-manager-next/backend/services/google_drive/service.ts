@@ -87,11 +87,29 @@ export function StartOAuthFlow(): $CancellablePromise<string> {
 }
 
 /**
+ * TestConnection verifies token validity (refreshing if needed) and confirms the Drive backup folder is accessible.
+ */
+export function TestConnection(): $CancellablePromise<models$0.GoogleDriveStatus> {
+    return $Call.ByID(969824500).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * UploadBackup uploads a local encrypted backup file into Google Drive's ImportManagerBackups folder
  * and enforces retention of at most 30 cloud backups.
  */
 export function UploadBackup(localFilePath: string): $CancellablePromise<models$0.GoogleDriveRemoteFile> {
     return $Call.ByID(1726228595, localFilePath).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * UploadScheduledBackup uploads an encrypted backup file from background schedulers without requiring an interactive user session.
+ */
+export function UploadScheduledBackup(actor: string, localFilePath: string): $CancellablePromise<models$0.GoogleDriveRemoteFile> {
+    return $Call.ByID(3279568850, actor, localFilePath).then(($result: any) => {
         return $$createType1($result);
     });
 }
