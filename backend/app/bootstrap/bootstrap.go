@@ -23,6 +23,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/boe_entry"
 	"github.com/janayuv/import-manager-next/backend/services/boe_summary"
 	"github.com/janayuv/import-manager-next/backend/services/cbic_rates"
+	"github.com/janayuv/import-manager-next/backend/services/cepa"
 	"github.com/janayuv/import-manager-next/backend/services/company"
 	"github.com/janayuv/import-manager-next/backend/services/dashboard"
 	"github.com/janayuv/import-manager-next/backend/services/database_management"
@@ -76,6 +77,7 @@ type Runtime struct {
 	ExpenseReports     *expense_reports.Service
 	Reports            *reports.Service
 	RoDTEP             *rodtep.Service
+	CEPA               *cepa.Service
 	Dashboard          *dashboard.Service
 	Settings           *settings.Service
 	Backup             *backup.Service
@@ -180,6 +182,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	expRepSvc := expense_reports.NewService(dbMgr.DB(), securitySvc)
 	repSvc := reports.NewService(dbMgr.DB(), securitySvc)
 	rodtepSvc := rodtep.NewService(dbMgr.DB(), securitySvc, auditSvc)
+	cepaSvc := cepa.NewService(dbMgr.DB(), securitySvc)
 	dashSvc := dashboard.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	settingsSvc := settings.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	restoreCtrl := connection.NewRestoreControl()
@@ -242,6 +245,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		ExpenseReports:     expRepSvc,
 		Reports:            repSvc,
 		RoDTEP:             rodtepSvc,
+		CEPA:               cepaSvc,
 		Dashboard:          dashSvc,
 		Settings:           settingsSvc,
 		Backup:             backupSvc,
@@ -419,6 +423,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.RoDTEP != nil {
 		r.RoDTEP.SetDB(newDB)
+	}
+	if r.CEPA != nil {
+		r.CEPA.SetDB(newDB)
 	}
 	if r.Dashboard != nil {
 		r.Dashboard.SetDB(newDB)

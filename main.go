@@ -54,6 +54,7 @@ func main() {
 			application.NewService(rt.ExpenseReports),
 			application.NewService(rt.Reports),
 			application.NewService(rt.RoDTEP),
+			application.NewService(rt.CEPA),
 			application.NewService(rt.Dashboard),
 			application.NewService(rt.Settings),
 			application.NewService(rt.Backup),

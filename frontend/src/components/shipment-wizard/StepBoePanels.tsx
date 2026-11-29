@@ -8,8 +8,6 @@ import {
   IndianRupee,
   Link2Off,
   Save,
-  Ship,
-  Truck,
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -24,8 +22,6 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { WizardSelect as NativeSelect } from '@/components/shipment-wizard/WizardSelect';
-import { Textarea } from '@/components/ui/textarea';
 import {
   shipmentWizardService,
   type BOEAttachment,
@@ -446,8 +442,7 @@ export function StepBoeFirstCopyPanel({
 }
 
 /**
- * Milestone 4 panel: Final BOE Copy & OOC Date, BOE Duty Calculation summary + deep-link to BOE Entry,
- * Freight & Liner operational charges, and Delivery Order (DO) release tracking.
+ * Milestone 4 panel: Final BOE Copy & OOC Date and BOE Duty Calculation summary + deep-link to BOE Entry.
  */
 export function StepBoeFinalCopyPanel({
   state,
@@ -458,20 +453,8 @@ export function StepBoeFinalCopyPanel({
   const [oocDate, setOocDate] = React.useState('');
   const [savingFinal, setSavingFinal] = React.useState(false);
 
-  const [flStatus, setFlStatus] = React.useState('PENDING');
-  const [flPaidDate, setFlPaidDate] = React.useState('');
-  const [flNotes, setFlNotes] = React.useState('');
-  const [savingFl, setSavingFl] = React.useState(false);
-
-  const [doStatus, setDoStatus] = React.useState('PENDING');
-  const [doNumber, setDoNumber] = React.useState('');
-  const [doReleaseDate, setDoReleaseDate] = React.useState('');
-  const [savingDo, setSavingDo] = React.useState(false);
-
   const [uploadingFinal, setUploadingFinal] = React.useState(false);
   const prevFinalCopySyncKeyRef = React.useRef<string | null>(null);
-  const prevFreightSyncKeyRef = React.useRef<string | null>(null);
-  const prevDoSyncKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     const finalCopySyncKey = [
@@ -483,32 +466,6 @@ export function StepBoeFinalCopyPanel({
     if (prevFinalCopySyncKeyRef.current !== finalCopySyncKey) {
       prevFinalCopySyncKeyRef.current = finalCopySyncKey;
       setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || state.boe?.finalCopyDate || '');
-    }
-
-    const freightSyncKey = [
-      state.shipment.id,
-      state.shipment.freightLinerChargeStatus ?? '',
-      state.shipment.freightLinerPaidDate ?? '',
-      state.shipment.freightLinerNotes ?? '',
-    ].join('|');
-    if (prevFreightSyncKeyRef.current !== freightSyncKey) {
-      prevFreightSyncKeyRef.current = freightSyncKey;
-      setFlStatus(state.shipment.freightLinerChargeStatus || 'PENDING');
-      setFlPaidDate(state.shipment.freightLinerPaidDate || '');
-      setFlNotes(state.shipment.freightLinerNotes || '');
-    }
-
-    const doSyncKey = [
-      state.shipment.id,
-      state.shipment.doStatus ?? '',
-      state.shipment.doNumber ?? '',
-      state.shipment.doReleaseDate ?? '',
-    ].join('|');
-    if (prevDoSyncKeyRef.current !== doSyncKey) {
-      prevDoSyncKeyRef.current = doSyncKey;
-      setDoStatus(state.shipment.doStatus || 'PENDING');
-      setDoNumber(state.shipment.doNumber || '');
-      setDoReleaseDate(state.shipment.doReleaseDate || '');
     }
   }, [state]);
 
@@ -557,44 +514,6 @@ export function StepBoeFinalCopyPanel({
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setUploadingFinal(false);
-    }
-  };
-
-  const handleSaveFreight = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingFl(true);
-    try {
-      const updated = await shipmentWizardService.saveStepFreightAndDO({
-        shipmentId: state.shipment.id,
-        freightLinerChargeStatus: flStatus,
-        freightLinerPaidDate: flPaidDate.trim(),
-        freightLinerNotes: flNotes.trim(),
-      });
-      toast.success('Updated Freight & Liner charges status');
-      onStateUpdated(updated);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingFl(false);
-    }
-  };
-
-  const handleSaveDo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingDo(true);
-    try {
-      const updated = await shipmentWizardService.saveStepFreightAndDO({
-        shipmentId: state.shipment.id,
-        doStatus,
-        doNumber: doNumber.trim(),
-        doReleaseDate: doReleaseDate.trim(),
-      });
-      toast.success('Updated Delivery Order (DO) status');
-      onStateUpdated(updated);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingDo(false);
     }
   };
 
@@ -710,129 +629,6 @@ export function StepBoeFinalCopyPanel({
               <span>Open BOE Duty Calculation</span>
             </Link>
           </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Ship className="h-4 w-4 text-primary" />
-            Freight &amp; Liner Charges
-          </CardTitle>
-          <CardDescription>
-            Operational clearance status (independent of Step 6 Expense Invoices).
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={(e) => void handleSaveFreight(e)} className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="wiz-fl-status">Freight &amp; Liner Status</Label>
-                <NativeSelect
-                  id="wiz-fl-status"
-                  value={flStatus}
-                  disabled={isReadOnly || savingFl}
-                  onChange={(e) => setFlStatus(e.target.value)}
-                >
-                  <option value="PENDING">PENDING</option>
-                  <option value="PAID">PAID</option>
-                  <option value="NOT_REQUIRED">NOT_REQUIRED</option>
-                </NativeSelect>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="wiz-fl-paidDate">Paid Date</Label>
-                <Input
-                  id="wiz-fl-paidDate"
-                  type="date"
-                  value={flPaidDate}
-                  disabled={isReadOnly || savingFl}
-                  onChange={(e) => setFlPaidDate(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="wiz-fl-notes">Freight &amp; Liner Notes</Label>
-              <Textarea
-                id="wiz-fl-notes"
-                rows={2}
-                value={flNotes}
-                disabled={isReadOnly || savingFl}
-                onChange={(e) => setFlNotes(e.target.value)}
-                placeholder="Liner invoice or payment remarks..."
-              />
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" size="sm" disabled={isReadOnly || savingFl}>
-                <Save className="h-3.5 w-3.5" />
-                <span>{savingFl ? 'Saving...' : 'Save Freight & Liner'}</span>
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Truck className="h-4 w-4 text-primary" />
-                Delivery Order (DO)
-              </CardTitle>
-              <CardDescription>
-                Shipping line DO hold / release tracking.
-              </CardDescription>
-            </div>
-            <Badge variant={doStatus === 'HOLD_CHARGES' ? 'destructive' : doStatus === 'RELEASED' ? 'success' : 'outline'}>
-              {doStatus}
-            </Badge>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={(e) => void handleSaveDo(e)} className="space-y-3">
-            <div className="space-y-1">
-              <Label htmlFor="wiz-do-status">DO Status</Label>
-              <NativeSelect
-                id="wiz-do-status"
-                value={doStatus}
-                disabled={isReadOnly || savingDo}
-                onChange={(e) => setDoStatus(e.target.value)}
-              >
-                <option value="PENDING">PENDING</option>
-                <option value="HOLD_CHARGES">HOLD_CHARGES</option>
-                <option value="RELEASED">RELEASED</option>
-                <option value="NOT_REQUIRED">NOT_REQUIRED</option>
-              </NativeSelect>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="wiz-do-number">DO Number</Label>
-                <Input
-                  id="wiz-do-number"
-                  value={doNumber}
-                  disabled={isReadOnly || savingDo}
-                  onChange={(e) => setDoNumber(e.target.value)}
-                  placeholder="e.g. DO-2026-884"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="wiz-do-releaseDate">DO Release Date</Label>
-                <Input
-                  id="wiz-do-releaseDate"
-                  type="date"
-                  value={doReleaseDate}
-                  disabled={isReadOnly || savingDo}
-                  onChange={(e) => setDoReleaseDate(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" size="sm" disabled={isReadOnly || savingDo}>
-                <Save className="h-3.5 w-3.5" />
-                <span>{savingDo ? 'Saving...' : 'Save Delivery Order'}</span>
-              </Button>
-            </div>
-          </form>
         </CardContent>
       </Card>
     </div>

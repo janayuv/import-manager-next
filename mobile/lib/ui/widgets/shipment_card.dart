@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../models/shipment.dart';
 import 'status_badge.dart';
 
@@ -16,6 +17,9 @@ class ShipmentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
+
     final currencyFormatter = NumberFormat.currency(
       symbol: shipment.invoiceCurrency == 'USD'
           ? '\$'
@@ -31,19 +35,19 @@ class ShipmentCard extends StatelessWidget {
         etaBadge = Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: AppColors.delayed.withAlpha(35),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: AppColors.delayed, width: 0.8),
+            color: sem.dangerBg,
+            borderRadius: BorderRadius.circular(AppSpacing.badgeRadius),
+            border: Border.all(color: sem.danger, width: 0.8),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.warning_amber_rounded, size: 12, color: AppColors.delayed),
-              const SizedBox(width: 4),
+              Icon(Icons.warning_amber_rounded, size: AppIconSizes.xs, color: sem.danger),
+              const SizedBox(width: AppSpacing.xs),
               Text(
                 'Delayed ${days.abs()}d',
-                style: const TextStyle(
-                  color: AppColors.delayed,
+                style: TextStyle(
+                  color: sem.danger,
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
                 ),
@@ -55,14 +59,14 @@ class ShipmentCard extends StatelessWidget {
         etaBadge = Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: AppColors.readyDelivery.withAlpha(40),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: AppColors.readyDelivery, width: 0.8),
+            color: sem.warningBg,
+            borderRadius: BorderRadius.circular(AppSpacing.badgeRadius),
+            border: Border.all(color: sem.warning, width: 0.8),
           ),
-          child: const Text(
+          child: Text(
             'Arriving Today',
             style: TextStyle(
-              color: AppColors.readyDelivery,
+              color: sem.warning,
               fontSize: 11,
               fontWeight: FontWeight.bold,
             ),
@@ -72,14 +76,14 @@ class ShipmentCard extends StatelessWidget {
         etaBadge = Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: AppColors.delivered.withAlpha(30),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: AppColors.delivered.withAlpha(90), width: 0.8),
+            color: sem.successBg,
+            borderRadius: BorderRadius.circular(AppSpacing.badgeRadius),
+            border: Border.all(color: sem.success.withAlpha(110), width: 0.8),
           ),
           child: Text(
             'In $days days',
-            style: const TextStyle(
-              color: AppColors.delivered,
+            style: TextStyle(
+              color: sem.success,
               fontSize: 11,
               fontWeight: FontWeight.bold,
             ),
@@ -93,9 +97,9 @@ class ShipmentCard extends StatelessWidget {
     return Card(
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         child: Padding(
-          padding: const EdgeInsets.all(15),
+          padding: AppSpacing.cardPadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -109,42 +113,35 @@ class ShipmentCard extends StatelessWidget {
                       children: [
                         Text(
                           shipment.invoiceNumber,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: -0.2,
-                          ),
+                          style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                         ),
-                        const SizedBox(height: 3),
+                        const SizedBox(height: AppSpacing.xxs),
                         Text(
                           shipment.supplierName.isNotEmpty
                               ? shipment.supplierName
                               : 'Supplier #${shipment.supplierId}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xFF94A3B8),
-                            fontSize: 13,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: sem.mutedText,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: AppSpacing.sm),
                   StatusBadge(status: shipment.status),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
 
               // Mode, Vessel / Container
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? AppColors.darkSurface
-                      : const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(8),
+                  color: sem.elevatedSurface,
+                  borderRadius: BorderRadius.circular(AppSpacing.sm),
                 ),
                 child: Row(
                   children: [
@@ -152,17 +149,17 @@ class ShipmentCard extends StatelessWidget {
                       shipment.shipmentMode.toUpperCase().contains('AIR')
                           ? Icons.airplanemode_active
                           : Icons.directions_boat,
-                      size: 16,
+                      size: AppIconSizes.sm,
                       color: AppColors.accent,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: Text(
                         shipment.vesselName.isNotEmpty
                             ? shipment.vesselName
                             : (shipment.blAwbNumber.isNotEmpty ? 'BL: ${shipment.blAwbNumber}' : 'Direct Shipment'),
-                        style: const TextStyle(
-                          fontSize: 12.5,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurface,
                           fontWeight: FontWeight.w600,
                         ),
                         maxLines: 1,
@@ -173,9 +170,8 @@ class ShipmentCard extends StatelessWidget {
                       const SizedBox(width: 6),
                       Text(
                         '#${shipment.containerNumber}',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: Color(0xFF94A3B8),
+                        style: textTheme.labelSmall?.copyWith(
+                          color: sem.mutedText,
                           fontFamily: 'monospace',
                         ),
                       ),
@@ -184,7 +180,7 @@ class ShipmentCard extends StatelessWidget {
                 ),
               ),
 
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
 
               // ETD -> ETA timeline row
               Row(
@@ -193,29 +189,23 @@ class ShipmentCard extends StatelessWidget {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'ETD (Depart)',
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                      ),
-                      const SizedBox(height: 2),
+                      Text('ETD (Depart)', style: textTheme.labelSmall?.copyWith(color: sem.mutedText)),
+                      const SizedBox(height: AppSpacing.xxs),
                       Text(
                         shipment.etd.isNotEmpty ? shipment.etd : 'TBD',
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
-                  const Icon(Icons.arrow_forward_rounded, size: 16, color: Color(0xFF64748B)),
+                  Icon(Icons.arrow_forward_rounded, size: AppIconSizes.sm, color: sem.subtleText),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      const Text(
-                        'ETA (Arrival)',
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                      ),
-                      const SizedBox(height: 2),
+                      Text('ETA (Arrival)', style: textTheme.labelSmall?.copyWith(color: sem.mutedText)),
+                      const SizedBox(height: AppSpacing.xxs),
                       Text(
                         shipment.eta.isNotEmpty ? shipment.eta : 'TBD',
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
@@ -223,7 +213,7 @@ class ShipmentCard extends StatelessWidget {
               ),
 
               const SizedBox(height: 10),
-              const Divider(height: 1, thickness: 0.6, color: Color(0xFF334155)),
+              Divider(height: 1, thickness: 0.8, color: sem.divider),
               const SizedBox(height: 10),
 
               // Bottom value and ETA badge
@@ -232,10 +222,9 @@ class ShipmentCard extends StatelessWidget {
                 children: [
                   Text(
                     currencyFormatter.format(shipment.invoiceValue),
-                    style: const TextStyle(
+                    style: textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,
-                      fontSize: 14.5,
-                      color: AppColors.primaryLight,
+                      color: sem.accentText,
                     ),
                   ),
                   etaBadge,

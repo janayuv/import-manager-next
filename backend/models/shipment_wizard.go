@@ -11,7 +11,7 @@ const (
 	WizardMilestoneFreeze            = "freeze"
 )
 
-// Activity code constants for the 12 canonical clearance activities.
+// Activity code constants for the 10 canonical clearance activities.
 const (
 	WizardActivitySupplierInvoice         = "SUPPLIER_INVOICE"
 	WizardActivityCommercialInvoiceLines  = "COMMERCIAL_INVOICE_LINES"
@@ -20,8 +20,6 @@ const (
 	WizardActivityBOEFirstCopy            = "BOE_FIRST_COPY"
 	WizardActivityCustomsDutyPayment      = "CUSTOMS_DUTY_PAYMENT"
 	WizardActivityBOEFinalCopy            = "BOE_FINAL_COPY"
-	WizardActivityFreightLinerCharges     = "FREIGHT_LINER_CHARGES"
-	WizardActivityDeliveryOrder           = "DELIVERY_ORDER"
 	WizardActivityCargoRoutingAndDelivery = "CARGO_ROUTING_AND_DELIVERY"
 	WizardActivityExpensesEntry           = "EXPENSES_ENTRY"
 	WizardActivityShipmentFreeze          = "SHIPMENT_FREEZE"
@@ -43,40 +41,38 @@ const (
 // ShipmentWizardListFilter specifies search and status filters for the resumable wizard queue.
 type ShipmentWizardListFilter struct {
 	Search     string `json:"search,omitempty"`
-	Status     string `json:"status,omitempty"` // "", "all", "in_progress", "in_warehouse", "do_hold", "ready_to_freeze", "frozen"
+	Status     string `json:"status,omitempty"` // "", "all", "in_progress", "in_warehouse", "ready_to_freeze", "frozen"
 	SupplierID string `json:"supplierId,omitempty"`
 	StepKey    string `json:"stepKey,omitempty"`
 }
 
 // ShipmentWizardSummary represents one shipment row in the resumable Shipment Wizard queue.
 type ShipmentWizardSummary struct {
-	ShipmentID               string  `json:"shipmentId"`
-	WorkflowID               string  `json:"workflowId,omitempty"`
-	SupplierID               string  `json:"supplierId"`
-	SupplierName             string  `json:"supplierName"`
-	InvoiceNumber            string  `json:"invoiceNumber"`
-	InvoiceDate              string  `json:"invoiceDate"`
-	InvoiceValue             float64 `json:"invoiceValue"`
-	InvoiceCurrency          string  `json:"invoiceCurrency"`
-	ShipmentStatus           string  `json:"shipmentStatus"`
-	CurrentStepKey           string  `json:"currentStepKey"`
-	OverallStatus            string  `json:"overallStatus"` // IN_PROGRESS, READY_TO_FREEZE, FROZEN
-	CompletedCount           int     `json:"completedCount"`
-	OptionalCount            int     `json:"optionalCount"`
-	BlockedCount             int     `json:"blockedCount"`
-	PendingCount             int     `json:"pendingCount"`
-	InProgressCount          int     `json:"inProgressCount"`
-	TotalTrackedCount        int     `json:"totalTrackedCount"`
-	CompletionPercent        int     `json:"completionPercent"`
-	CompletedMilestones      int     `json:"completedMilestones"`
-	TotalMilestones          int     `json:"totalMilestones"`
-	BENumber                 string  `json:"beNumber,omitempty"`
-	BOEStage                 string  `json:"boeStage,omitempty"`
-	DOStatus                 string  `json:"doStatus,omitempty"`
-	FreightLinerChargeStatus string  `json:"freightLinerChargeStatus,omitempty"`
-	InWarehouse              bool    `json:"inWarehouse"`
-	IsFrozen                 bool    `json:"isFrozen"`
-	LastSyncedAt             string  `json:"lastSyncedAt,omitempty"`
+	ShipmentID          string  `json:"shipmentId"`
+	WorkflowID          string  `json:"workflowId,omitempty"`
+	SupplierID          string  `json:"supplierId"`
+	SupplierName        string  `json:"supplierName"`
+	InvoiceNumber       string  `json:"invoiceNumber"`
+	InvoiceDate         string  `json:"invoiceDate"`
+	InvoiceValue        float64 `json:"invoiceValue"`
+	InvoiceCurrency     string  `json:"invoiceCurrency"`
+	ShipmentStatus      string  `json:"shipmentStatus"`
+	CurrentStepKey      string  `json:"currentStepKey"`
+	OverallStatus       string  `json:"overallStatus"` // IN_PROGRESS, READY_TO_FREEZE, FROZEN
+	CompletedCount      int     `json:"completedCount"`
+	OptionalCount       int     `json:"optionalCount"`
+	BlockedCount        int     `json:"blockedCount"`
+	PendingCount        int     `json:"pendingCount"`
+	InProgressCount     int     `json:"inProgressCount"`
+	TotalTrackedCount   int     `json:"totalTrackedCount"`
+	CompletionPercent   int     `json:"completionPercent"`
+	CompletedMilestones int     `json:"completedMilestones"`
+	TotalMilestones     int     `json:"totalMilestones"`
+	BENumber            string  `json:"beNumber,omitempty"`
+	BOEStage            string  `json:"boeStage,omitempty"`
+	InWarehouse         bool    `json:"inWarehouse"`
+	IsFrozen            bool    `json:"isFrozen"`
+	LastSyncedAt        string  `json:"lastSyncedAt,omitempty"`
 }
 
 // WizardMilestoneSummary aggregates completion progress for one of the 7 wizard milestones.
@@ -312,17 +308,6 @@ type SaveWizardBOEFinalCopyRequest struct {
 	OOCDate              string   `json:"oocDate"`
 	TotalAssessmentValue *float64 `json:"totalAssessmentValue,omitempty"`
 	DutyAmount           *float64 `json:"dutyAmount,omitempty"`
-}
-
-// SaveWizardFreightAndDORequest updates Milestone 4 Freight/Liner charges and Delivery Order (DO) status.
-type SaveWizardFreightAndDORequest struct {
-	ShipmentID               string `json:"shipmentId"`
-	FreightLinerChargeStatus string `json:"freightLinerChargeStatus,omitempty"` // PENDING, PAID, NOT_REQUIRED
-	FreightLinerPaidDate     string `json:"freightLinerPaidDate,omitempty"`
-	FreightLinerNotes        string `json:"freightLinerNotes,omitempty"`
-	DOStatus                 string `json:"doStatus,omitempty"` // PENDING, HOLD_CHARGES, RELEASED, NOT_REQUIRED
-	DONumber                 string `json:"doNumber,omitempty"`
-	DOReleaseDate            string `json:"doReleaseDate,omitempty"`
 }
 
 // SaveWizardDeliveryRequest executes Milestone 5 Direct Delivery, Move to Warehouse (with LCL/Air auto-lot),

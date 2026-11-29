@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../constants/app_design_system.dart';
 import 'upcoming_shipments_screen.dart';
 import 'etd_eta_tracker_screen.dart';
 import 'parts_duty_screen.dart';
@@ -13,8 +14,53 @@ class MainNavigationShell extends StatefulWidget {
   State<MainNavigationShell> createState() => _MainNavigationShellState();
 }
 
+class _NavTarget {
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+
+  const _NavTarget({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+  });
+}
+
 class _MainNavigationShellState extends State<MainNavigationShell> {
   int _currentIndex = 0;
+
+  static const List<_NavTarget> _destinations = [
+    _NavTarget(
+      label: 'Shipments',
+      icon: Icons.local_shipping_outlined,
+      selectedIcon: Icons.local_shipping,
+    ),
+    _NavTarget(
+      label: 'ETD - ETA',
+      icon: Icons.av_timer_outlined,
+      selectedIcon: Icons.av_timer,
+    ),
+    _NavTarget(
+      label: 'Parts & Duty',
+      icon: Icons.category_outlined,
+      selectedIcon: Icons.category,
+    ),
+    _NavTarget(
+      label: 'Invoices',
+      icon: Icons.receipt_long_outlined,
+      selectedIcon: Icons.receipt_long,
+    ),
+    _NavTarget(
+      label: 'LDC View',
+      icon: Icons.pie_chart_outline,
+      selectedIcon: Icons.pie_chart,
+    ),
+    _NavTarget(
+      label: 'Sync',
+      icon: Icons.cloud_sync_outlined,
+      selectedIcon: Icons.cloud_sync,
+    ),
+  ];
 
   final List<Widget> _screens = const [
     UpcomingShipmentsScreen(),
@@ -24,59 +70,71 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     LdcReportScreen(),
   ];
 
+  void _onSelectIndex(int index) {
+    if (index == 5) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const SyncBackupScreen()),
+      );
+      return;
+    }
+    setState(() => _currentIndex = index);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _screens,
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (index) {
-          if (index == 5) {
-            // Open Sync Screen
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SyncBackupScreen()),
-            );
-          } else {
-            setState(() => _currentIndex = index);
-          }
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.local_shipping_outlined),
-            selectedIcon: Icon(Icons.local_shipping),
-            label: 'Shipments',
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isTabletOrDesktop = constraints.maxWidth >= AppBreakpoints.tablet;
+        final isWideDesktop = constraints.maxWidth >= AppBreakpoints.desktop;
+        final content = IndexedStack(
+          index: _currentIndex,
+          children: _screens,
+        );
+
+        if (isTabletOrDesktop) {
+          return Scaffold(
+            body: Row(
+              children: [
+                NavigationRail(
+                  extended: isWideDesktop,
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: _onSelectIndex,
+                  labelType: isWideDesktop ? NavigationRailLabelType.none : NavigationRailLabelType.all,
+                  destinations: _destinations
+                      .map(
+                        (d) => NavigationRailDestination(
+                          icon: Icon(d.icon, size: AppIconSizes.lg),
+                          selectedIcon: Icon(d.selectedIcon, size: AppIconSizes.lg),
+                          label: Text(d.label),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const VerticalDivider(width: 1, thickness: 1),
+                Expanded(child: content),
+              ],
+            ),
+          );
+        }
+
+        return Scaffold(
+          body: content,
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: _currentIndex,
+            onDestinationSelected: _onSelectIndex,
+            destinations: _destinations
+                .map(
+                  (d) => NavigationDestination(
+                    icon: Icon(d.icon, size: AppIconSizes.lg),
+                    selectedIcon: Icon(d.selectedIcon, size: AppIconSizes.lg),
+                    label: d.label,
+                  ),
+                )
+                .toList(),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.av_timer_outlined),
-            selectedIcon: Icon(Icons.av_timer),
-            label: 'ETD - ETA',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.category_outlined),
-            selectedIcon: Icon(Icons.category),
-            label: 'Parts & Duty',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: 'Invoices',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.pie_chart_outline),
-            selectedIcon: Icon(Icons.pie_chart),
-            label: 'LDC View',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.cloud_sync_outlined),
-            selectedIcon: Icon(Icons.cloud_sync),
-            label: 'Sync',
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

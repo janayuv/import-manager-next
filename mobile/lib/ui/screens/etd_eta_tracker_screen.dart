@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../database/db_helper.dart';
 import '../../models/shipment.dart';
 import '../../services/company_service.dart';
+import '../widgets/app_state_view.dart';
 import '../widgets/shipment_detail_sheet.dart';
 import '../widgets/company_switcher_badge.dart';
 
@@ -17,6 +19,7 @@ class EtdEtaTrackerScreen extends StatefulWidget {
 class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   List<Shipment> _shipments = [];
   bool _loading = true;
+  String? _errorMessage;
   String _rangeFilter = 'all'; // all, week, 15days, delayed
   String _search = '';
   late final TextEditingController _searchController;
@@ -58,7 +61,10 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
     try {
       final list = await DBHelper.instance.getShipmentsWithEtdEta(
         rangeFilter: _rangeFilter,
@@ -71,6 +77,11 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading ETD/ETA: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not load ETD/ETA timeline records.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -78,6 +89,8 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Shipments ETD - ETA'),
@@ -92,16 +105,17 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
           children: [
             // Search Input
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
               child: TextField(
                 controller: _searchController,
                 onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: 'Search by Invoice, Vessel, Supplier...',
-                  prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF94A3B8)),
+                  prefixIcon: Icon(Icons.search, size: AppIconSizes.md, color: sem.mutedText),
                   suffixIcon: _search.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear, size: AppIconSizes.md),
                           onPressed: () {
                             _debounceTimer?.cancel();
                             _searchController.clear();
@@ -116,7 +130,7 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
 
             // Time Range Filter Segment
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: 6),
               child: Row(
                 children: [
                   _buildSegmentButton('All ETD/ETA', 'all'),
@@ -134,29 +148,27 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
             // List of ETD-ETA Timelines
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _shipments.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.schedule, size: 48, color: Colors.grey.withAlpha(120)),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'No matching ETD/ETA shipments found',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                              ),
-                            ],
-                          ),
+                  ? const AppLoadingView(message: 'Loading ETD/ETA schedules...')
+                  : _errorMessage != null
+                      ? AppErrorView(
+                          title: 'Timeline Unavailable',
+                          message: _errorMessage!,
+                          onRetry: _loadData,
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          itemCount: _shipments.length,
-                          itemBuilder: (context, index) {
-                            final item = _shipments[index];
-                            return _buildTimelineCard(item);
-                          },
-                        ),
+                      : _shipments.isEmpty
+                          ? const AppEmptyView(
+                              icon: Icons.schedule,
+                              title: 'No matching ETD/ETA shipments found',
+                              subtitle: 'Try selecting All ETD/ETA or clearing the search filter.',
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                              itemCount: _shipments.length,
+                              itemBuilder: (context, index) {
+                                final item = _shipments[index];
+                                return _buildTimelineCard(item);
+                              },
+                            ),
             ),
           ],
         ),
@@ -165,23 +177,26 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   }
 
   Widget _buildSegmentButton(String label, String value, {bool isAlert = false}) {
+    final sem = AppSemanticColors.of(context);
     final isSelected = _rangeFilter == value;
-    final activeColor = isAlert ? AppColors.delayed : AppColors.primary;
+    final activeColor = isAlert ? sem.danger : AppColors.primary;
 
     return Expanded(
-      child: GestureDetector(
+      child: InkWell(
         onTap: () {
           setState(() => _rangeFilter = value);
           _loadData();
         },
+        borderRadius: BorderRadius.circular(AppSpacing.sm),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: isSelected ? activeColor : Theme.of(context).cardColor,
-            borderRadius: BorderRadius.circular(8),
+            color: isSelected ? activeColor : sem.cardBackground,
+            borderRadius: BorderRadius.circular(AppSpacing.sm),
             border: Border.all(
-              color: isSelected ? activeColor : AppColors.darkBorder,
+              color: isSelected ? activeColor : sem.border,
             ),
           ),
           child: Text(
@@ -191,7 +206,7 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
             style: TextStyle(
               fontSize: 11,
               fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-              color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+              color: isSelected ? Colors.white : sem.mutedText,
             ),
           ),
         ),
@@ -200,10 +215,11 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   }
 
   Widget _buildTimelineCard(Shipment s) {
+    final sem = AppSemanticColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
     final days = s.daysUntilEta;
     final isAir = s.shipmentMode.toUpperCase().contains('AIR');
 
-    // Calculate simulated transit percentage
     double transitProgress = 0.5;
     final etdDt = s.etdDate;
     final etaDt = s.etaDate;
@@ -218,20 +234,19 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
     return Card(
       child: InkWell(
         onTap: () => ShipmentDetailSheet.show(context, s),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: AppSpacing.cardPadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header: Invoice No + Supplier
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
                     child: Text(
                       s.invoiceNumber,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                     ),
                   ),
                   if (days != null) ...[
@@ -239,13 +254,13 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                         color: s.isDelayed
-                            ? AppColors.delayed.withAlpha(30)
-                            : (days == 0 ? AppColors.readyDelivery.withAlpha(40) : AppColors.delivered.withAlpha(30)),
-                        borderRadius: BorderRadius.circular(6),
+                            ? sem.dangerBg
+                            : (days == 0 ? sem.warningBg : sem.successBg),
+                        borderRadius: BorderRadius.circular(AppSpacing.badgeRadius),
                         border: Border.all(
                           color: s.isDelayed
-                              ? AppColors.delayed
-                              : (days == 0 ? AppColors.readyDelivery : AppColors.delivered),
+                              ? sem.danger
+                              : (days == 0 ? sem.warning : sem.success),
                         ),
                       ),
                       child: Text(
@@ -256,8 +271,8 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: s.isDelayed
-                              ? AppColors.delayed
-                              : (days == 0 ? AppColors.readyDelivery : AppColors.delivered),
+                              ? sem.danger
+                              : (days == 0 ? sem.warning : sem.success),
                         ),
                       ),
                     ),
@@ -267,77 +282,73 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
               const SizedBox(height: 3),
               Text(
                 s.supplierName,
-                style: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                style: textTheme.bodySmall?.copyWith(color: sem.mutedText),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.lg),
 
-              // Visual Transit Progress Bar with Vehicle Icon
               Stack(
                 alignment: Alignment.centerLeft,
                 children: [
-                  // Base track
                   Container(
                     height: 6,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF334155),
+                      color: sem.border,
                       borderRadius: BorderRadius.circular(3),
                     ),
                   ),
-                  // Progress filled track
                   FractionallySizedBox(
                     widthFactor: transitProgress,
                     child: Container(
                       height: 6,
                       decoration: BoxDecoration(
-                        color: s.isDelayed ? AppColors.delayed : AppColors.accent,
+                        color: s.isDelayed ? sem.danger : AppColors.accent,
                         borderRadius: BorderRadius.circular(3),
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
 
-              // Departure & Arrival Indicators
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(
+                      Row(
                         children: [
-                          Icon(Icons.trip_origin, size: 12, color: AppColors.accent),
-                          SizedBox(width: 4),
-                          Text('ETD (Departure)', style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
+                          const Icon(Icons.trip_origin, size: 12, color: AppColors.accent),
+                          const SizedBox(width: AppSpacing.xs),
+                          Text('ETD (Departure)', style: textTheme.labelSmall?.copyWith(color: sem.mutedText)),
                         ],
                       ),
                       const SizedBox(height: 3),
                       Text(
                         s.etd.isNotEmpty ? s.etd : 'Pending',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                        style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
                       ),
                     ],
                   ),
                   Icon(
                     isAir ? Icons.airplanemode_active : Icons.directions_boat,
-                    size: 20,
-                    color: s.isDelayed ? AppColors.delayed : AppColors.accent,
+                    size: AppIconSizes.md,
+                    color: s.isDelayed ? sem.danger : AppColors.accent,
                   ),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      const Row(
+                      Row(
                         children: [
-                          Text('ETA (Arrival)', style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
-                          SizedBox(width: 4),
-                          Icon(Icons.location_on, size: 12, color: AppColors.delivered),
+                          Text('ETA (Arrival)', style: textTheme.labelSmall?.copyWith(color: sem.mutedText)),
+                          const SizedBox(width: AppSpacing.xs),
+                          Icon(Icons.location_on, size: 12, color: sem.success),
                         ],
                       ),
                       const SizedBox(height: 3),
                       Text(
                         s.eta.isNotEmpty ? s.eta : 'Pending',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                        style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
                       ),
                     ],
                   ),
@@ -345,10 +356,9 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
               ),
 
               const SizedBox(height: 10),
-              const Divider(height: 1, color: Color(0xFF334155)),
+              Divider(height: 1, color: sem.divider),
               const SizedBox(height: 10),
 
-              // Vessel & Container details
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -357,13 +367,16 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
                       s.vesselName.isNotEmpty ? s.vesselName : 'Direct Shipment',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                      style: textTheme.bodySmall?.copyWith(color: sem.mutedText),
                     ),
                   ),
                   if (s.containerNumber.isNotEmpty)
                     Text(
                       'Container: ${s.containerNumber}',
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'monospace'),
+                      style: textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                      ),
                     ),
                 ],
               ),

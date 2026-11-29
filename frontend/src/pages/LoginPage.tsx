@@ -7,8 +7,10 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { StatusBanner } from '@/components/ui/state-view';
 import { useAuth } from '@/contexts/AuthContext';
 import { securityService } from '@/services/security-service';
 
@@ -139,10 +141,14 @@ export function LoginPage() {
       <div className="w-full max-w-md space-y-4">
         <div className="text-center">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
-            {isSetup ? <KeyRound className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
+            {isSetup ? (
+              <KeyRound className="h-6 w-6" strokeWidth={ICON_STROKE_WIDTH} />
+            ) : (
+              <Lock className="h-6 w-6" strokeWidth={ICON_STROKE_WIDTH} />
+            )}
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">Import Manager</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <h1 className="ui-page-title">Import Manager</h1>
+          <p className="ui-page-subtitle mt-1">
             {isSetup
               ? 'Create the local administrator account to initialize the encrypted workspace.'
               : 'Sign in with your local administrator credentials.'}
@@ -150,23 +156,22 @@ export function LoginPage() {
         </div>
 
         {recoveryMode && (
-          <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-medium">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>Emergency Recovery Mode Active</span>
-              </div>
+          <StatusBanner
+            variant="warning"
+            icon={AlertTriangle}
+            title="Emergency Recovery Mode Active"
+            action={
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setShowRecoveryPanel((v) => !v)}
               >
-                <Wrench className="h-3.5 w-3.5" />
+                <Wrench className="h-3.5 w-3.5" strokeWidth={ICON_STROKE_WIDTH} />
                 {showRecoveryPanel ? 'Hide Tools' : 'Recovery Tools'}
               </Button>
-            </div>
-          </div>
+            }
+          />
         )}
 
         {recoveryMode && showRecoveryPanel && (
@@ -229,12 +234,11 @@ export function LoginPage() {
           </CardHeader>
           <CardContent>
             {authError && (
-              <div
-                role="alert"
-                className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-              >
-                {authError}
-              </div>
+              <StatusBanner
+                variant="destructive"
+                className="mb-4 py-2 text-sm"
+                description={authError}
+              />
             )}
 
             {isSetup ? (

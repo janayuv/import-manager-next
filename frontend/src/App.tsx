@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
+import { LoadingState } from '@/components/ui/state-view';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider } from '@/contexts/CompanyContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
@@ -24,6 +25,7 @@ const BOEEntryPage = lazy(() => import('@/pages/BOEEntryPage').then((m) => ({ de
 const ReconciledBOEPage = lazy(() => import('@/pages/ReconciledBOEPage').then((m) => ({ default: m.ReconciledBOEPage })));
 const CBICRatesPage = lazy(() => import('@/pages/CBICRatesPage').then((m) => ({ default: m.CBICRatesPage })));
 const RoDTEPScripsPage = lazy(() => import('@/pages/RoDTEPScripsPage').then((m) => ({ default: m.RoDTEPScripsPage })));
+const CEPASavingsPage = lazy(() => import('@/pages/CEPASavingsPage').then((m) => ({ default: m.CEPASavingsPage })));
 const ExpensesPage = lazy(() => import('@/pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })));
 const ExpenseReportsPage = lazy(() => import('@/pages/ExpenseReportsPage').then((m) => ({ default: m.ExpenseReportsPage })));
 const LandedCostReportPage = lazy(() => import('@/pages/LandedCostReportPage').then((m) => ({ default: m.LandedCostReportPage })));
@@ -44,14 +46,7 @@ const SystemToolsPage = lazy(() => import('@/pages/admin/SystemToolsPage').then(
 const SystemHealthPage = lazy(() => import('@/pages/admin/SystemHealthPage').then((m) => ({ default: m.SystemHealthPage })));
 
 function PageFallback() {
-  return (
-    <div className="flex min-h-[300px] w-full items-center justify-center p-8">
-      <div className="flex flex-col items-center gap-2">
-        <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-        <span className="text-xs text-muted-foreground">Loading workspace module...</span>
-      </div>
-    </div>
-  );
+  return <LoadingState label="Loading workspace module..." className="min-h-[300px]" />;
 }
 
 function AuthenticatedRoutes() {
@@ -59,9 +54,10 @@ function AuthenticatedRoutes() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
-        Initializing encrypted desktop workspace...
-      </div>
+      <LoadingState
+        label="Initializing encrypted desktop workspace..."
+        className="min-h-screen bg-background"
+      />
     );
   }
 
@@ -159,6 +155,14 @@ function AuthenticatedRoutes() {
             element={
               <RequirePermission permission="data.read">
                 <RoDTEPScripsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="cepa-savings"
+            element={
+              <RequirePermission permission="data.read">
+                <CEPASavingsPage />
               </RequirePermission>
             }
           />

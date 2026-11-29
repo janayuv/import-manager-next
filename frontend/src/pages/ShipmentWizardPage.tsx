@@ -70,7 +70,6 @@ const QUEUE_FILTERS: readonly { key: WizardQueueStatusFilter; label: string }[] 
   { key: 'all', label: 'All' },
   { key: 'in_progress', label: 'In Progress' },
   { key: 'in_warehouse', label: 'In Warehouse' },
-  { key: 'do_hold', label: 'DO Hold' },
   { key: 'ready_to_freeze', label: 'Ready to Freeze' },
   { key: 'frozen', label: 'Frozen' },
 ];
@@ -574,11 +573,6 @@ export function ShipmentWizardPage() {
                           >
                             <Building2 className="h-2.5 w-2.5" />
                             In Warehouse
-                          </Badge>
-                        )}
-                        {item.doStatus === 'HOLD_CHARGES' && (
-                          <Badge variant="destructive" className="text-[10px]">
-                            DO Hold
                           </Badge>
                         )}
                         {item.beNumber && (

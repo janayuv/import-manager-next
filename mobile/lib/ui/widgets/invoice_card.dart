@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../models/invoice.dart';
 import 'status_badge.dart';
 
@@ -16,6 +17,9 @@ class InvoiceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
+
     final currencyFormatter = NumberFormat.currency(
       symbol: invoice.currency == 'USD'
           ? '\$'
@@ -26,69 +30,58 @@ class InvoiceCard extends StatelessWidget {
     return Card(
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         child: Padding(
-          padding: const EdgeInsets.all(15),
+          padding: AppSpacing.cardPadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header: Invoice No + Status
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
                     child: Text(
                       invoice.invoiceNumber,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: -0.2,
-                      ),
+                      style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                     ),
                   ),
                   StatusBadge(status: invoice.status),
                 ],
               ),
-              const SizedBox(height: 4),
-
-              // Supplier
+              const SizedBox(height: AppSpacing.xs),
               Text(
                 invoice.supplierName.isNotEmpty ? invoice.supplierName : 'Supplier #${invoice.supplierId}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFF94A3B8),
-                  fontSize: 13,
+                style: textTheme.bodySmall?.copyWith(
+                  color: sem.mutedText,
                   fontWeight: FontWeight.w500,
                 ),
               ),
-
-              const SizedBox(height: 12),
-              const Divider(height: 1, color: Color(0xFF334155)),
-              const SizedBox(height: 12),
-
-              // Date, Lines, Total
+              const SizedBox(height: AppSpacing.md),
+              Divider(height: 1, color: sem.divider),
+              const SizedBox(height: AppSpacing.md),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.calendar_today_outlined, size: 14, color: Color(0xFF64748B)),
+                      Icon(Icons.calendar_today_outlined, size: AppIconSizes.xs, color: sem.subtleText),
                       const SizedBox(width: 5),
                       Text(
                         invoice.invoiceDate.isNotEmpty ? invoice.invoiceDate : 'No Date',
-                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF94A3B8)),
+                        style: textTheme.bodySmall?.copyWith(color: sem.mutedText),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: AppSpacing.md),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: AppColors.accent.withAlpha(25),
+                          color: sem.infoBg,
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
                           '${invoice.lineCount} Lines',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: AppColors.accent,
@@ -99,10 +92,9 @@ class InvoiceCard extends StatelessWidget {
                   ),
                   Text(
                     currencyFormatter.format(invoice.invoiceValue),
-                    style: const TextStyle(
-                      fontSize: 15,
+                    style: textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: AppColors.primaryLight,
+                      color: sem.accentText,
                     ),
                   ),
                 ],

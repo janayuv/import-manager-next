@@ -8,7 +8,6 @@ import type {
   SaveWizardBOEFirstCopyRequest,
   SaveWizardDeliveryRequest,
   SaveWizardDutyPaymentRequest,
-  SaveWizardFreightAndDORequest,
   SaveWizardInvoiceHeaderRequest,
   SetWizardActivityStatusRequest,
   Shipment,
@@ -34,7 +33,6 @@ export type {
   SaveWizardBOEFirstCopyRequest,
   SaveWizardDeliveryRequest,
   SaveWizardDutyPaymentRequest,
-  SaveWizardFreightAndDORequest,
   SaveWizardInvoiceHeaderRequest,
   SetWizardActivityStatusRequest,
   Shipment,
@@ -71,7 +69,6 @@ export type WizardQueueStatusFilter =
   | 'all'
   | 'in_progress'
   | 'in_warehouse'
-  | 'do_hold'
   | 'ready_to_freeze'
   | 'frozen';
 
@@ -104,8 +101,8 @@ export const WIZARD_MILESTONES: readonly WizardMilestoneMeta[] = [
   {
     key: 'boe_final_copy',
     stepNumber: 4,
-    title: 'BOE Final Copy & DO',
-    description: 'Final BOE & OOC date, item-wise duty calculation, freight/liner charges, and DO release.',
+    title: 'BOE Final Copy',
+    description: 'Final BOE & OOC date and item-wise duty calculation.',
   },
   {
     key: 'delivery_warehouse',
@@ -163,9 +160,6 @@ export const shipmentWizardService = {
   },
   saveStepBOEFinalCopy(req: SaveWizardBOEFinalCopyRequest): Promise<ShipmentWizardState> {
     return ShipmentWizardBindings.SaveStepBOEFinalCopy(req);
-  },
-  saveStepFreightAndDO(req: SaveWizardFreightAndDORequest): Promise<ShipmentWizardState> {
-    return ShipmentWizardBindings.SaveStepFreightAndDO(req);
   },
   saveStepDeliveryOrWarehouse(req: SaveWizardDeliveryRequest): Promise<ShipmentWizardState> {
     return ShipmentWizardBindings.SaveStepDeliveryOrWarehouse(req);

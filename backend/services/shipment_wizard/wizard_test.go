@@ -197,7 +197,7 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 		t.Fatalf("expected 0 workflow rows before GetWizardState, got %d (err=%v)", wfCountBefore, err)
 	}
 
-	// Call GetWizardState -> lazily provisions workflow + 12 activities and reconciles live
+	// Call GetWizardState -> lazily provisions workflow + 10 activities and reconciles live
 	state, err := env.wiz.GetWizardState(sh.ID)
 	if err != nil {
 		t.Fatalf("GetWizardState failed: %v", err)
@@ -205,13 +205,13 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 	if !strings.HasPrefix(state.WorkflowID, "SCW-") {
 		t.Fatalf("expected SCW-* WorkflowID, got %q", state.WorkflowID)
 	}
-	if len(state.Activities) != 12 {
-		t.Fatalf("expected 12 canonical activities, got %d", len(state.Activities))
+	if len(state.Activities) != 10 {
+		t.Fatalf("expected 10 canonical activities, got %d", len(state.Activities))
 	}
 
 	var actCount int
-	if err := env.db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE workflow_id = ? AND deleted_at IS NULL`, state.WorkflowID).Scan(&actCount); err != nil || actCount != 12 {
-		t.Fatalf("expected 12 persisted activity rows, got %d (err=%v)", actCount, err)
+	if err := env.db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE workflow_id = ? AND deleted_at IS NULL`, state.WorkflowID).Scan(&actCount); err != nil || actCount != 10 {
+		t.Fatalf("expected 10 persisted activity rows, got %d (err=%v)", actCount, err)
 	}
 
 	if got := findActivity(t, state, "SUPPLIER_INVOICE").Status; got != "COMPLETED" {
@@ -349,20 +349,20 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 
 	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "FREIGHT_LINER_CHARGES",
+		ActivityCode: "EXPENSES_ENTRY",
 		Status:       "OPTIONAL",
-		Notes:        strPtr("Shipper prepaid ocean freight"),
+		Notes:        strPtr("No external CHA/CFS expenses"),
 	}); err != nil {
-		t.Fatalf("pin FREIGHT_LINER_CHARGES OPTIONAL: %v", err)
+		t.Fatalf("pin EXPENSES_ENTRY OPTIONAL: %v", err)
 	}
 
 	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:    sh.ID,
-		ActivityCode:  "DELIVERY_ORDER",
+		ActivityCode:  "CARGO_ROUTING_AND_DELIVERY",
 		Status:        "BLOCKED",
-		BlockerReason: "Awaiting liner debit note",
+		BlockerReason: "Awaiting transporter dispatch slot",
 	}); err != nil {
-		t.Fatalf("pin DELIVERY_ORDER BLOCKED: %v", err)
+		t.Fatalf("pin CARGO_ROUTING_AND_DELIVERY BLOCKED: %v", err)
 	}
 
 	// Verify SetActivityStatus recorded matching camelCase audit_logs and user_activity_audit_logs
@@ -402,80 +402,106 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 		t.Fatalf("GetWizardState after restart: %v", err)
 	}
 
-	fl := findActivity(t, stateAfterRestart, "FREIGHT_LINER_CHARGES")
-	if fl.Status != "OPTIONAL" || !fl.IsStatusPinned || fl.Notes != "Shipper prepaid ocean freight" {
-		t.Fatalf("expected pinned OPTIONAL FREIGHT_LINER_CHARGES to survive restart, got %+v", fl)
+	expAct := findActivity(t, stateAfterRestart, "EXPENSES_ENTRY")
+	if expAct.Status != "OPTIONAL" || !expAct.IsStatusPinned || expAct.Notes != "No external CHA/CFS expenses" {
+		t.Fatalf("expected pinned OPTIONAL EXPENSES_ENTRY to survive restart, got %+v", expAct)
 	}
 
 	// Changing status without resending Notes (Notes: nil) preserves existing notes
 	if _, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:    sh.ID,
-		ActivityCode:  "FREIGHT_LINER_CHARGES",
+		ActivityCode:  "EXPENSES_ENTRY",
 		Status:        "BLOCKED",
-		BlockerReason: "Waiting on revised liner invoice",
+		BlockerReason: "Waiting on revised CHA invoice",
 	}); err != nil {
-		t.Fatalf("re-pin FREIGHT_LINER_CHARGES BLOCKED with omitted notes: %v", err)
+		t.Fatalf("re-pin EXPENSES_ENTRY BLOCKED with omitted notes: %v", err)
 	}
 	statePreservedNote, err := restartedWiz.GetWizardState(sh.ID)
 	if err != nil {
 		t.Fatalf("GetWizardState after status change: %v", err)
 	}
-	if got := findActivity(t, statePreservedNote, "FREIGHT_LINER_CHARGES"); got.Notes != "Shipper prepaid ocean freight" {
+	if got := findActivity(t, statePreservedNote, "EXPENSES_ENTRY"); got.Notes != "No external CHA/CFS expenses" {
 		t.Fatalf("expected Notes preserved on status change with nil Notes, got %q", got.Notes)
 	}
 
-	doAct := findActivity(t, stateAfterRestart, "DELIVERY_ORDER")
-	if doAct.Status != "BLOCKED" || !doAct.IsStatusPinned || doAct.BlockerReason != "Awaiting liner debit note" {
-		t.Fatalf("expected pinned BLOCKED DELIVERY_ORDER to survive restart, got %+v", doAct)
+	delivAct := findActivity(t, stateAfterRestart, "CARGO_ROUTING_AND_DELIVERY")
+	if delivAct.Status != "BLOCKED" || !delivAct.IsStatusPinned || delivAct.BlockerReason != "Awaiting transporter dispatch slot" {
+		t.Fatalf("expected pinned BLOCKED CARGO_ROUTING_AND_DELIVERY to survive restart, got %+v", delivAct)
 	}
-	if stateAfterRestart.FreezeReadiness.BlockedCount != 1 || len(stateAfterRestart.FreezeReadiness.BlockedItems) != 1 || stateAfterRestart.FreezeReadiness.BlockedItems[0].ActivityCode != "DELIVERY_ORDER" {
-		t.Fatalf("expected DELIVERY_ORDER in FreezeReadiness.BlockedItems, got %+v", stateAfterRestart.FreezeReadiness)
+	if stateAfterRestart.FreezeReadiness.BlockedCount != 1 || len(stateAfterRestart.FreezeReadiness.BlockedItems) != 1 || stateAfterRestart.FreezeReadiness.BlockedItems[0].ActivityCode != "CARGO_ROUTING_AND_DELIVERY" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY in FreezeReadiness.BlockedItems, got %+v", stateAfterRestart.FreezeReadiness)
 	}
 
-	// Externally mark DO released on shipments table -> canonical COMPLETED must override BLOCKED pin
+	// Externally mark shipment delivered on shipments table -> canonical COMPLETED must override BLOCKED pin
 	if _, err := env.db.Exec(`
 		UPDATE shipments
-		SET do_status = 'RELEASED', do_number = 'DO-123', do_release_date = '2026-11-18'
+		SET status = 'delivered', date_of_delivery = '2026-11-18'
 		WHERE id = ?`, sh.ID); err != nil {
-		t.Fatalf("external DO update: %v", err)
+		t.Fatalf("external delivery update: %v", err)
 	}
 
 	reconciled, err := restartedWiz.GetWizardState(sh.ID)
 	if err != nil {
-		t.Fatalf("GetWizardState after DO release: %v", err)
+		t.Fatalf("GetWizardState after delivery: %v", err)
 	}
-	doDone := findActivity(t, reconciled, "DELIVERY_ORDER")
-	if doDone.Status != "COMPLETED" {
-		t.Fatalf("expected DELIVERY_ORDER to reconcile to COMPLETED after external DO release, got %+v", doDone)
+	delivDone := findActivity(t, reconciled, "CARGO_ROUTING_AND_DELIVERY")
+	if delivDone.Status != "COMPLETED" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY to reconcile to COMPLETED after external delivery, got %+v", delivDone)
 	}
-	if got := findActivity(t, reconciled, "FREIGHT_LINER_CHARGES").Status; got != "BLOCKED" {
-		t.Fatalf("expected FREIGHT_LINER_CHARGES to remain BLOCKED, got %s", got)
+	if got := findActivity(t, reconciled, "EXPENSES_ENTRY").Status; got != "BLOCKED" {
+		t.Fatalf("expected EXPENSES_ENTRY to remain BLOCKED, got %s", got)
 	}
 
-	// Unpinning FREIGHT_LINER_CHARGES without Notes preserves existing notes; explicitly passing Notes:"" clears it
+	// Unpinning EXPENSES_ENTRY without Notes preserves existing notes; explicitly passing Notes:"" clears it
 	unpinned, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "FREIGHT_LINER_CHARGES",
+		ActivityCode: "EXPENSES_ENTRY",
 		Unpin:        true,
 	})
 	if err != nil {
-		t.Fatalf("unpin FREIGHT_LINER_CHARGES: %v", err)
+		t.Fatalf("unpin EXPENSES_ENTRY: %v", err)
 	}
-	if got := findActivity(t, unpinned, "FREIGHT_LINER_CHARGES"); got.Status != "PENDING" || got.IsStatusPinned || got.Notes != "Shipper prepaid ocean freight" {
-		t.Fatalf("expected unpinned FREIGHT_LINER_CHARGES == PENDING with preserved notes, got %+v", got)
+	if got := findActivity(t, unpinned, "EXPENSES_ENTRY"); got.Status != "PENDING" || got.IsStatusPinned || got.Notes != "No external CHA/CFS expenses" {
+		t.Fatalf("expected unpinned EXPENSES_ENTRY == PENDING with preserved notes, got %+v", got)
 	}
 
 	clearedNote, err := restartedWiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "FREIGHT_LINER_CHARGES",
+		ActivityCode: "EXPENSES_ENTRY",
 		Status:       "OPTIONAL",
 		Notes:        strPtr(""),
 	})
 	if err != nil {
 		t.Fatalf("clear notes: %v", err)
 	}
-	if got := findActivity(t, clearedNote, "FREIGHT_LINER_CHARGES"); got.Notes != "" {
+	if got := findActivity(t, clearedNote, "EXPENSES_ENTRY"); got.Notes != "" {
 		t.Fatalf("expected empty string Notes to clear notes, got %q", got.Notes)
+	}
+
+	// Legacy FREIGHT_LINER_CHARGES / DELIVERY_ORDER rows in pre-existing DBs are retired automatically on GetWizardState.
+	for _, retiredCode := range []string{"FREIGHT_LINER_CHARGES", "DELIVERY_ORDER"} {
+		if _, err := env.db.Exec(`
+			INSERT INTO shipment_clearance_activities (id, workflow_id, shipment_id, milestone_key, activity_code, status, is_status_pinned)
+			VALUES (?, ?, ?, 'boe_final_copy', ?, 'BLOCKED', 1)`,
+			"SCA-RET-"+retiredCode, stateAfterRestart.WorkflowID, sh.ID, retiredCode,
+		); err != nil {
+			t.Fatalf("insert retired activity %s: %v", retiredCode, err)
+		}
+	}
+	afterRetire, err := restartedWiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState retiring legacy activities: %v", err)
+	}
+	if len(afterRetire.Activities) != 10 {
+		t.Fatalf("expected 10 activities after retiring legacy rows, got %d", len(afterRetire.Activities))
+	}
+	var activeRetiredCount int
+	if err := env.db.QueryRow(`
+		SELECT COUNT(*) FROM shipment_clearance_activities
+		WHERE workflow_id = ? AND activity_code IN ('FREIGHT_LINER_CHARGES', 'DELIVERY_ORDER') AND deleted_at IS NULL`,
+		stateAfterRestart.WorkflowID,
+	).Scan(&activeRetiredCount); err != nil || activeRetiredCount != 0 {
+		t.Fatalf("expected 0 active retired activity rows, got %d (err=%v)", activeRetiredCount, err)
 	}
 }
 
@@ -685,23 +711,7 @@ func TestListWizardShipments_FiltersAndSetDB(t *testing.T) {
 		t.Fatalf("create warehouse container: %v", err)
 	}
 
-	// 2. DO Hold shipment
-	shDO, err := env.shipRepo.Create(models.ShipmentInput{
-		SupplierID:      sup.ID,
-		InvoiceNumber:   "INV-Q-DO",
-		InvoiceDate:     "2026-11-11",
-		GoodsCategory:   "Spares",
-		InvoiceValue:    700,
-		InvoiceCurrency: "USD",
-		Incoterm:        "CIF",
-		DOStatus:        "HOLD_CHARGES",
-		Status:          "in-transit",
-	})
-	if err != nil {
-		t.Fatalf("create shDO: %v", err)
-	}
-
-	// 3. Ready to freeze shipment (all 10 operational steps completed, supplier payment still unpaid!)
+	// 2. Ready to freeze shipment (all operational steps completed, supplier payment still unpaid!)
 	boeReady, err := env.boeSvc.Create(models.BOEDetailInput{
 		BENumber:      "BE-Q-RDY",
 		BEDate:        "2026-11-12",
@@ -715,21 +725,18 @@ func TestListWizardShipments_FiltersAndSetDB(t *testing.T) {
 		t.Fatalf("create boeReady: %v", err)
 	}
 	shReady, err := env.shipRepo.Create(models.ShipmentInput{
-		SupplierID:               sup.ID,
-		InvoiceNumber:            "INV-Q-RDY",
-		InvoiceDate:              "2026-11-12",
-		GoodsCategory:            "Spares",
-		InvoiceValue:             500,
-		InvoiceCurrency:          "USD",
-		Incoterm:                 "CIF",
-		BLAWBNumber:              "BL-Q-RDY",
-		BLAWBDate:                "2026-11-12",
-		BOEID:                    boeReady.ID,
-		DOStatus:                 "RELEASED",
-		DONumber:                 "DO-Q-RDY",
-		FreightLinerChargeStatus: "PAID",
-		Status:                   "delivered",
-		DateOfDelivery:           "2026-11-14",
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-Q-RDY",
+		InvoiceDate:     "2026-11-12",
+		GoodsCategory:   "Spares",
+		InvoiceValue:    500,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		BLAWBNumber:     "BL-Q-RDY",
+		BLAWBDate:       "2026-11-12",
+		BOEID:           boeReady.ID,
+		Status:          "delivered",
+		DateOfDelivery:  "2026-11-14",
 	})
 	if err != nil {
 		t.Fatalf("create shReady: %v", err)
@@ -777,18 +784,13 @@ func TestListWizardShipments_FiltersAndSetDB(t *testing.T) {
 	}
 
 	all, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{})
-	if err != nil || len(all) != 4 {
-		t.Fatalf("expected 4 shipments in queue, got %d (err=%v)", len(all), err)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("expected 3 shipments in queue, got %d (err=%v)", len(all), err)
 	}
 
 	whList, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{Status: "in_warehouse"})
 	if err != nil || len(whList) != 1 || whList[0].ShipmentID != shWH.ID || !whList[0].InWarehouse {
 		t.Fatalf("expected 1 in_warehouse shipment (%s), got %+v (err=%v)", shWH.ID, whList, err)
-	}
-
-	doList, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{Status: "do_hold"})
-	if err != nil || len(doList) != 1 || doList[0].ShipmentID != shDO.ID {
-		t.Fatalf("expected 1 do_hold shipment (%s), got %+v (err=%v)", shDO.ID, doList, err)
 	}
 
 	rdyList, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{Status: "ready_to_freeze"})
@@ -854,7 +856,7 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	}
 	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "DELIVERY_ORDER",
+		ActivityCode: "EXPENSES_ENTRY",
 		Status:       "BLOCKED",
 	}); err == nil {
 		t.Fatalf("expected error when BLOCKED without blockerReason")
@@ -880,7 +882,7 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	for _, st := range []string{"PENDING", "IN_PROGRESS", "BOGUS"} {
 		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 			ShipmentID:   sh.ID,
-			ActivityCode: "DELIVERY_ORDER",
+			ActivityCode: "EXPENSES_ENTRY",
 			Status:       st,
 		}); err == nil {
 			t.Fatalf("expected error when passing non-pinnable status %s without Unpin=true", st)
@@ -917,7 +919,7 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	}
 	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
 		ShipmentID:   sh.ID,
-		ActivityCode: "DELIVERY_ORDER",
+		ActivityCode: "EXPENSES_ENTRY",
 		Status:       "OPTIONAL",
 	}); err == nil {
 		t.Fatalf("expected viewer SetActivityStatus to fail PermDataWrite")
@@ -941,9 +943,6 @@ func TestRBACAndValidationErrors(t *testing.T) {
 	}
 	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{ShipmentID: sh.ID, OOCDate: "2026-11-15"}); err == nil {
 		t.Fatalf("expected viewer SaveStepBOEFinalCopy to fail PermDataWrite")
-	}
-	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{ShipmentID: sh.ID, DOStatus: "PENDING"}); err == nil {
-		t.Fatalf("expected viewer SaveStepFreightAndDO to fail PermDataWrite")
 	}
 	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{ShipmentID: sh.ID, ActionType: "DIRECT_DELIVER"}); err == nil {
 		t.Fatalf("expected viewer SaveStepDeliveryOrWarehouse to fail PermDataWrite")
@@ -1068,8 +1067,8 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	if state1.Shipment.ID != "SHP-001" {
 		t.Fatalf("expected first shipment ID SHP-001, got %q", state1.Shipment.ID)
 	}
-	if !strings.HasPrefix(state1.WorkflowID, "SCW-") || len(state1.Activities) != 12 {
-		t.Fatalf("expected workflow + 12 activities created, got wf=%q acts=%d", state1.WorkflowID, len(state1.Activities))
+	if !strings.HasPrefix(state1.WorkflowID, "SCW-") || len(state1.Activities) != 10 {
+		t.Fatalf("expected workflow + 10 activities created, got wf=%q acts=%d", state1.WorkflowID, len(state1.Activities))
 	}
 	if state1.Shipment.Status != "docs-rcvd" {
 		t.Fatalf("expected initial status docs-rcvd, got %q", state1.Shipment.Status)
@@ -1148,7 +1147,7 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("expected failed 1:1 link to leave second shipment clean, got boeId=%q boe=%+v", checkOther.Shipment.BOEID, checkOther.BOE)
 	}
 
-	// 4. Upload First Copy & Challan attachments, save duty payment, save Final Copy, save Freight/DO
+	// 4. Upload First Copy & Challan attachments, save duty payment, save Final Copy
 	attFirst, err := env.wiz.UploadBOEStageAttachment(
 		state1.Shipment.ID,
 		"FIRST_COPY",
@@ -1190,25 +1189,6 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	}
 	if got := findActivity(t, stateFinalBOE, "BOE_FINAL_COPY").Status; got != "IN_PROGRESS" {
 		t.Fatalf("expected BOE_FINAL_COPY == IN_PROGRESS before boe_calculations, got %s", got)
-	}
-
-	stateDO, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
-		ShipmentID:               state1.Shipment.ID,
-		FreightLinerChargeStatus: "PAID",
-		FreightLinerPaidDate:     "2026-11-07",
-		FreightLinerNotes:        "Liner wire cleared",
-		DOStatus:                 "RELEASED",
-		DONumber:                 "DO-E2E-101",
-		DOReleaseDate:            "2026-11-08",
-	})
-	if err != nil {
-		t.Fatalf("SaveStepFreightAndDO failed: %v", err)
-	}
-	if got := findActivity(t, stateDO, "FREIGHT_LINER_CHARGES").Status; got != "COMPLETED" {
-		t.Fatalf("expected FREIGHT_LINER_CHARGES == COMPLETED, got %s", got)
-	}
-	if got := findActivity(t, stateDO, "DELIVERY_ORDER").Status; got != "COMPLETED" {
-		t.Fatalf("expected DELIVERY_ORDER == COMPLETED, got %s", got)
 	}
 
 	// 5. Step 5 MOVE_TO_WAREHOUSE on zero-container shipment -> auto-provisions LOT-<id>-01 -> appears in WarehouseDwellReport
@@ -1330,9 +1310,6 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	if _, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{ShipmentID: state1.Shipment.ID, OOCDate: "2026-11-09"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
 		t.Fatalf("expected frozen error on SaveStepBOEFinalCopy, got %v", err)
 	}
-	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{ShipmentID: state1.Shipment.ID, DOStatus: "PENDING"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
-		t.Fatalf("expected frozen error on SaveStepFreightAndDO, got %v", err)
-	}
 	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{ShipmentID: state1.Shipment.ID, ActionType: "DIRECT_DELIVER"}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
 		t.Fatalf("expected frozen error on SaveStepDeliveryOrWarehouse, got %v", err)
 	}
@@ -1402,25 +1379,6 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("expected both %q and CONT-E2E-EXTRA in containers, got %+v", expectedLot, stateBL.Containers)
 	}
 
-	// Test partial SaveStepFreightAndDO (updating DO only preserves Freight, clearing optional field works)
-	stateDOOnly, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
-		ShipmentID: state1.Shipment.ID,
-		DOStatus:   "HOLD_CHARGES",
-		DONumber:   "",
-	})
-	if err != nil {
-		t.Fatalf("partial SaveStepFreightAndDO failed: %v", err)
-	}
-	if stateDOOnly.Shipment.FreightLinerChargeStatus != "PAID" || stateDOOnly.Shipment.FreightLinerNotes != "Liner wire cleared" {
-		t.Fatalf("expected FreightLiner fields preserved on DO-only update, got %+v", stateDOOnly.Shipment)
-	}
-	if stateDOOnly.Shipment.DOStatus != "HOLD_CHARGES" || stateDOOnly.Shipment.DONumber != "" {
-		t.Fatalf("expected DOStatus=HOLD_CHARGES and cleared DONumber, got %+v", stateDOOnly.Shipment)
-	}
-	if got := findActivity(t, stateDOOnly, "DELIVERY_ORDER").Status; got != "BLOCKED" {
-		t.Fatalf("expected DELIVERY_ORDER == BLOCKED on HOLD_CHARGES, got %s", got)
-	}
-
 	// Test SaveStepInvoiceHeader update preserves Step 2-4 fields
 	stateInvUpdated, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
 		ShipmentID:      state1.Shipment.ID,
@@ -1436,9 +1394,8 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("SaveStepInvoiceHeader update failed: %v", err)
 	}
 	if stateInvUpdated.Shipment.GoodsCategory != "Precision Machinery" || stateInvUpdated.Shipment.InvoiceValue != 4250.0 ||
-		stateInvUpdated.Shipment.BLAWBNumber != "HBL-E2E-101" || stateInvUpdated.Shipment.BOEID != stateBL.Shipment.BOEID ||
-		stateInvUpdated.Shipment.FreightLinerChargeStatus != "PAID" {
-		t.Fatalf("expected SaveStepInvoiceHeader update to preserve BL/BOE/Freight fields, got %+v", stateInvUpdated.Shipment)
+		stateInvUpdated.Shipment.BLAWBNumber != "HBL-E2E-101" || stateInvUpdated.Shipment.BOEID != stateBL.Shipment.BOEID {
+		t.Fatalf("expected SaveStepInvoiceHeader update to preserve BL/BOE fields, got %+v", stateInvUpdated.Shipment)
 	}
 
 	// Upload FINAL_COPY attachment via DataURL prefix
@@ -1503,13 +1460,6 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		stateOther.Shipment.ID, prevBOEID, sup.SupplierName,
 	); err != nil {
 		t.Fatalf("insert boe_calculations other: %v", err)
-	}
-	if _, err := env.wiz.SaveStepFreightAndDO(models.SaveWizardFreightAndDORequest{
-		ShipmentID:               stateOther.Shipment.ID,
-		FreightLinerChargeStatus: "NOT_REQUIRED",
-		DOStatus:                 "NOT_REQUIRED",
-	}); err != nil {
-		t.Fatalf("SaveStepFreightAndDO other: %v", err)
 	}
 	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
 		ShipmentID:     stateOther.Shipment.ID,

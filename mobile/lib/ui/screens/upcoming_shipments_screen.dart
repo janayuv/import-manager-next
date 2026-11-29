@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../database/db_helper.dart';
 import '../../models/shipment.dart';
 import '../../services/company_service.dart';
+import '../widgets/app_state_view.dart';
 import '../widgets/shipment_card.dart';
 import '../widgets/shipment_detail_sheet.dart';
 import '../widgets/company_switcher_badge.dart';
@@ -18,6 +20,7 @@ class UpcomingShipmentsScreen extends StatefulWidget {
 class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   List<Shipment> _shipments = [];
   bool _loading = true;
+  String? _errorMessage;
   String _searchQuery = '';
   String _selectedStatus = 'all';
   late final TextEditingController _searchController;
@@ -67,7 +70,10 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   }
 
   Future<void> _loadShipments() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
     try {
       final list = await DBHelper.instance.getUpcomingShipments(
         search: _searchQuery,
@@ -80,6 +86,11 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading upcoming shipments: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not load upcoming shipments. Pull down or tap Retry.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -87,6 +98,7 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
     final inTransitCount = _shipments.where((s) => s.status.toLowerCase() == 'in-transit').length;
     final customsCount = _shipments.where((s) => s.status.toLowerCase() == 'customs-clearance').length;
 
@@ -104,30 +116,31 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
           children: [
             // KPI Summary Counters
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
               child: Row(
                 children: [
                   _buildCounterCard('Total Active', '${_shipments.length}', AppColors.accent),
-                  const SizedBox(width: 8),
-                  _buildCounterCard('In Transit', '$inTransitCount', AppColors.inTransit),
-                  const SizedBox(width: 8),
-                  _buildCounterCard('Customs', '$customsCount', AppColors.customsClearance),
+                  const SizedBox(width: AppSpacing.sm),
+                  _buildCounterCard('In Transit', '$inTransitCount', sem.info),
+                  const SizedBox(width: AppSpacing.sm),
+                  _buildCounterCard('Customs', '$customsCount', AppColors.customsClearanceLight),
                 ],
               ),
             ),
 
             // Search Bar
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
               child: TextField(
                 controller: _searchController,
                 onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: 'Search by Invoice, Supplier, Vessel...',
-                  prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF94A3B8)),
+                  prefixIcon: Icon(Icons.search, size: AppIconSizes.md, color: sem.mutedText),
                   suffixIcon: _searchQuery.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear, size: AppIconSizes.md),
                           onPressed: () {
                             _debounceTimer?.cancel();
                             _searchController.clear();
@@ -142,32 +155,32 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
 
             // Filter Chips
             SizedBox(
-              height: 38,
+              height: 40,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
                 itemCount: _statusFilters.length,
                 itemBuilder: (context, index) {
                   final filter = _statusFilters[index];
                   final isSelected = _selectedStatus == filter['value'];
                   return Padding(
-                    padding: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.only(right: AppSpacing.sm),
                     child: ChoiceChip(
                       label: Text(
                         filter['label']!,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                          color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                          color: isSelected ? Colors.white : sem.mutedText,
                         ),
                       ),
                       selected: isSelected,
                       selectedColor: AppColors.primary,
-                      backgroundColor: Theme.of(context).cardColor,
+                      backgroundColor: sem.cardBackground,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(AppSpacing.sm),
                         side: BorderSide(
-                          color: isSelected ? AppColors.primary : AppColors.darkBorder,
+                          color: isSelected ? AppColors.primary : sem.border,
                         ),
                       ),
                       onSelected: (selected) {
@@ -181,37 +194,64 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
                 },
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.sm),
 
-            // Shipments List
+            // Shipments List / Grid
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _shipments.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.inventory_2_outlined, size: 48, color: Colors.grey.withAlpha(120)),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'No upcoming shipments found',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                              ),
-                            ],
-                          ),
+                  ? const AppLoadingView(message: 'Loading upcoming shipments...')
+                  : _errorMessage != null
+                      ? AppErrorView(
+                          title: 'Shipments Unavailable',
+                          message: _errorMessage!,
+                          onRetry: _loadShipments,
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          itemCount: _shipments.length,
-                          itemBuilder: (context, index) {
-                            final item = _shipments[index];
-                            return ShipmentCard(
-                              shipment: item,
-                              onTap: () => ShipmentDetailSheet.show(context, item),
-                            );
-                          },
-                        ),
+                      : _shipments.isEmpty
+                          ? const AppEmptyView(
+                              icon: Icons.inventory_2_outlined,
+                              title: 'No upcoming shipments found',
+                              subtitle: 'Try clearing your search or selecting All Active.',
+                            )
+                          : LayoutBuilder(
+                              builder: (context, constraints) {
+                                if (constraints.maxWidth >= AppBreakpoints.tablet) {
+                                  final cols = constraints.maxWidth >= AppBreakpoints.desktop ? 3 : 2;
+                                  return GridView.builder(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      AppSpacing.sm,
+                                      0,
+                                      AppSpacing.sm,
+                                      AppSpacing.xl,
+                                    ),
+                                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: cols,
+                                      mainAxisSpacing: 4,
+                                      crossAxisSpacing: 4,
+                                      mainAxisExtent: 235,
+                                    ),
+                                    itemCount: _shipments.length,
+                                    itemBuilder: (context, index) {
+                                      final item = _shipments[index];
+                                      return ShipmentCard(
+                                        shipment: item,
+                                        onTap: () => ShipmentDetailSheet.show(context, item),
+                                      );
+                                    },
+                                  );
+                                }
+                                return ListView.builder(
+                                  padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                                  itemCount: _shipments.length,
+                                  itemBuilder: (context, index) {
+                                    final item = _shipments[index];
+                                    return ShipmentCard(
+                                      shipment: item,
+                                      onTap: () => ShipmentDetailSheet.show(context, item),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
             ),
           ],
         ),
@@ -220,29 +260,28 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   }
 
   Widget _buildCounterCard(String title, String count, Color color) {
+    final sem = AppSemanticColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
+
     return Expanded(
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.darkBorder),
+          color: sem.cardBackground,
+          borderRadius: BorderRadius.circular(AppSpacing.controlRadius),
+          border: Border.all(color: sem.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               title,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+              style: textTheme.labelSmall?.copyWith(color: sem.mutedText),
             ),
             const SizedBox(height: 3),
             Text(
               count,
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
+              style: textTheme.titleLarge?.copyWith(color: color),
             ),
           ],
         ),

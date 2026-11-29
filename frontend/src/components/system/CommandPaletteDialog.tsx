@@ -2,6 +2,8 @@ import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpCircle,
+  Award,
+  BadgePercent,
   BarChart3,
   Bot,
   Box,
@@ -201,6 +203,24 @@ export function CommandPaletteDialog({
         icon: History,
         keywords: ['trend', 'price history', 'traceability', 'part lookup'],
         action: () => nav('/part-analysis'),
+      },
+      {
+        id: 'nav-rodtep',
+        title: 'RoDTEP Scrips',
+        subtitle: 'Manage RoDTEP e-scrips, BOE allocations, and ICEGATE reconciliations',
+        category: 'Customs & ERP',
+        icon: Award,
+        keywords: ['rodtep', 'scrip', 'duty credit', 'icegate'],
+        action: () => nav('/rodtep'),
+      },
+      {
+        id: 'nav-cepa-savings',
+        title: 'CEPA Savings Details',
+        subtitle: 'Preferential duty savings (BCD + SWS), COO compliance & FTA audit',
+        category: 'Customs & ERP',
+        icon: BadgePercent,
+        keywords: ['cepa', 'fta', 'savings', 'coo', 'certificate of origin', 'preferential'],
+        action: () => nav('/cepa-savings'),
       },
 
       // Tools & Actions

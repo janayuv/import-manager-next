@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 
 class StatusBadge extends StatelessWidget {
   final String status;
@@ -9,62 +10,64 @@ class StatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final st = status.toLowerCase().trim();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     Color bg;
     Color fg;
     String label = status;
 
     switch (st) {
       case 'in-transit':
-        bg = AppColors.inTransit.withAlpha(40);
-        fg = AppColors.inTransit;
+        fg = sem.info;
+        bg = sem.infoBg;
         label = 'IN TRANSIT';
         break;
       case 'customs-clearance':
-        bg = AppColors.customsClearance.withAlpha(40);
-        fg = AppColors.customsClearance;
+        fg = isDark ? AppColors.customsClearanceLight : AppColors.customsClearance;
+        bg = fg.withAlpha(isDark ? 40 : 24);
         label = 'CUSTOMS CLEARANCE';
         break;
       case 'ready-dly':
       case 'ready-delivery':
-        bg = AppColors.readyDelivery.withAlpha(40);
-        fg = AppColors.readyDelivery;
+        fg = sem.warning;
+        bg = sem.warningBg;
         label = 'READY DELIVERY';
         break;
       case 'docs-rcvd':
       case 'docu-received':
-        bg = AppColors.docsReceived.withAlpha(40);
-        fg = const Color(0xFF94A3B8);
+        fg = sem.mutedText;
+        bg = sem.mutedText.withAlpha(isDark ? 40 : 22);
         label = 'DOCS RECEIVED';
         break;
       case 'in-warehouse':
-        bg = Colors.teal.withAlpha(40);
-        fg = Colors.tealAccent;
+        fg = isDark ? Colors.tealAccent : const Color(0xFF0F766E);
+        bg = fg.withAlpha(isDark ? 40 : 24);
         label = 'IN WAREHOUSE';
         break;
       case 'delivered':
       case 'completed':
-        bg = AppColors.delivered.withAlpha(40);
-        fg = AppColors.delivered;
+        fg = sem.success;
+        bg = sem.successBg;
         label = 'DELIVERED';
         break;
       case 'cancelled':
-        bg = AppColors.delayed.withAlpha(40);
-        fg = AppColors.delayed;
+        fg = sem.danger;
+        bg = sem.dangerBg;
         label = 'CANCELLED';
         break;
       case 'finalized':
-        bg = AppColors.primary.withAlpha(40);
-        fg = AppColors.primaryLight;
+        fg = sem.accentText;
+        bg = fg.withAlpha(isDark ? 40 : 24);
         label = 'FINALIZED';
         break;
       case 'draft':
-        bg = Colors.orange.withAlpha(40);
-        fg = Colors.orangeAccent;
+        fg = isDark ? Colors.orangeAccent : const Color(0xFFC2410C);
+        bg = fg.withAlpha(isDark ? 40 : 24);
         label = 'DRAFT';
         break;
       default:
-        bg = Colors.grey.withAlpha(40);
-        fg = Colors.grey;
+        fg = sem.mutedText;
+        bg = sem.mutedText.withAlpha(isDark ? 40 : 22);
         label = status.toUpperCase();
     }
 
@@ -72,8 +75,8 @@ class StatusBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: fg.withAlpha(80), width: 0.8),
+        borderRadius: BorderRadius.circular(AppSpacing.badgeRadius),
+        border: Border.all(color: fg.withAlpha(isDark ? 90 : 75), width: 0.8),
       ),
       child: Text(
         label,

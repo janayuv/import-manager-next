@@ -43,7 +43,9 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { SkeletonCard, SkeletonChart } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
+import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
+import { PageHeader } from '@/components/ui/page-header';
+import { ErrorState, StatusBanner } from '@/components/ui/state-view';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   dashboardService,
@@ -107,60 +109,59 @@ export function DashboardPage() {
   const k = overview?.kpis;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">ERP Executive Dashboard</h1>
-          <p className="text-sm text-muted-foreground">
-            Real-time operational analytics sourced directly from encrypted SQLite records.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={financialYear} onValueChange={setFinancialYear}>
-            <SelectTrigger className="w-40" aria-label="Financial Year">
-              <SelectValue placeholder="All FYs" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Financial Years</SelectItem>
-              {(overview?.availableFys ?? []).map((fy) => (
-                <SelectItem key={fy} value={fy}>
-                  FY {fy}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" onClick={() => void load(true)} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh Live
-          </Button>
-          {canRebuild && (
-            <Button variant="outline" onClick={() => void handleRebuildSnapshot()}>
-              <DatabaseBackup className="h-4 w-4" />
-              Rebuild Snapshot
+    <div className="ui-page-stack">
+      <PageHeader
+        title="ERP Executive Dashboard"
+        description="Real-time operational analytics sourced directly from encrypted SQLite records."
+        actions={
+          <>
+            <Select value={financialYear} onValueChange={setFinancialYear}>
+              <SelectTrigger className="w-40" aria-label="Financial Year">
+                <SelectValue placeholder="All FYs" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Financial Years</SelectItem>
+                {(overview?.availableFys ?? []).map((fy) => (
+                  <SelectItem key={fy} value={fy}>
+                    FY {fy}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" onClick={() => void load(true)} disabled={loading}>
+              <RefreshCw
+                strokeWidth={ICON_STROKE_WIDTH}
+                className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}
+              />
+              Refresh Live
             </Button>
-          )}
-        </div>
-      </div>
+            {canRebuild && (
+              <Button variant="outline" onClick={() => void handleRebuildSnapshot()}>
+                <DatabaseBackup strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4" />
+                Rebuild Snapshot
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {error && (
-        <Card className="border-destructive">
-          <CardHeader>
-            <CardTitle className="text-destructive">Dashboard Query Error</CardTitle>
-            <CardDescription>{error}</CardDescription>
-          </CardHeader>
-        </Card>
+        <ErrorState
+          title="Dashboard Query Error"
+          message={error}
+          onRetry={() => void load(true)}
+        />
       )}
 
       {loading && !overview && (
         <div className="space-y-6">
-          <div className="grid gap-4 md:grid-cols-4">
+          <div className="ui-grid-cards">
             <SkeletonCard />
             <SkeletonCard />
             <SkeletonCard />
             <SkeletonCard />
           </div>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="ui-grid-panels">
             <SkeletonChart />
             <SkeletonChart />
           </div>
@@ -179,60 +180,44 @@ export function DashboardPage() {
 
           {/* Backup Reliability & Disaster Recovery Safety Status */}
           {backupHealth && (
-            <div
-              className={cn(
-                'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs shadow-xs transition-colors',
+            <StatusBanner
+              variant={
                 backupHealth.status === 'HEALTHY'
-                  ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-900 dark:text-emerald-200'
+                  ? 'success'
                   : backupHealth.status === 'WARNING'
-                  ? 'border-amber-500/40 bg-amber-500/5 text-amber-900 dark:text-amber-200'
-                  : 'border-destructive/50 bg-destructive/5 text-destructive dark:text-red-300',
-              )}
-            >
-              <div className="flex items-center gap-2.5">
-                <DatabaseBackup
-                  className={cn(
-                    'h-5 w-5 shrink-0',
-                    backupHealth.status === 'HEALTHY'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : backupHealth.status === 'WARNING'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-destructive',
-                  )}
-                />
-                <div>
-                  <div className="flex items-center gap-2 font-medium">
-                    <Badge
-                      variant={
-                        backupHealth.status === 'HEALTHY'
-                          ? 'success'
-                          : backupHealth.status === 'WARNING'
-                          ? 'warning'
-                          : 'destructive'
-                      }
-                      className="text-[10px] uppercase font-semibold"
-                    >
-                      {backupHealth.status} BACKUPS
-                    </Badge>
-                    <span>{backupHealth.message}</span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] opacity-80">
-                    Latest verified point: {backupHealth.lastBackupTime || 'None recorded'} • Verified points: {backupHealth.verifiedBackups} / {backupHealth.totalBackups} • Protected from deletion
-                  </div>
+                  ? 'warning'
+                  : 'destructive'
+              }
+              icon={DatabaseBackup}
+              className="py-2.5 text-xs"
+              title={
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      backupHealth.status === 'HEALTHY'
+                        ? 'success'
+                        : backupHealth.status === 'WARNING'
+                        ? 'warning'
+                        : 'destructive'
+                    }
+                    className="text-[10px] uppercase font-semibold"
+                  >
+                    {backupHealth.status} BACKUPS
+                  </Badge>
+                  <span>{backupHealth.message}</span>
                 </div>
-              </div>
-              <div className="flex items-center gap-2">
+              }
+              description={`Latest verified point: ${backupHealth.lastBackupTime || 'None recorded'} • Verified points: ${backupHealth.verifiedBackups} / ${backupHealth.totalBackups} • Protected from deletion`}
+              action={
                 <Button size="sm" variant="outline" className="h-7 text-xs bg-background/80" asChild>
-                  <Link to="/database">
-                    Backups Console
-                  </Link>
+                  <Link to="/database">Backups Console</Link>
                 </Button>
-              </div>
-            </div>
+              }
+            />
           )}
 
           {/* 8 Primary KPI Cards */}
-          <div className="grid gap-4 md:grid-cols-4">
+          <div className="ui-grid-cards">
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardDescription>Suppliers (Active / Total)</CardDescription>

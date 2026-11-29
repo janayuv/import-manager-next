@@ -1,6 +1,12 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:import_manager_mobile/constants/app_design_system.dart';
+import 'package:import_manager_mobile/constants/app_theme.dart';
 import 'package:import_manager_mobile/main.dart';
+import 'package:import_manager_mobile/ui/screens/main_navigation_shell.dart';
+import 'package:import_manager_mobile/ui/widgets/app_state_view.dart';
+import 'package:import_manager_mobile/ui/widgets/status_badge.dart';
 
 void main() {
   setUpAll(() {
@@ -12,5 +18,94 @@ void main() {
     await tester.pumpWidget(const ImportManagerMobileApp());
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Upcoming Shipments'), findsOneWidget);
+  });
+
+  testWidgets('Light and dark themes provide AppSemanticColors and contrast-safe StatusBadge',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        darkTheme: AppTheme.darkTheme,
+        themeMode: ThemeMode.light,
+        home: Builder(
+          builder: (context) {
+            final sem = AppSemanticColors.of(context);
+            return Scaffold(
+              body: Column(
+                children: [
+                  Text('Muted', style: TextStyle(color: sem.mutedText)),
+                  const StatusBadge(status: 'in-transit'),
+                  const StatusBadge(status: 'delivered'),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+
+    expect(find.text('IN TRANSIT'), findsOneWidget);
+    expect(find.text('DELIVERED'), findsOneWidget);
+  });
+
+  testWidgets('AppErrorView invokes retry callback and AppEmptyView renders message',
+      (WidgetTester tester) async {
+    var retried = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: Scaffold(
+          body: Column(
+            children: [
+              AppErrorView(
+                message: 'Database read failed',
+                onRetry: () => retried = true,
+              ),
+              const AppEmptyView(
+                icon: Icons.inbox_outlined,
+                title: 'No items',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Database read failed'), findsOneWidget);
+    expect(find.text('No items'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(retried, isTrue);
+  });
+
+  testWidgets('MainNavigationShell switches between NavigationBar and NavigationRail by width',
+      (WidgetTester tester) async {
+    // Phone width (< 640) -> bottom NavigationBar
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const MainNavigationShell(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+
+    // Tablet width (>= 640) -> NavigationRail
+    tester.view.physicalSize = const Size(800, 900);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const MainNavigationShell(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
   });
 }

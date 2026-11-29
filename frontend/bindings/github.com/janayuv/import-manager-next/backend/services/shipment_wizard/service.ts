@@ -39,7 +39,7 @@ export function GetFreezeReadiness(shipmentID: string): $CancellablePromise<mode
 }
 
 /**
- * GetWizardState lazily provisions the shipment's workflow & 12 activity rows (if missing),
+ * GetWizardState lazily provisions the shipment's workflow & 10 activity rows (if missing),
  * hydrates canonical ERP domain records, reconciles derived status with pinned overrides,
  * and returns the full ShipmentWizardState.
  */
@@ -104,15 +104,6 @@ export function SaveStepDeliveryOrWarehouse(req: models$0.SaveWizardDeliveryRequ
  */
 export function SaveStepDutyPayment(req: models$0.SaveWizardDutyPaymentRequest): $CancellablePromise<models$0.ShipmentWizardState> {
     return $Call.ByID(3001632137, req).then(($result: any) => {
-        return $$createType0($result);
-    });
-}
-
-/**
- * SaveStepFreightAndDO updates Milestone 4 Freight/Liner charges and Delivery Order (DO) tracking on shipments.
- */
-export function SaveStepFreightAndDO(req: models$0.SaveWizardFreightAndDORequest): $CancellablePromise<models$0.ShipmentWizardState> {
-    return $Call.ByID(898010240, req).then(($result: any) => {
         return $$createType0($result);
     });
 }

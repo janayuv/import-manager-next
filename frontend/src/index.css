@@ -3,6 +3,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -17,12 +20,28 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-destructive-border: var(--destructive-border);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-success-subtle: var(--success-subtle);
+  --color-success-border: var(--success-border);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-border: var(--warning-border);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-info-subtle: var(--info-subtle);
+  --color-info-border: var(--info-border);
+  --color-surface-elevated: var(--surface-elevated);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
 }
 
 :root {
@@ -30,18 +49,33 @@
   --foreground: hsl(222.2 84% 4.9%);
   --card: hsl(0 0% 100%);
   --card-foreground: hsl(222.2 84% 4.9%);
+  --surface-elevated: hsl(210 33% 96%);
   --primary: hsl(221.2 83.2% 53.3%);
   --primary-foreground: hsl(210 40% 98%);
   --secondary: hsl(210 40% 96.1%);
   --secondary-foreground: hsl(222.2 47.4% 11.2%);
   --muted: hsl(210 40% 96.1%);
-  --muted-foreground: hsl(215.4 16.3% 46.9%);
-  --accent: hsl(210 40% 96.1%);
+  --muted-foreground: hsl(215.4 16.3% 42%);
+  --accent: hsl(210 40% 94.5%);
   --accent-foreground: hsl(222.2 47.4% 11.2%);
-  --destructive: hsl(0 84.2% 60.2%);
+  --destructive: hsl(0 74% 48%);
   --destructive-foreground: hsl(210 40% 98%);
-  --border: hsl(214.3 31.8% 91.4%);
-  --input: hsl(214.3 31.8% 91.4%);
+  --destructive-subtle: hsl(0 86% 96%);
+  --destructive-border: hsl(0 72% 84%);
+  --success: hsl(158 76% 32%);
+  --success-foreground: hsl(0 0% 100%);
+  --success-subtle: hsl(152 76% 95%);
+  --success-border: hsl(152 55% 78%);
+  --warning: hsl(36 90% 34%);
+  --warning-foreground: hsl(0 0% 100%);
+  --warning-subtle: hsl(45 96% 94%);
+  --warning-border: hsl(42 84% 74%);
+  --info: hsl(201 86% 38%);
+  --info-foreground: hsl(0 0% 100%);
+  --info-subtle: hsl(201 90% 95%);
+  --info-border: hsl(201 75% 80%);
+  --border: hsl(214.3 31.8% 88%);
+  --input: hsl(214.3 31.8% 88%);
   --ring: hsl(221.2 83.2% 53.3%);
   --radius: 0.5rem;
 }
@@ -49,21 +83,36 @@
 .dark {
   --background: hsl(222.2 84% 4.9%);
   --foreground: hsl(210 40% 98%);
-  --card: hsl(222.2 84% 6.5%);
+  --card: hsl(222.2 60% 7.5%);
   --card-foreground: hsl(210 40% 98%);
+  --surface-elevated: hsl(222 47% 11%);
   --primary: hsl(217.2 91.2% 59.8%);
   --primary-foreground: hsl(222.2 47.4% 11.2%);
   --secondary: hsl(217.2 32.6% 17.5%);
   --secondary-foreground: hsl(210 40% 98%);
   --muted: hsl(217.2 32.6% 17.5%);
-  --muted-foreground: hsl(215 20.2% 65.1%);
-  --accent: hsl(217.2 32.6% 17.5%);
+  --muted-foreground: hsl(215 20.2% 68%);
+  --accent: hsl(217.2 32.6% 19%);
   --accent-foreground: hsl(210 40% 98%);
-  --destructive: hsl(0 62.8% 45.6%);
+  --destructive: hsl(0 72% 56%);
   --destructive-foreground: hsl(210 40% 98%);
-  --border: hsl(217.2 32.6% 17.5%);
-  --input: hsl(217.2 32.6% 17.5%);
-  --ring: hsl(224.3 76.3% 48%);
+  --destructive-subtle: hsl(0 55% 15%);
+  --destructive-border: hsl(0 55% 32%);
+  --success: hsl(158 68% 52%);
+  --success-foreground: hsl(158 80% 8%);
+  --success-subtle: hsl(158 55% 13%);
+  --success-border: hsl(158 50% 28%);
+  --warning: hsl(42 92% 60%);
+  --warning-foreground: hsl(36 80% 10%);
+  --warning-subtle: hsl(38 55% 14%);
+  --warning-border: hsl(38 55% 30%);
+  --info: hsl(199 88% 60%);
+  --info-foreground: hsl(201 80% 10%);
+  --info-subtle: hsl(201 55% 14%);
+  --info-border: hsl(201 55% 30%);
+  --border: hsl(217.2 32.6% 19%);
+  --input: hsl(217.2 32.6% 22%);
+  --ring: hsl(217.2 91.2% 59.8%);
 }
 
 [data-theme="steel"] {
@@ -71,14 +120,31 @@
   --foreground: hsl(215 35% 12%);
   --card: hsl(210 20% 99%);
   --card-foreground: hsl(215 35% 12%);
+  --surface-elevated: hsl(214 22% 93%);
   --primary: hsl(213 56% 42%);
   --primary-foreground: hsl(210 40% 98%);
   --secondary: hsl(214 20% 91%);
   --secondary-foreground: hsl(215 30% 18%);
   --muted: hsl(214 20% 91%);
-  --muted-foreground: hsl(215 16% 44%);
+  --muted-foreground: hsl(215 16% 40%);
   --accent: hsl(214 22% 89%);
   --accent-foreground: hsl(215 30% 18%);
+  --destructive: hsl(0 72% 46%);
+  --destructive-foreground: hsl(210 40% 98%);
+  --destructive-subtle: hsl(0 82% 96%);
+  --destructive-border: hsl(0 68% 84%);
+  --success: hsl(158 70% 31%);
+  --success-foreground: hsl(0 0% 100%);
+  --success-subtle: hsl(152 64% 94%);
+  --success-border: hsl(152 46% 78%);
+  --warning: hsl(36 86% 33%);
+  --warning-foreground: hsl(0 0% 100%);
+  --warning-subtle: hsl(44 90% 93%);
+  --warning-border: hsl(40 76% 74%);
+  --info: hsl(206 76% 38%);
+  --info-foreground: hsl(0 0% 100%);
+  --info-subtle: hsl(206 80% 94%);
+  --info-border: hsl(206 64% 80%);
   --border: hsl(214 22% 85%);
   --input: hsl(214 22% 85%);
   --ring: hsl(213 56% 42%);
@@ -89,15 +155,105 @@
   --foreground: hsl(210 25% 94%);
   --card: hsl(215 26% 11%);
   --card-foreground: hsl(210 25% 94%);
+  --surface-elevated: hsl(215 24% 15%);
   --primary: hsl(207 75% 58%);
   --primary-foreground: hsl(215 35% 10%);
   --secondary: hsl(215 22% 18%);
   --secondary-foreground: hsl(210 25% 94%);
   --muted: hsl(215 22% 18%);
-  --muted-foreground: hsl(215 16% 64%);
+  --muted-foreground: hsl(215 16% 68%);
   --accent: hsl(215 22% 20%);
   --accent-foreground: hsl(210 25% 94%);
+  --destructive: hsl(0 72% 58%);
+  --destructive-foreground: hsl(210 40% 98%);
+  --destructive-subtle: hsl(0 45% 15%);
+  --destructive-border: hsl(0 48% 32%);
+  --success: hsl(158 62% 54%);
+  --success-foreground: hsl(158 80% 8%);
+  --success-subtle: hsl(158 45% 14%);
+  --success-border: hsl(158 45% 28%);
+  --warning: hsl(42 88% 62%);
+  --warning-foreground: hsl(36 80% 10%);
+  --warning-subtle: hsl(38 45% 14%);
+  --warning-border: hsl(38 45% 30%);
+  --info: hsl(204 82% 62%);
+  --info-foreground: hsl(204 80% 10%);
+  --info-subtle: hsl(204 45% 14%);
+  --info-border: hsl(204 45% 30%);
   --border: hsl(215 22% 20%);
-  --input: hsl(215 22% 20%);
+  --input: hsl(215 22% 22%);
   --ring: hsl(207 75% 58%);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  /* Consistent accessible focus outline across native and Radix controls */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Typography hierarchy */
+  .ui-page-title {
+    @apply text-xl sm:text-2xl font-bold tracking-tight text-foreground;
+  }
+
+  .ui-page-subtitle {
+    @apply text-sm text-muted-foreground leading-relaxed;
+  }
+
+  .ui-section-title {
+    @apply text-base font-semibold tracking-tight text-foreground;
+  }
+
+  .ui-kpi-value {
+    @apply text-2xl font-bold tracking-tight text-foreground tabular-nums;
+  }
+
+  .ui-overline {
+    @apply text-[11px] font-semibold uppercase tracking-wider text-muted-foreground;
+  }
+
+  /* Consistent page layout grid & spacing */
+  .ui-page-stack {
+    @apply space-y-6;
+  }
+
+  .ui-grid-cards {
+    @apply grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4;
+  }
+
+  .ui-grid-panels {
+    @apply grid grid-cols-1 gap-4 lg:grid-cols-2;
+  }
+}
+
+/* Ensure touch-friendly tap targets on touchscreens / coarse pointers */
+@media (pointer: coarse) {
+  .ui-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

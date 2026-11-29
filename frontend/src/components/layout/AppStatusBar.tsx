@@ -33,7 +33,7 @@ export function AppStatusBar({
           className="flex items-center gap-1.5 font-medium text-foreground hover:text-primary transition-colors cursor-default"
           title="SQLCipher AES-256 GCM authenticated full-database encryption active"
         >
-          <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+          <Lock className="h-3.5 w-3.5 text-success" strokeWidth={1.75} />
           <span>SQLCipher AES-256</span>
         </div>
 
@@ -57,7 +57,7 @@ export function AppStatusBar({
           className="hidden md:inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
           title="Open Landed Cost 'What-If' Sensitivity Simulator"
         >
-          <Calculator className="h-3 w-3 text-primary" />
+          <Calculator className="h-3.5 w-3.5 text-primary" strokeWidth={1.75} />
           <span>Duty Simulator</span>
         </button>
 
@@ -69,7 +69,7 @@ export function AppStatusBar({
           className="inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
           title="Open Command Palette (Ctrl+K)"
         >
-          <Command className="h-3 w-3" />
+          <Command className="h-3.5 w-3.5" strokeWidth={1.75} />
           <span>Commands (Ctrl+K)</span>
         </button>
 
@@ -82,7 +82,7 @@ export function AppStatusBar({
           title="Open Keyboard Shortcuts (?)"
           aria-label="Keyboard Shortcuts"
         >
-          <HelpCircle className="h-3 w-3" />
+          <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
           <span>Shortcuts (?)</span>
         </button>
       </div>

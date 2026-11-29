@@ -244,6 +244,9 @@ describe('Stage 3 Auth & Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }));
     expect(screen.getByRole('complementary', { name: 'Sidebar' })).toHaveAttribute('data-collapsed', 'false');
     expect(screen.getByText('Core Operations')).toBeInTheDocument();
+    expect(screen.getByText('RoDTEP & CEPA')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'CEPA Savings Details' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Dark mode' }));
     await waitFor(() => {

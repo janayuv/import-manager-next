@@ -38,7 +38,7 @@ var canonicalMilestones = []milestoneDef{
 	{Key: models.WizardMilestoneReceivedInvoice, Title: "Received Invoice", StepNumber: 1},
 	{Key: models.WizardMilestoneBLAWB, Title: "BL / AWB Details", StepNumber: 2},
 	{Key: models.WizardMilestoneBOEFirstCopy, Title: "BOE First Copy", StepNumber: 3},
-	{Key: models.WizardMilestoneBOEFinalCopy, Title: "BOE Final Copy & DO", StepNumber: 4},
+	{Key: models.WizardMilestoneBOEFinalCopy, Title: "BOE Final Copy", StepNumber: 4},
 	{Key: models.WizardMilestoneDeliveryWarehouse, Title: "Delivery / Warehouse", StepNumber: 5},
 	{Key: models.WizardMilestoneExpenses, Title: "Expenses Entry", StepNumber: 6},
 	{Key: models.WizardMilestoneFreeze, Title: "All Done — Freeze", StepNumber: 7},
@@ -52,8 +52,6 @@ var canonicalActivities = []activityDef{
 	{Code: models.WizardActivityBOEFirstCopy, MilestoneKey: models.WizardMilestoneBOEFirstCopy, Label: "BOE First Copy Filing"},
 	{Code: models.WizardActivityCustomsDutyPayment, MilestoneKey: models.WizardMilestoneBOEFirstCopy, Label: "Customs Duty Payment"},
 	{Code: models.WizardActivityBOEFinalCopy, MilestoneKey: models.WizardMilestoneBOEFinalCopy, Label: "BOE Final Copy & Duty Calculation"},
-	{Code: models.WizardActivityFreightLinerCharges, MilestoneKey: models.WizardMilestoneBOEFinalCopy, Label: "Freight & Liner Charges"},
-	{Code: models.WizardActivityDeliveryOrder, MilestoneKey: models.WizardMilestoneBOEFinalCopy, Label: "Delivery Order (DO)"},
 	{Code: models.WizardActivityCargoRoutingAndDelivery, MilestoneKey: models.WizardMilestoneDeliveryWarehouse, Label: "Cargo Routing & Delivery"},
 	{Code: models.WizardActivityExpensesEntry, MilestoneKey: models.WizardMilestoneExpenses, Label: "Expenses Entry"},
 	{Code: models.WizardActivityShipmentFreeze, MilestoneKey: models.WizardMilestoneFreeze, Label: "Freeze Shipment"},
@@ -282,39 +280,37 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 		}
 
 		summary := models.ShipmentWizardSummary{
-			ShipmentID:               sh.ID,
-			WorkflowID:               wf.ID,
-			SupplierID:               sh.SupplierID,
-			SupplierName:             sh.SupplierName,
-			InvoiceNumber:            sh.InvoiceNumber,
-			InvoiceDate:              sh.InvoiceDate,
-			InvoiceValue:             sh.InvoiceValue,
-			InvoiceCurrency:          sh.InvoiceCurrency,
-			ShipmentStatus:           sh.Status,
-			CurrentStepKey:           currentStep,
-			OverallStatus:            overallStatus,
-			CompletedCount:           completedCount,
-			OptionalCount:            optionalCount,
-			BlockedCount:             blockedCount,
-			PendingCount:             pendingCount,
-			InProgressCount:          inProgressCount,
-			TotalTrackedCount:        totalTracked,
-			CompletionPercent:        completionPct,
-			CompletedMilestones:      completedMilestones,
-			TotalMilestones:          len(canonicalMilestones),
-			BENumber:                 beNumber,
-			BOEStage:                 boeStage,
-			DOStatus:                 sh.DOStatus,
-			FreightLinerChargeStatus: sh.FreightLinerChargeStatus,
-			InWarehouse:              inWarehouse,
-			IsFrozen:                 sh.IsFrozen,
-			LastSyncedAt:             wf.LastSyncedAt,
+			ShipmentID:          sh.ID,
+			WorkflowID:          wf.ID,
+			SupplierID:          sh.SupplierID,
+			SupplierName:        sh.SupplierName,
+			InvoiceNumber:       sh.InvoiceNumber,
+			InvoiceDate:         sh.InvoiceDate,
+			InvoiceValue:        sh.InvoiceValue,
+			InvoiceCurrency:     sh.InvoiceCurrency,
+			ShipmentStatus:      sh.Status,
+			CurrentStepKey:      currentStep,
+			OverallStatus:       overallStatus,
+			CompletedCount:      completedCount,
+			OptionalCount:       optionalCount,
+			BlockedCount:        blockedCount,
+			PendingCount:        pendingCount,
+			InProgressCount:     inProgressCount,
+			TotalTrackedCount:   totalTracked,
+			CompletionPercent:   completionPct,
+			CompletedMilestones: completedMilestones,
+			TotalMilestones:     len(canonicalMilestones),
+			BENumber:            beNumber,
+			BOEStage:            boeStage,
+			InWarehouse:         inWarehouse,
+			IsFrozen:            sh.IsFrozen,
+			LastSyncedAt:        wf.LastSyncedAt,
 		}
 
 		if searchLower != "" && !matchesWizardSearch(summary, sh, searchLower) {
 			continue
 		}
-		if !matchesQueueFilter(summary, reconciled, statusFilter) {
+		if !matchesQueueFilter(summary, statusFilter) {
 			continue
 		}
 		out = append(out, summary)
@@ -322,7 +318,7 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 	return out, nil
 }
 
-// GetWizardState lazily provisions the shipment's workflow & 12 activity rows (if missing),
+// GetWizardState lazily provisions the shipment's workflow & 10 activity rows (if missing),
 // hydrates canonical ERP domain records, reconciles derived status with pinned overrides,
 // and returns the full ShipmentWizardState.
 func (s *Service) GetWizardState(shipmentID string) (models.ShipmentWizardState, error) {
@@ -694,6 +690,21 @@ func (s *Service) ensureWorkflowTx(tx *sql.Tx, shipmentID, userID string) (workf
 	persisted, err := loadWorkflowActivitiesTx(tx, wf.ID)
 	if err != nil {
 		return workflowRow{}, nil, err
+	}
+
+	// Clean up retired activity rows (Freight & Liner Charges, Delivery Order) from pre-existing workflows.
+	for _, retiredCode := range []string{"FREIGHT_LINER_CHARGES", "DELIVERY_ORDER"} {
+		if row, exists := persisted[retiredCode]; exists {
+			if _, dErr := tx.Exec(`
+				UPDATE shipment_clearance_activities
+				SET deleted_at = ?, updated_at = ?, updated_by = ?
+				WHERE id = ? AND deleted_at IS NULL`,
+				now, now, nullIfBlank(userID), row.ID,
+			); dErr != nil {
+				return workflowRow{}, nil, fmt.Errorf("retire activity %s: %w", retiredCode, dErr)
+			}
+			delete(persisted, retiredCode)
+		}
 	}
 
 	for _, def := range canonicalActivities {
@@ -1627,31 +1638,6 @@ func deriveActivityStatus(code string, sh models.Shipment, snap canonicalSnapsho
 		}
 		return models.WizardStatusPending
 
-	case models.WizardActivityFreightLinerCharges:
-		switch strings.ToUpper(strings.TrimSpace(sh.FreightLinerChargeStatus)) {
-		case "PAID":
-			return models.WizardStatusCompleted
-		case "NOT_REQUIRED":
-			return models.WizardStatusOptional
-		default:
-			return models.WizardStatusPending
-		}
-
-	case models.WizardActivityDeliveryOrder:
-		switch strings.ToUpper(strings.TrimSpace(sh.DOStatus)) {
-		case "RELEASED":
-			if strings.TrimSpace(sh.DONumber) != "" || strings.TrimSpace(sh.DOReleaseDate) != "" {
-				return models.WizardStatusCompleted
-			}
-			return models.WizardStatusPending
-		case "NOT_REQUIRED":
-			return models.WizardStatusOptional
-		case "HOLD_CHARGES":
-			return models.WizardStatusBlocked
-		default:
-			return models.WizardStatusPending
-		}
-
 	case models.WizardActivityCargoRoutingAndDelivery:
 		containerCount := len(snap.Containers)
 		var hasInWarehouse, hasInTransit bool
@@ -1857,7 +1843,6 @@ func matchesWizardSearch(sum models.ShipmentWizardSummary, sh models.Shipment, q
 		sum.InvoiceNumber,
 		sum.BENumber,
 		sh.BLAWBNumber,
-		sh.DONumber,
 	}
 	for _, f := range fields {
 		if strings.Contains(strings.ToLower(f), q) {
@@ -1867,7 +1852,7 @@ func matchesWizardSearch(sum models.ShipmentWizardSummary, sh models.Shipment, q
 	return false
 }
 
-func matchesQueueFilter(sum models.ShipmentWizardSummary, activities []models.WizardActivityState, statusFilter string) bool {
+func matchesQueueFilter(sum models.ShipmentWizardSummary, statusFilter string) bool {
 	if statusFilter == "" {
 		return true
 	}
@@ -1876,16 +1861,6 @@ func matchesQueueFilter(sum models.ShipmentWizardSummary, activities []models.Wi
 		return sum.OverallStatus == models.WizardOverallInProgress
 	case "in_warehouse":
 		return sum.InWarehouse
-	case "do_hold":
-		if strings.EqualFold(sum.DOStatus, "HOLD_CHARGES") {
-			return true
-		}
-		for _, a := range activities {
-			if a.ActivityCode == models.WizardActivityDeliveryOrder && a.Status == models.WizardStatusBlocked {
-				return true
-			}
-		}
-		return false
 	case "ready_to_freeze":
 		return sum.OverallStatus == models.WizardOverallReadyToFreeze
 	case "frozen":
@@ -2608,161 +2583,6 @@ func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest)
 		})
 	}
 	return s.GetWizardState(sh.ID)
-}
-
-// SaveStepFreightAndDO updates Milestone 4 Freight/Liner charges and Delivery Order (DO) tracking on shipments.
-func (s *Service) SaveStepFreightAndDO(req models.SaveWizardFreightAndDORequest) (models.ShipmentWizardState, error) {
-	sess, err := s.requirePerm(security.PermDataWrite)
-	if err != nil {
-		return models.ShipmentWizardState{}, err
-	}
-
-	cleanID := strings.TrimSpace(req.ShipmentID)
-	before, err := s.shipRepo.GetByID(cleanID)
-	if err != nil {
-		return models.ShipmentWizardState{}, err
-	}
-	if before.IsFrozen {
-		return models.ShipmentWizardState{}, fmt.Errorf("shipment %s is frozen and cannot be modified", before.ID)
-	}
-
-	flPaidDate, err := validation.NormalizeDate(req.FreightLinerPaidDate)
-	if err != nil {
-		return models.ShipmentWizardState{}, err
-	}
-	doReleaseDate, err := validation.NormalizeDate(req.DOReleaseDate)
-	if err != nil {
-		return models.ShipmentWizardState{}, err
-	}
-
-	rawFLStatus := strings.ToUpper(strings.TrimSpace(req.FreightLinerChargeStatus))
-	if rawFLStatus != "" {
-		switch rawFLStatus {
-		case "PENDING", "PAID", "NOT_REQUIRED":
-		default:
-			return models.ShipmentWizardState{}, fmt.Errorf("invalid freightLinerChargeStatus %q (expected PENDING, PAID, or NOT_REQUIRED)", req.FreightLinerChargeStatus)
-		}
-	}
-
-	rawDOStatus := strings.ToUpper(strings.TrimSpace(req.DOStatus))
-	if rawDOStatus != "" {
-		switch rawDOStatus {
-		case "PENDING", "HOLD_CHARGES", "RELEASED", "NOT_REQUIRED":
-		default:
-			return models.ShipmentWizardState{}, fmt.Errorf("invalid doStatus %q (expected PENDING, HOLD_CHARGES, RELEASED, or NOT_REQUIRED)", req.DOStatus)
-		}
-	}
-
-	flNotes := strings.TrimSpace(req.FreightLinerNotes)
-	doNumber := strings.TrimSpace(req.DONumber)
-
-	updateFreight := rawFLStatus != "" || flPaidDate != "" || flNotes != ""
-	updateDO := rawDOStatus != "" || doNumber != "" || doReleaseDate != ""
-	if !updateFreight && !updateDO {
-		return models.ShipmentWizardState{}, errors.New("at least freight/liner or delivery order status or detail is required")
-	}
-
-	finalFLStatus := before.FreightLinerChargeStatus
-	if finalFLStatus == "" {
-		finalFLStatus = "PENDING"
-	}
-	finalFLDate := before.FreightLinerPaidDate
-	finalFLNotes := before.FreightLinerNotes
-	if updateFreight {
-		if rawFLStatus != "" {
-			finalFLStatus = rawFLStatus
-			finalFLDate = flPaidDate
-			finalFLNotes = flNotes
-		} else {
-			if flPaidDate != "" {
-				finalFLDate = flPaidDate
-			}
-			if flNotes != "" {
-				finalFLNotes = flNotes
-			}
-		}
-	}
-
-	finalDOStatus := before.DOStatus
-	if finalDOStatus == "" {
-		finalDOStatus = "PENDING"
-	}
-	finalDONum := before.DONumber
-	finalDODate := before.DOReleaseDate
-	if updateDO {
-		if rawDOStatus != "" {
-			finalDOStatus = rawDOStatus
-			finalDONum = doNumber
-			finalDODate = doReleaseDate
-		} else {
-			if doNumber != "" {
-				finalDONum = doNumber
-			}
-			if doReleaseDate != "" {
-				finalDODate = doReleaseDate
-			}
-		}
-	}
-
-	now := nowTimestamp()
-	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
-		wf, persisted, provErr := s.ensureWorkflowTx(tx, cleanID, sess.UserID)
-		if provErr != nil {
-			return provErr
-		}
-
-		if _, uErr := tx.Exec(`
-			UPDATE shipments
-			SET freight_liner_charge_status = ?, freight_liner_paid_date = ?, freight_liner_notes = ?,
-			    do_status = ?, do_number = ?, do_release_date = ?
-			WHERE id = ? AND deleted_at IS NULL`,
-			finalFLStatus, finalFLDate, finalFLNotes,
-			finalDOStatus, finalDONum, finalDODate,
-			cleanID,
-		); uErr != nil {
-			return fmt.Errorf("update freight/DO %s: %w", cleanID, uErr)
-		}
-
-		if updateFreight {
-			if err := clearActivityPinTx(tx, persisted, models.WizardActivityFreightLinerCharges, sess.UserID, now); err != nil {
-				return err
-			}
-		}
-		if updateDO {
-			if err := clearActivityPinTx(tx, persisted, models.WizardActivityDeliveryOrder, sess.UserID, now); err != nil {
-				return err
-			}
-		}
-		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
-			return tErr
-		}
-		if s.audit != nil {
-			after := map[string]any{
-				"freightLinerChargeStatus": finalFLStatus,
-				"freightLinerPaidDate":     finalFLDate,
-				"freightLinerNotes":        finalFLNotes,
-				"doStatus":                 finalDOStatus,
-				"doNumber":                 finalDONum,
-				"doReleaseDate":            finalDODate,
-			}
-			if aErr := s.audit.RecordTableAuditTx(tx, "shipments", cleanID, "UPDATE", sess.UserID, before, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneBOEFinalCopy}); aErr != nil {
-				return aErr
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return models.ShipmentWizardState{}, err
-	}
-
-	if s.audit != nil {
-		_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.save_freight_do", "shipment", cleanID, "SUCCESS", "INFO", map[string]any{
-			"shipmentId":               cleanID,
-			"freightLinerChargeStatus": finalFLStatus,
-			"doStatus":                 finalDOStatus,
-		})
-	}
-	return s.GetWizardState(cleanID)
 }
 
 // SaveStepDeliveryOrWarehouse executes Milestone 5 Direct Delivery, Move to Warehouse (auto-provisioning

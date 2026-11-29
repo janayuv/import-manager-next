@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../database/db_helper.dart';
 import '../../models/invoice.dart';
 import '../../services/company_service.dart';
+import '../widgets/app_state_view.dart';
 import '../widgets/invoice_card.dart';
 import '../widgets/invoice_detail_sheet.dart';
 import '../widgets/company_switcher_badge.dart';
@@ -18,6 +20,7 @@ class InvoiceSearchScreen extends StatefulWidget {
 class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   List<Invoice> _invoices = [];
   bool _loading = true;
+  String? _errorMessage;
   String _query = '';
   String _selectedStatus = 'All';
   late final TextEditingController _searchController;
@@ -61,7 +64,10 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   }
 
   Future<void> _loadInvoices() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
     try {
       final list = await DBHelper.instance.searchInvoices(
         query: _query,
@@ -74,6 +80,11 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading invoices: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not load invoices. Pull down or tap Retry.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -81,6 +92,8 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Invoice Search'),
@@ -95,17 +108,18 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
           children: [
             // Search Input
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
               child: TextField(
                 controller: _searchController,
                 autofocus: false,
                 onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: 'Search by Invoice Number, Supplier...',
-                  prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF94A3B8)),
+                  prefixIcon: Icon(Icons.search, size: AppIconSizes.md, color: sem.mutedText),
                   suffixIcon: _query.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear, size: AppIconSizes.md),
                           onPressed: () {
                             _debounceTimer?.cancel();
                             _searchController.clear();
@@ -120,28 +134,28 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
 
             // Status Filter Chips
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.xs),
               child: Row(
                 children: _statuses.map((st) {
                   final isSelected = _selectedStatus == st;
                   return Padding(
-                    padding: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.only(right: AppSpacing.sm),
                     child: ChoiceChip(
                       label: Text(
                         st,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                          color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                          color: isSelected ? Colors.white : sem.mutedText,
                         ),
                       ),
                       selected: isSelected,
                       selectedColor: AppColors.primary,
-                      backgroundColor: Theme.of(context).cardColor,
+                      backgroundColor: sem.cardBackground,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(AppSpacing.sm),
                         side: BorderSide(
-                          color: isSelected ? AppColors.primary : AppColors.darkBorder,
+                          color: isSelected ? AppColors.primary : sem.border,
                         ),
                       ),
                       onSelected: (selected) {
@@ -160,32 +174,30 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
             // Invoices List
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _invoices.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.search_off, size: 48, color: Colors.grey.withAlpha(120)),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'No invoices match your search',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                              ),
-                            ],
-                          ),
+                  ? const AppLoadingView(message: 'Searching invoices...')
+                  : _errorMessage != null
+                      ? AppErrorView(
+                          title: 'Invoice Search Error',
+                          message: _errorMessage!,
+                          onRetry: _loadInvoices,
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          itemCount: _invoices.length,
-                          itemBuilder: (context, index) {
-                            final inv = _invoices[index];
-                            return InvoiceCard(
-                              invoice: inv,
-                              onTap: () => InvoiceDetailSheet.show(context, inv),
-                            );
-                          },
-                        ),
+                      : _invoices.isEmpty
+                          ? const AppEmptyView(
+                              icon: Icons.search_off,
+                              title: 'No invoices match your search',
+                              subtitle: 'Adjust the status filter or try a different invoice number.',
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                              itemCount: _invoices.length,
+                              itemBuilder: (context, index) {
+                                final inv = _invoices[index];
+                                return InvoiceCard(
+                                  invoice: inv,
+                                  onTap: () => InvoiceDetailSheet.show(context, inv),
+                                );
+                              },
+                            ),
             ),
           ],
         ),

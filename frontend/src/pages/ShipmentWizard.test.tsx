@@ -75,7 +75,6 @@ vi.mock('@/services/shipment-wizard-service', async (importOriginal) => {
       unlinkBOE: vi.fn(),
       saveStepDutyPayment: vi.fn(),
       saveStepBOEFinalCopy: vi.fn(),
-      saveStepFreightAndDO: vi.fn(),
       saveStepDeliveryOrWarehouse: vi.fn(),
       uploadBOEStageAttachment: vi.fn(),
       getFreezeReadiness: vi.fn(),
@@ -110,8 +109,6 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       totalMilestones: 7,
       beNumber: '',
       boeStage: '',
-      doStatus: 'HOLD_CHARGES',
-      freightLinerChargeStatus: 'PENDING',
       inWarehouse: true,
       isFrozen: false,
       lastSyncedAt: '2026-11-28 10:00:00',
@@ -128,19 +125,17 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       shipmentStatus: 'delivered',
       currentStepKey: 'freeze',
       overallStatus: 'FROZEN',
-      completedCount: 11,
+      completedCount: 9,
       optionalCount: 0,
       blockedCount: 0,
       pendingCount: 0,
       inProgressCount: 0,
-      totalTrackedCount: 11,
+      totalTrackedCount: 9,
       completionPercent: 100,
       completedMilestones: 7,
       totalMilestones: 7,
       beNumber: '9876543',
       boeStage: 'FINAL_COPY',
-      doStatus: 'RELEASED',
-      freightLinerChargeStatus: 'PAID',
       inWarehouse: false,
       isFrozen: true,
       lastSyncedAt: '2026-11-28 09:00:00',
@@ -157,19 +152,17 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       shipmentStatus: 'delivered',
       currentStepKey: 'freeze',
       overallStatus: 'READY_TO_FREEZE',
-      completedCount: 10,
+      completedCount: 8,
       optionalCount: 0,
       blockedCount: 0,
       pendingCount: 1,
       inProgressCount: 0,
-      totalTrackedCount: 11,
-      completionPercent: 91,
+      totalTrackedCount: 9,
+      completionPercent: 89,
       completedMilestones: 6,
       totalMilestones: 7,
       beNumber: '7654321',
       boeStage: 'FINAL_COPY',
-      doStatus: 'RELEASED',
-      freightLinerChargeStatus: 'PAID',
       inWarehouse: false,
       isFrozen: false,
       lastSyncedAt: '2026-11-28 11:00:00',
@@ -201,8 +194,6 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       eta: '2026-11-25',
       status: 'in-transit',
       dateOfDelivery: '',
-      doStatus: 'HOLD_CHARGES',
-      freightLinerChargeStatus: 'PENDING',
       isFrozen: false,
       createdAt: '2026-11-10 09:00:00',
     },
@@ -210,12 +201,12 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
     overallStatus: 'IN_PROGRESS',
     freezeOverrideConfirmed: false,
     lastSyncedAt: '2026-11-28 10:00:00',
-    completionPercent: 9,
+    completionPercent: 22,
     milestones: [
       { milestoneKey: 'received_invoice', title: 'Received Invoice', stepNumber: 1, status: 'COMPLETED', completedCount: 2, totalCount: 2 },
       { milestoneKey: 'bl_awb', title: 'BL / AWB Details', stepNumber: 2, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'boe_first_copy', title: 'BOE First Copy', stepNumber: 3, status: 'PENDING', completedCount: 0, totalCount: 2 },
-      { milestoneKey: 'boe_final_copy', title: 'BOE Final Copy & DO', stepNumber: 4, status: 'PENDING', completedCount: 0, totalCount: 3 },
+      { milestoneKey: 'boe_final_copy', title: 'BOE Final Copy', stepNumber: 4, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'delivery_warehouse', title: 'Delivery / Warehouse', stepNumber: 5, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'expenses', title: 'Expenses Entry', stepNumber: 6, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'freeze', title: 'All Done — Freeze', stepNumber: 7, status: 'PENDING', completedCount: 0, totalCount: 1 },
@@ -304,31 +295,6 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
         derivedStatus: 'PENDING',
         isStatusPinned: false,
         isInformational: false,
-      },
-      {
-        id: 'SCA-8',
-        workflowId: 'SCW-001',
-        shipmentId: 'SHP-001',
-        milestoneKey: 'boe_final_copy',
-        activityCode: 'FREIGHT_LINER_CHARGES',
-        label: 'Freight & Liner Charges',
-        status: 'PENDING',
-        derivedStatus: 'PENDING',
-        isStatusPinned: false,
-        isInformational: false,
-      },
-      {
-        id: 'SCA-9',
-        workflowId: 'SCW-001',
-        shipmentId: 'SHP-001',
-        milestoneKey: 'boe_final_copy',
-        activityCode: 'DELIVERY_ORDER',
-        label: 'Delivery Order (DO)',
-        status: 'BLOCKED',
-        derivedStatus: 'BLOCKED',
-        isStatusPinned: false,
-        isInformational: false,
-        blockerReason: 'DO held pending liner charges',
       },
       {
         id: 'SCA-10',
@@ -444,21 +410,20 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
     expect(within(shp1Card).getByText('9%')).toBeInTheDocument();
     expect(within(shp1Card).getByText('Step 3: BOE First Copy')).toBeInTheDocument();
     expect(within(shp1Card).getByText('In Warehouse')).toBeInTheDocument();
-    expect(within(shp1Card).getByText('DO Hold')).toBeInTheDocument();
+    expect(within(shp1Card).queryByText('DO Hold')).not.toBeInTheDocument();
 
     const shp2Card = within(queue).getByRole('button', { name: /SHP-002/i });
     expect(within(shp2Card).getByText('100%')).toBeInTheDocument();
     expect(within(shp2Card).getByText('Frozen')).toBeInTheDocument();
 
     const shp3Card = within(queue).getByRole('button', { name: /SHP-003/i });
-    expect(within(shp3Card).getByText('91%')).toBeInTheDocument();
+    expect(within(shp3Card).getByText('89%')).toBeInTheDocument();
     expect(within(shp3Card).getByText('Ready to Freeze')).toBeInTheDocument();
 
     const filterGroup = within(queue).getByRole('group', { name: /Queue status filters/i });
     const expectedTabs: Array<[string, string]> = [
       ['In Progress', 'in_progress'],
       ['In Warehouse', 'in_warehouse'],
-      ['DO Hold', 'do_hold'],
       ['Ready to Freeze', 'ready_to_freeze'],
       ['Frozen', 'frozen'],
       ['All', 'all'],
@@ -847,7 +812,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     });
   });
 
-  it('Step 4: renders Final Copy & OOC, BOE Duty Calculation summary + /boe-entry link, and Freight/DO controls', async () => {
+  it('Step 4: renders Final Copy & OOC and BOE Duty Calculation summary + /boe-entry link without Freight/DO panels', async () => {
     const step4State = buildWizardStateSHP001({
       currentStepKey: 'boe_final_copy',
       shipment: {
@@ -879,7 +844,6 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     });
     vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step4State);
     vi.mocked(shipmentWizardService.saveStepBOEFinalCopy).mockResolvedValueOnce(step4State);
-    vi.mocked(shipmentWizardService.saveStepFreightAndDO).mockResolvedValue(step4State);
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
     await waitFor(() => expect(screen.getByLabelText(/OOC Date/i)).toBeInTheDocument());
@@ -904,30 +868,9 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     const boeLink = screen.getByRole('link', { name: /Open BOE Duty Calculation/i });
     expect(boeLink).toHaveAttribute('href', '/boe-entry?shipmentId=SHP-001');
 
-    // Freight & Liner + DO controls
-    fireEvent.change(screen.getByLabelText(/Freight & Liner Status/i), { target: { value: 'PAID' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save Freight & Liner/i }));
-    await waitFor(() => {
-      expect(shipmentWizardService.saveStepFreightAndDO).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shipmentId: 'SHP-001',
-          freightLinerChargeStatus: 'PAID',
-        }),
-      );
-    });
-
-    fireEvent.change(screen.getByLabelText(/DO Status/i), { target: { value: 'RELEASED' } });
-    fireEvent.change(screen.getByLabelText(/DO Number/i), { target: { value: 'DO-555' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save Delivery Order/i }));
-    await waitFor(() => {
-      expect(shipmentWizardService.saveStepFreightAndDO).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shipmentId: 'SHP-001',
-          doStatus: 'RELEASED',
-          doNumber: 'DO-555',
-        }),
-      );
-    });
+    // Freight & Liner Charges and Delivery Order (DO) panels are removed
+    expect(screen.queryByText(/Freight & Liner Charges/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Delivery Order \(DO\)/i)).not.toBeInTheDocument();
   });
 
   it('Step 5: switches between Direct Delivery, Move to Warehouse, and Dispatch from Warehouse when containers are IN_WAREHOUSE', async () => {
@@ -1208,17 +1151,17 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         ],
         blockedItems: [
           {
-            id: 'SCA-9',
+            id: 'SCA-10',
             workflowId: 'SCW-001',
             shipmentId: 'SHP-001',
-            milestoneKey: 'boe_final_copy',
-            activityCode: 'DELIVERY_ORDER',
-            label: 'Delivery Order (DO)',
+            milestoneKey: 'delivery_warehouse',
+            activityCode: 'CARGO_ROUTING_AND_DELIVERY',
+            label: 'Cargo Routing & Delivery',
             status: 'BLOCKED',
             derivedStatus: 'BLOCKED',
-            isStatusPinned: false,
+            isStatusPinned: true,
             isInformational: false,
-            blockerReason: 'DO held pending liner charges',
+            blockerReason: 'Awaiting transporter dispatch slot',
           },
         ],
         excludedInformational: ['SUPPLIER_PAYMENT'],
@@ -1241,7 +1184,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     expect(screen.getByText(/Supplier payments \(PENDING\) are excluded from freeze checks/i)).toBeInTheDocument();
     expect(screen.getAllByText('Expenses Entry').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('Delivery Order (DO)').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Cargo Routing & Delivery').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(freezeBtn);
 
@@ -1249,7 +1192,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/Incomplete Clearance Items Detected/i)).toBeInTheDocument();
     expect(within(dialog).getByText('Expenses Entry')).toBeInTheDocument();
-    expect(within(dialog).getByText(/DO held pending liner charges/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Awaiting transporter dispatch slot/i)).toBeInTheDocument();
 
     fireEvent.change(within(dialog).getByLabelText(/Override Reason/i), {
       target: { value: 'Director approved provisional closure' },

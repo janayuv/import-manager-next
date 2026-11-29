@@ -2,9 +2,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../database/db_helper.dart';
 import '../../models/landed_cost.dart';
 import '../../services/company_service.dart';
+import '../widgets/app_state_view.dart';
 import '../widgets/ldc_row_card.dart';
 import '../widgets/company_switcher_badge.dart';
 
@@ -19,6 +21,7 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   List<LandedCostRow> _rows = [];
   LandedCostSummary? _summary;
   bool _loading = true;
+  String? _errorMessage;
   String _search = '';
   late final TextEditingController _searchController;
   Timer? _debounceTimer;
@@ -59,7 +62,10 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   }
 
   Future<void> _loadReport() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
     try {
       final data = await DBHelper.instance.getLandedCostRows(search: _search);
       final sum = LandedCostSummary.fromRows(data);
@@ -71,6 +77,11 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading LDC report: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not load Landed Duty Cost records.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -78,6 +89,9 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textTheme = Theme.of(context).textTheme;
     final currencyFormatter = NumberFormat.currency(symbol: '₹ ', decimalDigits: 0);
 
     return Scaffold(
@@ -92,27 +106,25 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
         onRefresh: _loadReport,
         child: Column(
           children: [
-            // KPI Summary Dashboard Cards
+            // KPI Summary Dashboard Card
             if (_summary != null) ...[
               Container(
-                margin: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                margin: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
-                    colors: [
-                      AppColors.primaryDark.withAlpha(80),
-                      AppColors.darkSurface,
-                    ],
+                    colors: isDark
+                        ? [AppColors.primaryDark.withAlpha(80), AppColors.darkSurface]
+                        : [AppColors.primary.withAlpha(18), AppColors.lightSurface],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
                   border: Border.all(color: AppColors.primary.withAlpha(80)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Active company identity header
                     Row(
                       children: [
                         Container(
@@ -123,14 +135,18 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
                           ),
                           child: Text(
                             CompanyService.instance.activeCompany.shortCode,
-                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: AppSpacing.sm),
                         Expanded(
                           child: Text(
                             CompanyService.instance.activeCompany.name,
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.white),
+                            style: textTheme.labelLarge,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -139,48 +155,46 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
                             CompanyService.instance.activeCompany.iecCode!.isNotEmpty)
                           Text(
                             'IEC: ${CompanyService.instance.activeCompany.iecCode}',
-                            style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                            style: textTheme.labelSmall?.copyWith(color: sem.mutedText),
                           ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const Divider(height: 1, color: Color(0xFF334155)),
+                    Divider(height: 1, color: sem.divider),
                     const SizedBox(height: 10),
-                    const Row(
+                    Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
                           'TOTAL LANDED COST (EXCL. IGST)',
-                          style: TextStyle(
-                            fontSize: 11,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: sem.mutedText,
                             fontWeight: FontWeight.bold,
-                            color: Color(0xFF94A3B8),
                             letterSpacing: 0.5,
                           ),
                         ),
-                        Icon(Icons.analytics_outlined, size: 16, color: AppColors.accent),
+                        const Icon(Icons.analytics_outlined, size: AppIconSizes.sm, color: AppColors.accent),
                       ],
                     ),
                     const SizedBox(height: 6),
                     Text(
                       currencyFormatter.format(_summary!.totalLandedCostExIgst),
-                      style: const TextStyle(
+                      style: textTheme.headlineSmall?.copyWith(
                         fontSize: 22,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
                         letterSpacing: -0.5,
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    const Divider(height: 1, color: Color(0xFF334155)),
+                    const SizedBox(height: AppSpacing.md),
+                    Divider(height: 1, color: sem.divider),
                     const SizedBox(height: 10),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        _buildSubMetric('Assessable Base', currencyFormatter.format(_summary!.totalAssessableValue)),
-                        _buildSubMetric('Customs Duty', currencyFormatter.format(_summary!.totalBasicDuties), color: AppColors.bcdColor),
-                        _buildSubMetric('Expenses', currencyFormatter.format(_summary!.totalBasicExpenses)),
-                        _buildSubMetric('IGST', currencyFormatter.format(_summary!.totalIgst), color: AppColors.igstColor),
+                        _buildSubMetric(context, 'Assessable Base', currencyFormatter.format(_summary!.totalAssessableValue)),
+                        _buildSubMetric(context, 'Customs Duty', currencyFormatter.format(_summary!.totalBasicDuties), color: AppColors.bcdColor),
+                        _buildSubMetric(context, 'Expenses', currencyFormatter.format(_summary!.totalBasicExpenses)),
+                        _buildSubMetric(context, 'IGST', currencyFormatter.format(_summary!.totalIgst), color: AppColors.igstColor),
                       ],
                     ),
                   ],
@@ -190,16 +204,17 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
 
             // Search Bar
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: 6),
               child: TextField(
                 controller: _searchController,
                 onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: 'Filter by Part No, Invoice No, Description...',
-                  prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF94A3B8)),
+                  prefixIcon: Icon(Icons.search, size: AppIconSizes.md, color: sem.mutedText),
                   suffixIcon: _search.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear, size: AppIconSizes.md),
                           onPressed: () {
                             _debounceTimer?.cancel();
                             _searchController.clear();
@@ -211,33 +226,31 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: AppSpacing.xs),
 
             // LDC Item Cards
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _rows.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.assessment_outlined, size: 48, color: Colors.grey.withAlpha(120)),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'No Landed Duty Cost records found',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                              ),
-                            ],
-                          ),
+                  ? const AppLoadingView(message: 'Calculating landed duty cost...')
+                  : _errorMessage != null
+                      ? AppErrorView(
+                          title: 'LDC Report Error',
+                          message: _errorMessage!,
+                          onRetry: _loadReport,
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          itemCount: _rows.length,
-                          itemBuilder: (context, index) {
-                            return LdcRowCard(row: _rows[index]);
-                          },
-                        ),
+                      : _rows.isEmpty
+                          ? const AppEmptyView(
+                              icon: Icons.assessment_outlined,
+                              title: 'No Landed Duty Cost records found',
+                              subtitle: 'Clear your filter or restore an updated .imbk2 backup.',
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                              itemCount: _rows.length,
+                              itemBuilder: (context, index) {
+                                return LdcRowCard(row: _rows[index]);
+                              },
+                            ),
             ),
           ],
         ),
@@ -245,18 +258,19 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
     );
   }
 
-  Widget _buildSubMetric(String label, String value, {Color? color}) {
+  Widget _buildSubMetric(BuildContext context, String label, String value, {Color? color}) {
+    final sem = AppSemanticColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
-        const SizedBox(height: 2),
+        Text(label, style: textTheme.labelSmall?.copyWith(fontSize: 10, color: sem.mutedText)),
+        const SizedBox(height: AppSpacing.xxs),
         Text(
           value,
-          style: TextStyle(
-            fontSize: 12,
+          style: textTheme.labelMedium?.copyWith(
             fontWeight: FontWeight.bold,
-            color: color ?? Colors.white,
+            color: color ?? Theme.of(context).colorScheme.onSurface,
           ),
         ),
       ],

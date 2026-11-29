@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import {
@@ -844,10 +845,10 @@ export function AutomationRulesPage() {
               <div className="grid gap-2 sm:grid-cols-3">
                 <div>
                   <Label htmlFor="cmp-rule">Rule</Label>
-                  <select
+                  <NativeSelect
                     id="cmp-rule"
                     aria-label="Comparison Rule"
-                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    className="text-xs"
                     value={compareRuleId}
                     onChange={(e) => handleCompareRuleChange(e.target.value)}
                   >
@@ -857,14 +858,14 @@ export function AutomationRulesPage() {
                         {r.ruleName}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
                 <div>
                   <Label htmlFor="cmp-base">Base Version</Label>
-                  <select
+                  <NativeSelect
                     id="cmp-base"
                     aria-label="Base Version"
-                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    className="text-xs"
                     value={baseVersionId}
                     onChange={(e) => setBaseVersionId(e.target.value)}
                   >
@@ -874,14 +875,14 @@ export function AutomationRulesPage() {
                         v{v.versionNumber} ({v.approvalStatus || 'PENDING'})
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
                 <div>
                   <Label htmlFor="cmp-target">Target Version</Label>
-                  <select
+                  <NativeSelect
                     id="cmp-target"
                     aria-label="Target Version"
-                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                    className="text-xs"
                     value={targetVersionId}
                     onChange={(e) => setTargetVersionId(e.target.value)}
                   >
@@ -891,7 +892,7 @@ export function AutomationRulesPage() {
                         v{v.versionNumber} ({v.approvalStatus || 'PENDING'})
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
               </div>
               <Button
@@ -1109,9 +1110,9 @@ export function AutomationRulesPage() {
                     <span>Priority: {r.priority}</span>
                     <span>• Condition: {r.conditionExpression}</span>
                     <span>• Action: {r.actionType}</span>
-                    <select
+                    <NativeSelect
                       aria-label={`Canary stage for ${r.ruleName}`}
-                      className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                      className="h-7 w-auto px-2 text-xs"
                       value={CANARY_STAGES.includes(rowCanary as (typeof CANARY_STAGES)[number]) ? rowCanary : '25'}
                       onChange={(e) =>
                         setCanaryInputs((prev) => ({ ...prev, [r.ruleId]: e.target.value }))
@@ -1122,7 +1123,7 @@ export function AutomationRulesPage() {
                           {st}%
                         </option>
                       ))}
-                    </select>
+                    </NativeSelect>
                     <Button size="sm" variant="ghost" disabled={!canMutate} onClick={() => void handleSetCanary(r)}>
                       Set Canary %
                     </Button>

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../constants/app_design_system.dart';
 import '../../database/db_helper.dart';
 import '../../models/item_part.dart';
 import '../../services/company_service.dart';
+import '../widgets/app_state_view.dart';
 import '../widgets/duty_breakdown_dialog.dart';
 import '../widgets/part_duty_card.dart';
 import '../widgets/company_switcher_badge.dart';
@@ -21,6 +23,7 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
   String _selectedCategory = 'All';
   String _searchQuery = '';
   bool _loading = true;
+  String? _errorMessage;
   late final TextEditingController _searchController;
   Timer? _debounceTimer;
 
@@ -74,7 +77,10 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
   }
 
   Future<void> _loadParts() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
     try {
       final list = await DBHelper.instance.getItemsParts(
         search: _searchQuery,
@@ -87,6 +93,11 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading parts: $e\n$st');
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not load parts & duty records.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -94,6 +105,8 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sem = AppSemanticColors.of(context);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Parts & Duty Structure'),
@@ -108,16 +121,17 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
           children: [
             // Search Bar for HS Code & Part No
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
               child: TextField(
                 controller: _searchController,
                 onChanged: _onSearchChanged,
                 decoration: InputDecoration(
                   hintText: 'Search by Part No, HSN Code, Description...',
-                  prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF94A3B8)),
+                  prefixIcon: Icon(Icons.search, size: AppIconSizes.md, color: sem.mutedText),
                   suffixIcon: _searchQuery.isNotEmpty
                       ? IconButton(
-                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear, size: AppIconSizes.md),
                           onPressed: () {
                             _debounceTimer?.cancel();
                             _searchController.clear();
@@ -133,32 +147,32 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
             // Category Filter Pills
             if (_categories.length > 1) ...[
               SizedBox(
-                height: 38,
+                height: 40,
                 child: ListView.builder(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
                   itemCount: _categories.length,
                   itemBuilder: (context, index) {
                     final cat = _categories[index];
                     final isSelected = _selectedCategory == cat;
                     return Padding(
-                      padding: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.only(right: AppSpacing.sm),
                       child: ChoiceChip(
                         label: Text(
                           cat,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                            color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                            color: isSelected ? Colors.white : sem.mutedText,
                           ),
                         ),
                         selected: isSelected,
                         selectedColor: AppColors.primary,
-                        backgroundColor: Theme.of(context).cardColor,
+                        backgroundColor: sem.cardBackground,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(AppSpacing.sm),
                           side: BorderSide(
-                            color: isSelected ? AppColors.primary : AppColors.darkBorder,
+                            color: isSelected ? AppColors.primary : sem.border,
                           ),
                         ),
                         onSelected: (selected) {
@@ -178,32 +192,30 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
             // Parts List
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _items.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.category_outlined, size: 48, color: Colors.grey.withAlpha(120)),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'No matching parts or HS codes found',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-                              ),
-                            ],
-                          ),
+                  ? const AppLoadingView(message: 'Loading parts & duty structure...')
+                  : _errorMessage != null
+                      ? AppErrorView(
+                          title: 'Parts Load Error',
+                          message: _errorMessage!,
+                          onRetry: _loadParts,
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          itemCount: _items.length,
-                          itemBuilder: (context, index) {
-                            final item = _items[index];
-                            return PartDutyCard(
-                              item: item,
-                              onTap: () => DutyBreakdownDialog.show(context, item),
-                            );
-                          },
-                        ),
+                      : _items.isEmpty
+                          ? const AppEmptyView(
+                              icon: Icons.category_outlined,
+                              title: 'No matching parts or HS codes found',
+                              subtitle: 'Try selecting All categories or clearing the search.',
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                              itemCount: _items.length,
+                              itemBuilder: (context, index) {
+                                final item = _items[index];
+                                return PartDutyCard(
+                                  item: item,
+                                  onTap: () => DutyBreakdownDialog.show(context, item),
+                                );
+                              },
+                            ),
             ),
           ],
         ),

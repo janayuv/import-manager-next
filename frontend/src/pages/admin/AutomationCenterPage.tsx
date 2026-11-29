@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { workflowService, type BackgroundJob, type JobExecutionRecord } from '@/services/workflow-service';
 
@@ -331,9 +332,9 @@ export function AutomationCenterPage() {
               <CardDescription>Showing latest executions across background jobs.</CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select
+              <NativeSelect
                 aria-label="Filter by job"
-                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                className="w-auto min-w-[140px] text-xs"
                 value={selectedJobFilter}
                 onChange={(e) => setSelectedJobFilter(e.target.value)}
               >
@@ -343,10 +344,10 @@ export function AutomationCenterPage() {
                     {j.jobId}
                   </option>
                 ))}
-              </select>
-              <select
+              </NativeSelect>
+              <NativeSelect
                 aria-label="Filter by status"
-                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                className="w-auto min-w-[140px] text-xs"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
@@ -355,7 +356,7 @@ export function AutomationCenterPage() {
                 <option value="RUNNING">RUNNING</option>
                 <option value="FAILED">FAILED</option>
                 <option value="TIMEOUT">TIMEOUT</option>
-              </select>
+              </NativeSelect>
               {(selectedJobFilter !== 'all' || statusFilter !== 'all') && (
                 <Button
                   size="sm"
