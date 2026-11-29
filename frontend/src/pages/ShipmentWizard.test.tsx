@@ -762,13 +762,12 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     });
   });
 
-  it('Step 3: captures ONLY BE Number, BE Date, Port/CHA, First Copy upload, Unlink BOE, and separate Duty Payment', async () => {
+  it('Step 3: captures ONLY BE Number, BE Date, Port Location, First Copy upload, Unlink BOE, and separate Duty Payment', async () => {
     const linkedBoeState = buildWizardStateSHP001({
       currentStepKey: 'boe_first_copy',
       shipment: {
         ...buildWizardStateSHP001().shipment,
         boeId: 'BOE-001',
-        chaName: 'FastTrack CHA',
       },
       boe: {
         boeId: 'BOE-001',
@@ -798,7 +797,9 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
     await waitFor(() => expect(screen.getByLabelText(/BE Number/i)).toBeInTheDocument());
 
-    // Step 3 MUST NOT have exchange rate, freight, EXW, or interest inputs
+    // Step 3 MUST NOT have duplicate CHA Name / First Copy Date or Step 4 duty calc fields
+    expect(screen.queryByLabelText(/CHA Name/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/First Copy Date/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Exchange Rate/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/EXW Cost/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Interest/i)).not.toBeInTheDocument();
@@ -806,7 +807,6 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     fireEvent.change(screen.getByLabelText(/BE Number/i), { target: { value: '7788991' } });
     fireEvent.change(screen.getByLabelText(/BE Date/i), { target: { value: '2026-11-19' } });
     fireEvent.change(screen.getByLabelText(/Port Location/i), { target: { value: 'INMAA4' } });
-    fireEvent.change(screen.getByLabelText(/CHA Name/i), { target: { value: 'FastTrack CHA' } });
 
     fireEvent.click(screen.getByRole('button', { name: /Save BOE First Copy/i }));
     await waitFor(() => {
@@ -816,7 +816,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
           beNumber: '7788991',
           beDate: '2026-11-19',
           location: 'INMAA4',
-          chaName: 'FastTrack CHA',
+          firstCopyDate: '2026-11-19',
         }),
       );
     });
@@ -882,9 +882,10 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     vi.mocked(shipmentWizardService.saveStepFreightAndDO).mockResolvedValue(step4State);
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
-    await waitFor(() => expect(screen.getByLabelText(/Final Copy Date/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText(/OOC Date/i)).toBeInTheDocument());
+    expect(screen.queryByLabelText(/Final Copy Date/i)).not.toBeInTheDocument();
 
-    // Final Copy & OOC upload + save
+    // Final Copy & OOC upload + save (syncs finalCopyDate with oocDate)
     expect(screen.getByLabelText(/Upload Final BOE Copy/i)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/OOC Date/i), { target: { value: '2026-11-23' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Final BOE & OOC/i }));
@@ -892,6 +893,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
       expect(shipmentWizardService.saveStepBOEFinalCopy).toHaveBeenCalledWith(
         expect.objectContaining({
           shipmentId: 'SHP-001',
+          finalCopyDate: '2026-11-23',
           oocDate: '2026-11-23',
         }),
       );
@@ -1000,8 +1002,9 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     // Dispatch from Warehouse mode is available because container CNT-1 is IN_WAREHOUSE
     fireEvent.click(screen.getByRole('button', { name: /Dispatch from Warehouse/i }));
+    expect(screen.queryByLabelText(/Factory Delivery Date/i)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Gate-Out Date/i), { target: { value: '2026-11-25' } });
-    fireEvent.change(screen.getByLabelText(/Factory Delivery Date/i), { target: { value: '2026-11-26' } });
+    fireEvent.change(screen.getByLabelText(/^Delivery Date/i), { target: { value: '2026-11-26' } });
     fireEvent.click(screen.getByRole('button', { name: /Confirm Dispatch from Warehouse/i }));
 
     await waitFor(() => {
@@ -1011,6 +1014,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
           actionType: 'DISPATCH_FROM_WAREHOUSE',
           gateOutDate: '2026-11-25',
           dateOfDelivery: '2026-11-26',
+          factoryDeliveryDate: '2026-11-26',
         }),
       );
     });

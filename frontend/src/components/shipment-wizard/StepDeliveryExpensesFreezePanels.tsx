@@ -102,10 +102,7 @@ export function StepDeliveryWarehousePanel({
   const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
   const firstWhInit = state.containers.find((c) => c.warehouseName);
   const [dateOfDelivery, setDateOfDelivery] = React.useState(
-    () => state.shipment.dateOfDelivery || todayIso,
-  );
-  const [factoryDeliveryDate, setFactoryDeliveryDate] = React.useState(
-    () => state.shipment.factoryDeliveryDate || '',
+    () => state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || todayIso,
   );
   const [warehouseName, setWarehouseName] = React.useState(
     () => firstWhInit?.warehouseName || 'Main CFS Warehouse',
@@ -134,8 +131,7 @@ export function StepDeliveryWarehousePanel({
     if (prevShipmentIdRef.current !== state.shipment.id) {
       prevShipmentIdRef.current = state.shipment.id;
       setMode(hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER');
-      setDateOfDelivery(state.shipment.dateOfDelivery || todayIso);
-      setFactoryDeliveryDate(state.shipment.factoryDeliveryDate || '');
+      setDateOfDelivery(state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || todayIso);
       setWarehouseName(firstWh?.warehouseName || 'Main CFS Warehouse');
       setGateInDate(firstWh?.gateInDate || todayIso);
       setGateOutDate(firstWh?.gateOutDate || todayIso);
@@ -149,11 +145,8 @@ export function StepDeliveryWarehousePanel({
       return;
     }
 
-    if (state.shipment.dateOfDelivery) {
-      setDateOfDelivery(state.shipment.dateOfDelivery);
-    }
-    if (state.shipment.factoryDeliveryDate) {
-      setFactoryDeliveryDate(state.shipment.factoryDeliveryDate);
+    if (state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate) {
+      setDateOfDelivery(state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || '');
     }
     if (firstWh?.warehouseName) {
       setWarehouseName(firstWh.warehouseName);
@@ -220,9 +213,12 @@ export function StepDeliveryWarehousePanel({
           mode === 'MOVE_TO_WAREHOUSE' ? Number.parseFloat(storageRatePerDay) || 0 : undefined,
         dateOfDelivery:
           mode === 'DIRECT_DELIVER' || mode === 'DISPATCH_FROM_WAREHOUSE'
-            ? dateOfDelivery.trim() || factoryDeliveryDate.trim()
+            ? dateOfDelivery.trim()
             : undefined,
-        factoryDeliveryDate: factoryDeliveryDate.trim() || undefined,
+        factoryDeliveryDate:
+          mode === 'DIRECT_DELIVER' || mode === 'DISPATCH_FROM_WAREHOUSE'
+            ? dateOfDelivery.trim() || undefined
+            : undefined,
         transporterName: transporterName.trim() || undefined,
         vehicleNumber: vehicleNumber.trim() || undefined,
         lrNumber: lrNumber.trim() || undefined,
@@ -334,28 +330,16 @@ export function StepDeliveryWarehousePanel({
 
           <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {mode === 'DIRECT_DELIVER' && (
-              <>
-                <div className="space-y-1">
-                  <Label htmlFor="wiz-del-date">Delivery Date *</Label>
-                  <Input
-                    id="wiz-del-date"
-                    type="date"
-                    value={dateOfDelivery}
-                    disabled={isReadOnly || saving}
-                    onChange={(e) => setDateOfDelivery(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wiz-del-factoryDate">Factory Delivery Date</Label>
-                  <Input
-                    id="wiz-del-factoryDate"
-                    type="date"
-                    value={factoryDeliveryDate}
-                    disabled={isReadOnly || saving}
-                    onChange={(e) => setFactoryDeliveryDate(e.target.value)}
-                  />
-                </div>
-              </>
+              <div className="space-y-1">
+                <Label htmlFor="wiz-del-date">Delivery Date *</Label>
+                <Input
+                  id="wiz-del-date"
+                  type="date"
+                  value={dateOfDelivery}
+                  disabled={isReadOnly || saving}
+                  onChange={(e) => setDateOfDelivery(e.target.value)}
+                />
+              </div>
             )}
 
             {mode === 'MOVE_TO_WAREHOUSE' && (
@@ -419,16 +403,13 @@ export function StepDeliveryWarehousePanel({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="wiz-wh-factoryDelivery">Factory Delivery Date *</Label>
+                  <Label htmlFor="wiz-wh-factoryDelivery">Delivery Date *</Label>
                   <Input
                     id="wiz-wh-factoryDelivery"
                     type="date"
                     value={dateOfDelivery}
                     disabled={isReadOnly || saving}
-                    onChange={(e) => {
-                      setDateOfDelivery(e.target.value);
-                      setFactoryDeliveryDate(e.target.value);
-                    }}
+                    onChange={(e) => setDateOfDelivery(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1">

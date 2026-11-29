@@ -92,7 +92,7 @@ export interface StepBoePanelProps {
 }
 
 /**
- * Milestone 3 panel: BOE First Copy (strictly BE Number, BE Date, optional Port/CHA, First Copy upload,
+ * Milestone 3 panel: BOE First Copy (strictly BE Number, BE Date, optional Port Location, First Copy upload,
  * 1:1 Unlink BOE) plus separate Customs Duty Payment & Challan card.
  * Exchange rate, freight, EXW, interest, and item-wise duty calculation belong strictly to Milestone 4.
  */
@@ -105,8 +105,6 @@ export function StepBoeFirstCopyPanel({
   const [beNumber, setBeNumber] = React.useState('');
   const [beDate, setBeDate] = React.useState('');
   const [location, setLocation] = React.useState('INMAA4');
-  const [chaName, setChaName] = React.useState('');
-  const [firstCopyDate, setFirstCopyDate] = React.useState('');
   const [savingBoe, setSavingBoe] = React.useState(false);
   const [unlinking, setUnlinking] = React.useState(false);
 
@@ -128,16 +126,12 @@ export function StepBoeFirstCopyPanel({
       state.boe?.beNumber ?? '',
       state.boe?.beDate ?? '',
       state.boe?.location ?? '',
-      state.shipment.chaName ?? '',
-      state.boe?.firstCopyDate ?? '',
     ].join('|');
     if (prevFirstCopySyncKeyRef.current !== firstCopySyncKey) {
       prevFirstCopySyncKeyRef.current = firstCopySyncKey;
       setBeNumber(state.boe?.beNumber || '');
       setBeDate(state.boe?.beDate || '');
       setLocation(state.boe?.location || 'INMAA4');
-      setChaName(state.shipment.chaName || '');
-      setFirstCopyDate(state.boe?.firstCopyDate || '');
     }
 
     const dutySyncKey = [
@@ -181,8 +175,7 @@ export function StepBoeFirstCopyPanel({
         beNumber: beNumber.trim(),
         beDate: beDate.trim(),
         location: location.trim() || 'INMAA4',
-        chaName: chaName.trim(),
-        firstCopyDate: firstCopyDate.trim(),
+        firstCopyDate: beDate.trim(),
       });
       toast.success('Saved BOE First Copy (1:1 linked)');
       onStateUpdated(updated);
@@ -269,7 +262,7 @@ export function StepBoeFirstCopyPanel({
                 1:1 Bill of Entry — First Copy
               </CardTitle>
               <CardDescription>
-                Captures only BE Number &amp; BE Date (plus optional Port/CHA). Exchange rate and item duty calculation happen at Step 4.
+                Captures BE Number &amp; BE Date (plus optional Port Location). Exchange rate and item duty calculation happen at Step 4.
               </CardDescription>
             </div>
             {hasLinkedBoe && !isReadOnly && (
@@ -310,7 +303,7 @@ export function StepBoeFirstCopyPanel({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="wiz-boe-location">Port Location</Label>
               <Input
                 id="wiz-boe-location"
@@ -318,28 +311,6 @@ export function StepBoeFirstCopyPanel({
                 disabled={isReadOnly || savingBoe}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="INMAA4"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="wiz-boe-chaName">CHA Name</Label>
-              <Input
-                id="wiz-boe-chaName"
-                value={chaName}
-                disabled={isReadOnly || savingBoe}
-                onChange={(e) => setChaName(e.target.value)}
-                placeholder="Clearing House Agent"
-              />
-            </div>
-
-            <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="wiz-boe-firstCopyDate">First Copy Date</Label>
-              <Input
-                id="wiz-boe-firstCopyDate"
-                type="date"
-                value={firstCopyDate}
-                disabled={isReadOnly || savingBoe}
-                onChange={(e) => setFirstCopyDate(e.target.value)}
               />
             </div>
 
@@ -484,7 +455,6 @@ export function StepBoeFinalCopyPanel({
   onStateUpdated,
   onRefreshState,
 }: StepBoePanelProps) {
-  const [finalCopyDate, setFinalCopyDate] = React.useState('');
   const [oocDate, setOocDate] = React.useState('');
   const [savingFinal, setSavingFinal] = React.useState(false);
 
@@ -507,14 +477,12 @@ export function StepBoeFinalCopyPanel({
     const finalCopySyncKey = [
       state.shipment.id,
       state.boe?.boeId ?? '',
-      state.boe?.finalCopyDate ?? '',
       state.boe?.oocDate ?? '',
       state.shipment.customsOocDate ?? '',
     ].join('|');
     if (prevFinalCopySyncKeyRef.current !== finalCopySyncKey) {
       prevFinalCopySyncKeyRef.current = finalCopySyncKey;
-      setFinalCopyDate(state.boe?.finalCopyDate || '');
-      setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || '');
+      setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || state.boe?.finalCopyDate || '');
     }
 
     const freightSyncKey = [
@@ -558,7 +526,7 @@ export function StepBoeFinalCopyPanel({
         beNumber: state.boe?.beNumber || undefined,
         beDate: state.boe?.beDate || undefined,
         location: state.boe?.location || undefined,
-        finalCopyDate: finalCopyDate.trim(),
+        finalCopyDate: oocDate.trim(),
         oocDate: oocDate.trim(),
       });
       toast.success('Saved Final BOE Copy & OOC date');
@@ -644,18 +612,7 @@ export function StepBoeFinalCopyPanel({
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={(e) => void handleSaveFinalCopy(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor="wiz-final-copyDate">Final Copy Date</Label>
-              <Input
-                id="wiz-final-copyDate"
-                type="date"
-                value={finalCopyDate}
-                disabled={!hasLinkedBoe || isReadOnly || savingFinal}
-                onChange={(e) => setFinalCopyDate(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="wiz-final-oocDate">OOC Date</Label>
               <Input
                 id="wiz-final-oocDate"

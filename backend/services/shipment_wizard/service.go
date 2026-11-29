@@ -2289,6 +2289,9 @@ func (s *Service) SaveStepBOEFirstCopy(req models.SaveWizardBOEFirstCopyRequest)
 	if err != nil {
 		return models.ShipmentWizardState{}, err
 	}
+	if firstCopyDate == "" && beDate != "" {
+		firstCopyDate = beDate
+	}
 	if reqBOEID == "" || beNumber != "" || beDate != "" {
 		if beNumber == "" {
 			return models.ShipmentWizardState{}, errors.New("beNumber is required")
@@ -2547,6 +2550,9 @@ func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest)
 	oocDate, err := validation.NormalizeDate(req.OOCDate)
 	if err != nil {
 		return models.ShipmentWizardState{}, err
+	}
+	if finalCopyDate == "" && oocDate != "" {
+		finalCopyDate = oocDate
 	}
 	if req.TotalAssessmentValue != nil && *req.TotalAssessmentValue < 0 {
 		return models.ShipmentWizardState{}, errors.New("totalAssessmentValue cannot be negative")
