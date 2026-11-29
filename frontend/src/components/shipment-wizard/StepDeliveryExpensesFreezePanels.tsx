@@ -42,7 +42,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { NativeSelect } from '@/components/ui/native-select';
+import { WizardSelect as NativeSelect } from '@/components/shipment-wizard/WizardSelect';
 import { Switch } from '@/components/ui/switch';
 import {
   Table,
