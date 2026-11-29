@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { CBICRatesPage } from '@/pages/CBICRatesPage';
+import { aiService } from '@/services/ai-service';
 import { cbicRatesService, type CBICExchangeRate } from '@/services/cbic-rates-service';
+
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    parseCBICNotification: vi.fn(),
+  },
+}));
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -189,5 +196,42 @@ EUR EURO 1.0 110.5 106.8
         ]),
       );
     });
+  });
+
+  it('supports AI fallback parser when CBIC notification text uses non-standard formatting', async () => {
+    vi.mocked(aiService.parseCBICNotification).mockResolvedValue({
+      notificationNumber: 'Notification No. 30/2026',
+      effectiveFrom: '2026-11-20',
+      rates: [
+        {
+          currencyCode: 'USD',
+          currencyName: 'US Dollar',
+          currencyUnit: 1,
+          rateImport: 85.4,
+          rateExport: 83.9,
+        },
+      ],
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+      notes: 'Parsed 1 rate',
+    });
+
+    renderComponent();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Paste \/ Ingest Text/i }));
+    const textarea = await screen.findByPlaceholderText(/Paste CBIC Exchange Rate Notification text here/i);
+    fireEvent.change(textarea, {
+      target: { value: 'Custom unstructured CBIC gazette: USD import 85.40 export 83.90 w.e.f 2026-11-20' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Fallback Parse/i }));
+
+    await waitFor(() => {
+      expect(aiService.parseCBICNotification).toHaveBeenCalledWith(
+        'Custom unstructured CBIC gazette: USD import 85.40 export 83.90 w.e.f 2026-11-20',
+        [],
+      );
+    });
+    expect(await screen.findByDisplayValue('85.4')).toBeInTheDocument();
   });
 });

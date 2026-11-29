@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Download, Upload } from 'lucide-react';
+import { Download, Loader2, Sparkles, Upload } from 'lucide-react';
+import Papa from 'papaparse';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -12,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { downloadTextFile } from '@/lib/download';
+import { aiService } from '@/services/ai-service';
 import type { CSVImportResult } from '@/services/master-service';
 
 interface CsvImportDialogProps {
@@ -39,8 +41,17 @@ export function CsvImportDialog({
 }: CsvImportDialogProps) {
   const [csvText, setCsvText] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const [mappingAI, setMappingAI] = React.useState(false);
+  const [mappingNote, setMappingNote] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<CSVImportResult | null>(null);
   const fileRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setMappingNote(null);
+      setMappingAI(false);
+    }
+  }, [open]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -52,6 +63,68 @@ export function CsvImportDialog({
     const text = await file.text();
     setCsvText(text);
     setResult(null);
+    setMappingNote(null);
+  };
+
+  const handleAIMapColumns = async () => {
+    if (!csvText.trim()) {
+      toast.error('Select a CSV file or paste CSV rows first');
+      return;
+    }
+    setMappingAI(true);
+    setMappingNote(null);
+    try {
+      const templateRaw = await onDownloadTemplate();
+      const templateParsed = Papa.parse<string[]>(templateRaw, { skipEmptyLines: true });
+      const templateHeaders = (templateParsed.data[0] ?? [])
+        .map((h) => String(h ?? '').trim())
+        .filter(Boolean);
+      if (templateHeaders.length === 0) {
+        throw new Error('Could not read template headers for mapping');
+      }
+
+      const uploadedParsed = Papa.parse<string[]>(csvText, { skipEmptyLines: true });
+      const uploadedRows = uploadedParsed.data ?? [];
+      if (uploadedRows.length < 2) {
+        throw new Error('CSV must contain a header row and at least one data row');
+      }
+      const sourceHeaders = (uploadedRows[0] ?? []).map((h) => String(h ?? '').trim());
+      const sampleCsv = Papa.unparse(uploadedRows.slice(0, 3));
+
+      const mapRes = await aiService.mapCsvHeaders(templateHeaders, sampleCsv);
+      const sourceIndexByName = new Map<string, number>();
+      sourceHeaders.forEach((h, idx) => {
+        if (h && !sourceIndexByName.has(h.toLowerCase())) {
+          sourceIndexByName.set(h.toLowerCase(), idx);
+        }
+      });
+
+      const targetIndices = templateHeaders.map((th) => {
+        const mappedSource = mapRes.targetToSource?.[th]?.trim();
+        if (!mappedSource) return -1;
+        return sourceIndexByName.get(mappedSource.toLowerCase()) ?? -1;
+      });
+
+      const mappedDataRows = uploadedRows.slice(1).map((row) =>
+        targetIndices.map((srcIdx) => (srcIdx >= 0 ? (row[srcIdx] ?? '') : '')),
+      );
+      const remappedCsv = Papa.unparse([templateHeaders, ...mappedDataRows]);
+      setCsvText(remappedCsv);
+      setResult(null);
+
+      const mappedCount = targetIndices.filter((idx) => idx >= 0).length;
+      const modelLabel = mapRes.cached ? 'cached' : mapRes.modelUsed || 'OpenRouter';
+      setMappingNote(
+        `Mapped ${mappedCount} of ${templateHeaders.length} template columns (${modelLabel}). Review the CSV below before clicking Run Import.${
+          mapRes.notes ? ` Note: ${mapRes.notes}` : ''
+        }`,
+      );
+      toast.success(`Mapped ${mappedCount}/${templateHeaders.length} CSV columns`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI CSV column mapping failed');
+    } finally {
+      setMappingAI(false);
+    }
   };
 
   const handleDownloadTemplate = async () => {
@@ -108,6 +181,20 @@ export function CsvImportDialog({
               <Upload className="h-4 w-4" />
               Choose CSV File
             </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={mappingAI || !csvText.trim()}
+              onClick={() => void handleAIMapColumns()}
+            >
+              {mappingAI ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+              {mappingAI ? 'Mapping...' : 'AI Map Columns'}
+            </Button>
           </div>
 
           <Textarea
@@ -117,6 +204,12 @@ export function CsvImportDialog({
             onChange={(e) => setCsvText(e.target.value)}
             className="font-mono text-xs"
           />
+
+          {mappingNote && (
+            <div className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground">
+              {mappingNote}
+            </div>
+          )}
 
           {result && (
             <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-xs">

@@ -12,6 +12,7 @@ import {
   History,
   Info,
   Layers,
+  Loader2,
   PackageSearch,
   Printer,
   Receipt,
@@ -19,11 +20,14 @@ import {
   Search,
   Ship,
   SlidersHorizontal,
+  Sparkles,
   TrendingUp,
   Truck,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { AIInsightBriefCard } from '@/components/ai/AIInsightBriefCard';
+import { aiService, type AIInsightBriefResult } from '@/services/ai-service';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -260,6 +264,7 @@ export function PartPeriodAnalysisPage() {
 
         const res = await reportsService.getPartPeriodAnalysis(req);
         setData(res);
+        setAiVarianceBrief(null);
 
         if (res.targetItem && res.targetItem.partNumber) {
           setPartNumber(res.targetItem.partNumber);
@@ -330,6 +335,42 @@ export function PartPeriodAnalysisPage() {
 
   // Export Excel (.xlsx) using Professional Workbook Template
   const [exportingExcel, setExportingExcel] = React.useState(false);
+  const [aiVarianceBrief, setAiVarianceBrief] = React.useState<AIInsightBriefResult | null>(null);
+  const [explainingVariance, setExplainingVariance] = React.useState(false);
+
+  const handleExplainVariance = async () => {
+    if (!data?.targetItem || !data?.summary) return;
+    setExplainingVariance(true);
+    try {
+      const payload = {
+        partNumber: data.targetItem.partNumber,
+        description: data.targetItem.itemDescription,
+        hsnCode: data.targetItem.hsnCode,
+        period: { startDate: data.startDate, endDate: data.endDate, dateBasis: data.dateBasis },
+        summary: data.summary,
+        boeLinesSample: (data.boeLines ?? []).slice(0, 8).map((b) => ({
+          beDate: b.beDate,
+          exchangeRate: b.exchangeRate,
+          bcdRate: b.bcdRate,
+          swsRate: b.swsRate,
+          igstRate: b.igstRate,
+          boeInterest: b.boeInterest,
+          totalDuty: b.totalDuty,
+        })),
+      };
+      const res = await aiService.explainPartCostVariance(JSON.stringify(payload));
+      setAiVarianceBrief(res);
+      toast.success(
+        res.cached
+          ? 'Loaded cached AI variance explanation'
+          : `Generated landed-cost brief (${res.modelUsed || 'OpenRouter'})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to explain cost variance');
+    } finally {
+      setExplainingVariance(false);
+    }
+  };
   const handleExportExcel = async () => {
     if (!data?.targetItem?.partNumber) return;
     setExportingExcel(true);
@@ -695,6 +736,20 @@ export function PartPeriodAnalysisPage() {
                     variant="outline"
                     size="sm"
                     className="text-xs"
+                    disabled={explainingVariance}
+                    onClick={() => void handleExplainVariance()}
+                  >
+                    {explainingVariance ? (
+                      <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 mr-1 text-primary" />
+                    )}
+                    {explainingVariance ? 'Analyzing...' : 'AI Variance Brief'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-xs"
                     onClick={() => navigate('/items')}
                   >
                     <ExternalLink className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
@@ -704,6 +759,14 @@ export function PartPeriodAnalysisPage() {
               </div>
             </CardContent>
           </Card>
+
+          {aiVarianceBrief && (
+            <AIInsightBriefCard
+              brief={aiVarianceBrief}
+              fallbackTitle="AI Landed-Cost Variance Brief"
+              onDismiss={() => setAiVarianceBrief(null)}
+            />
+          )}
 
           {/* EXECUTIVE PERIOD KPI SUMMARY CARDS */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-4">

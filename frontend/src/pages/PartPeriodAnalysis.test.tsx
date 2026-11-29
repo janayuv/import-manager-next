@@ -4,6 +4,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { PartPeriodAnalysisPage } from '@/pages/PartPeriodAnalysisPage';
 import { reportsService, type PartPeriodAnalysisResult } from '@/services/expense-service';
+import { aiService } from '@/services/ai-service';
+
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    explainPartCostVariance: vi.fn(),
+  },
+}));
 
 vi.mock('@/lib/part-analysis-export', () => ({
   exportPartPeriodAnalysisExcel: vi.fn().mockResolvedValue(undefined),
@@ -375,5 +382,43 @@ describe('Part / Item Period Analysis & Traceability UI', () => {
         }),
       );
     });
+  });
+
+  it('generates and dismisses AI landed-cost variance brief', async () => {
+    vi.mocked(aiService.explainPartCostVariance).mockResolvedValue({
+      title: 'BEAR-6204 Cost Drivers',
+      summary: 'Average unit landed cost is INR 786.08 across 2 shipments.',
+      bullets: ['Customs duty accounts for INR 293,717.50 including BOE interest.'],
+      focusAction: 'Verify BOE payment timeliness to avoid interest.',
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+    });
+
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/part-analysis?partNo=BEAR-6204']}>
+          <PartPeriodAnalysisPage />
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Deep Groove Ball Bearing 6204')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Variance Brief/i }));
+
+    await waitFor(() => {
+      expect(aiService.explainPartCostVariance).toHaveBeenCalledWith(
+        expect.stringContaining('"partNumber":"BEAR-6204"'),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText('BEAR-6204 Cost Drivers')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Average unit landed cost is INR 786\.08/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss AI briefing/i }));
+    expect(screen.queryByText('BEAR-6204 Cost Drivers')).not.toBeInTheDocument();
   });
 });

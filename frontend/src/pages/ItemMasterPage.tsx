@@ -9,8 +9,9 @@ import {
   useReactTable,
   type ColumnDef,
 } from '@tanstack/react-table';
-import { Download, History, Pencil, Plus, Search, Settings2, Trash2, Upload, X } from 'lucide-react';
+import { Download, History, Loader2, Pencil, Plus, Search, Settings2, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { aiService, type AISuggestHSNResult } from '@/services/ai-service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -155,6 +156,9 @@ export function ItemMasterPage() {
   const [dupWarning, setDupWarning] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<Item | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
+  const [suggestingHSN, setSuggestingHSN] = React.useState(false);
+  const [hsnSuggestion, setHsnSuggestion] = React.useState<AISuggestHSNResult | null>(null);
+  const [generatingWriteUp, setGeneratingWriteUp] = React.useState(false);
   const formCardRef = React.useRef<HTMLDivElement | null>(null);
 
   const form = useForm<ItemFormValues>({
@@ -237,6 +241,7 @@ export function ItemMasterPage() {
   const openCreate = () => {
     setEditing(null);
     setDupWarning(null);
+    setHsnSuggestion(null);
     form.reset(EMPTY_ITEM);
     setFormOpen(true);
     scrollToForm();
@@ -245,6 +250,7 @@ export function ItemMasterPage() {
   const openEdit = (item: Item) => {
     setEditing(item);
     setDupWarning(null);
+    setHsnSuggestion(null);
     form.reset({
       partNumber: item.partNumber,
       itemDescription: item.itemDescription,
@@ -281,6 +287,66 @@ export function ItemMasterPage() {
       setDupWarning(existing ? `Part number ${existing.partNumber} already exists (${existing.id})` : null);
     } catch {
       setDupWarning(null);
+    }
+  };
+
+  const handleSuggestHSN = async () => {
+    const desc = form.getValues('itemDescription').trim();
+    const tech = form.getValues('technicalWriteUp').trim();
+    if (!desc && !tech) {
+      toast.error('Enter an Item Description or Technical Write-Up first');
+      return;
+    }
+    setSuggestingHSN(true);
+    try {
+      const catNames = (allOptions['categories'] ?? []).map((o) => o.label || o.value);
+      const res = await aiService.suggestHSN(
+        desc,
+        tech,
+        form.getValues('countryOfOrigin').trim(),
+        catNames,
+      );
+      setHsnSuggestion(res);
+      toast.success(
+        res.cached
+          ? 'Loaded cached HSN code suggestions'
+          : `Suggested ${res.candidates.length} HSN heading(s) (${res.modelUsed || 'OpenRouter'})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to suggest HSN code');
+    } finally {
+      setSuggestingHSN(false);
+    }
+  };
+
+  const handleGenerateWriteUp = async () => {
+    const desc = form.getValues('itemDescription').trim();
+    const existing = form.getValues('technicalWriteUp').trim();
+    if (!desc && !existing) {
+      toast.error('Enter an Item Description or initial notes first');
+      return;
+    }
+    setGeneratingWriteUp(true);
+    try {
+      const res = await aiService.generateTechnicalWriteUp({
+        partNumber: form.getValues('partNumber').trim(),
+        itemDescription: desc,
+        hsnCode: form.getValues('hsnCode').trim(),
+        category: form.getValues('category').trim(),
+        endUse: form.getValues('endUse').trim(),
+        countryOfOrigin: form.getValues('countryOfOrigin').trim(),
+        existingNotes: existing,
+      });
+      form.setValue('technicalWriteUp', res.writeUp, { shouldDirty: true });
+      toast.success(
+        res.cached
+          ? 'Loaded cached technical write-up — review before saving'
+          : `Technical write-up generated (${res.modelUsed || 'OpenRouter'}) — review before saving`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate technical write-up');
+    } finally {
+      setGeneratingWriteUp(false);
     }
   };
 
@@ -587,7 +653,22 @@ export function ItemMasterPage() {
                 </div>
 
                 <div className="space-y-1">
-                  <Label htmlFor="hsnCode">HSN Code</Label>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="hsnCode">HSN Code</Label>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50"
+                      disabled={suggestingHSN}
+                      onClick={() => void handleSuggestHSN()}
+                    >
+                      {suggestingHSN ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                      {suggestingHSN ? 'Suggesting...' : 'AI Suggest'}
+                    </button>
+                  </div>
                   <Input id="hsnCode" {...form.register('hsnCode')} />
                 </div>
 
@@ -808,9 +889,116 @@ export function ItemMasterPage() {
                 </div>
 
                 <div className="col-span-full space-y-1">
-                  <Label htmlFor="technicalWriteUp">Technical Write-Up</Label>
-                  <Textarea id="technicalWriteUp" rows={2} {...form.register('technicalWriteUp')} />
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="technicalWriteUp">Technical Write-Up</Label>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50"
+                      disabled={generatingWriteUp}
+                      onClick={() => void handleGenerateWriteUp()}
+                    >
+                      {generatingWriteUp ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                      {generatingWriteUp ? 'Generating...' : 'AI Generate Write-Up'}
+                    </button>
+                  </div>
+                  <Textarea id="technicalWriteUp" rows={4} {...form.register('technicalWriteUp')} />
                 </div>
+
+                {hsnSuggestion && (
+                  <div className="col-span-full space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                        <Sparkles className="h-3.5 w-3.5 text-primary" />
+                        AI HSN Suggestions (Verify against CBIC Customs Tariff)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {hsnSuggestion.cached ? 'Cached' : hsnSuggestion.modelUsed || 'OpenRouter'}
+                        </Badge>
+                        <button
+                          type="button"
+                          onClick={() => setHsnSuggestion(null)}
+                          className="text-muted-foreground hover:text-foreground"
+                          aria-label="Dismiss HSN suggestions"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-2 md:grid-cols-3">
+                      {hsnSuggestion.candidates.map((cand) => (
+                        <div
+                          key={cand.hsnCode}
+                          className="flex flex-col justify-between gap-2 rounded border bg-background p-2.5"
+                        >
+                          <div className="space-y-1">
+                            <div className="font-mono font-semibold text-primary">{cand.hsnCode}</div>
+                            <div className="font-medium text-foreground">{cand.description}</div>
+                            {cand.rationale && (
+                              <p className="text-[11px] text-muted-foreground">{cand.rationale}</p>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => {
+                              form.setValue('hsnCode', cand.hsnCode, { shouldDirty: true });
+                              toast.success(`Applied HSN ${cand.hsnCode}`);
+                            }}
+                          >
+                            Use {cand.hsnCode}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {(hsnSuggestion.suggestedCategory || hsnSuggestion.suggestedEndUse) && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {hsnSuggestion.suggestedCategory && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              form.setValue('category', hsnSuggestion.suggestedCategory, {
+                                shouldDirty: true,
+                              })
+                            }
+                          >
+                            + Category: {hsnSuggestion.suggestedCategory}
+                          </Button>
+                        )}
+                        {hsnSuggestion.suggestedEndUse && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              form.setValue('endUse', hsnSuggestion.suggestedEndUse, {
+                                shouldDirty: true,
+                              })
+                            }
+                          >
+                            + End Use: {hsnSuggestion.suggestedEndUse}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {hsnSuggestion.notes && (
+                      <p className="text-[11px] text-muted-foreground">{hsnSuggestion.notes}</p>
+                    )}
+                  </div>
+                )}
 
                 <div className="col-span-full flex justify-end gap-2 border-t border-border pt-4">
                   <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>

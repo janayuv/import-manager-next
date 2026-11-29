@@ -2,9 +2,16 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CEPASavingsPage } from './CEPASavingsPage';
+import { aiService } from '@/services/ai-service';
 import { cepaService } from '@/services/cepa-service';
 import { supplierService } from '@/services/master-service';
 import { CompanyProvider } from '@/contexts/CompanyContext';
+
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    analyzeCepaOpportunities: vi.fn(),
+  },
+}));
 
 vi.mock('@/services/cepa-service', () => ({
   cepaService: {
@@ -259,5 +266,20 @@ describe('CEPASavingsPage', () => {
     await waitFor(() => {
       expect(screen.getByText('KR-VLV-02')).toBeInTheDocument();
     });
+
+    vi.mocked(aiService.analyzeCepaOpportunities).mockResolvedValue({
+      title: 'CEPA Origin Review',
+      summary: '1 missed Korea CEPA opportunity identified.',
+      bullets: ['Request COO certificate for KR-VLV-02.'],
+      focusAction: 'Verify Korea CEPA eligibility before next shipment.',
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /AI CEPA Review/i }));
+    await waitFor(() =>
+      expect(screen.getByText('CEPA Origin Review')).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Request COO certificate for KR-VLV-02/)).toBeInTheDocument();
   });
 });

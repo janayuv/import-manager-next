@@ -11,13 +11,17 @@ import {
   Globe2,
   Layers,
   Lightbulb,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   TrendingDown,
 } from 'lucide-react';
+import { AIInsightBriefCard } from '@/components/ai/AIInsightBriefCard';
+import { aiService, type AIInsightBriefResult } from '@/services/ai-service';
 import {
   Bar,
   BarChart,
@@ -102,6 +106,40 @@ export function CEPASavingsPage() {
   const [boePage, setBoePage] = React.useState(1);
   const [partPage, setPartPage] = React.useState(1);
   const [inspectBoe, setInspectBoe] = React.useState<CEPASavingsBOERow | null>(null);
+  const [aiReview, setAiReview] = React.useState<AIInsightBriefResult | null>(null);
+  const [reviewingAI, setReviewingAI] = React.useState(false);
+
+  const handleAnalyzeCepaAI = async () => {
+    if (!report) return;
+    setReviewingAI(true);
+    try {
+      const payload = {
+        kpis: report.kpis,
+        complianceIssues: (report.complianceIssues ?? []).slice(0, 10),
+        missedOpportunities: (report.missedOpportunities ?? []).slice(0, 10).map((m) => ({
+          beNumber: m.beNumber,
+          countryOfOrigin: m.countryOfOrigin,
+          partNumber: m.partNumber,
+          hsnCode: m.hsnCode,
+          assessableValue: m.assessableValue,
+          appliedBcdRate: m.appliedBcdRate,
+          paidBcdAmount: m.paidBcdAmount,
+          suggestedAgreement: m.suggestedAgreement,
+        })),
+      };
+      const res = await aiService.analyzeCepaOpportunities(JSON.stringify(payload));
+      setAiReview(res);
+      toast.success(
+        res.cached
+          ? 'Loaded cached CEPA AI review'
+          : `CEPA review generated (${res.modelUsed || 'OpenRouter'})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to run CEPA AI review');
+    } finally {
+      setReviewingAI(false);
+    }
+  };
 
   React.useEffect(() => {
     void supplierService
@@ -207,6 +245,19 @@ export function CEPASavingsPage() {
                 strokeWidth={ICON_STROKE_WIDTH}
               />
               Refresh
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleAnalyzeCepaAI()}
+              disabled={!report || reviewingAI}
+            >
+              {reviewingAI ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
+              ) : (
+                <Sparkles className="h-4 w-4 text-primary" strokeWidth={ICON_STROKE_WIDTH} />
+              )}
+              {reviewingAI ? 'Reviewing...' : 'AI CEPA Review'}
             </Button>
             <Button
               variant="outline"
@@ -401,6 +452,14 @@ export function CEPASavingsPage() {
 
       {report && k && (
         <>
+          {aiReview && (
+            <AIInsightBriefCard
+              brief={aiReview}
+              fallbackTitle="AI CEPA & Origin Compliance Review"
+              onDismiss={() => setAiReview(null)}
+            />
+          )}
+
           {/* KPI Strip (BCD + SWS Only) */}
           <div className="ui-grid-cards">
             <Card>

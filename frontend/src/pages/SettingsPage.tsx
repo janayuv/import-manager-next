@@ -33,6 +33,7 @@ import { useOptionalTheme } from '@/contexts/ThemeContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { CreateCompanyModal } from '@/components/company/CreateCompanyModal';
 import { CompanyProfileModal } from '@/components/company/CompanyProfileModal';
+import { OpenRouterAISettingsCard } from '@/components/settings/OpenRouterAISettingsCard';
 import {
   applyThemeProfile,
   settingsService,
@@ -569,6 +570,8 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      <OpenRouterAISettingsCard />
 
       <Card className="md:col-span-2">
         <CardHeader>

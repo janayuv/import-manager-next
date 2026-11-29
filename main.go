@@ -57,6 +57,7 @@ func main() {
 			application.NewService(rt.CEPA),
 			application.NewService(rt.Dashboard),
 			application.NewService(rt.Settings),
+			application.NewService(rt.AI),
 			application.NewService(rt.Backup),
 			application.NewService(rt.GoogleDrive),
 			application.NewService(rt.RecycleBin),

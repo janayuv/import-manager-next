@@ -8,9 +8,12 @@ import {
   Plus,
   Save,
   Ship,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { AIInvoiceExtractDialog } from '@/components/ai/AIInvoiceExtractDialog';
+import type { AIExtractedInvoiceResult } from '@/services/ai-service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -134,6 +137,7 @@ export function StepReceivedInvoicePanel({
   const [incoterm, setIncoterm] = React.useState('CIF');
   const [goodsCategory, setGoodsCategory] = React.useState('General');
   const [saving, setSaving] = React.useState(false);
+  const [aiExtractOpen, setAiExtractOpen] = React.useState(false);
   const isCreatingRef = React.useRef(!state);
   isCreatingRef.current = !state;
   const suppliersRef = React.useRef<Supplier[]>([]);
@@ -229,6 +233,25 @@ export function StepReceivedInvoicePanel({
   const isCreating = !state;
   const isReadOnly = !canWrite || Boolean(state?.shipment.isFrozen);
 
+  const handleApplyExtractedInvoice = (extracted: AIExtractedInvoiceResult) => {
+    if (extracted.supplierName) {
+      const needle = extracted.supplierName.trim().toLowerCase();
+      const matched = suppliers.find((s) => {
+        const name = s.supplierName.toLowerCase();
+        return name === needle || name.includes(needle) || needle.includes(name);
+      });
+      if (matched) {
+        setSupplierId(matched.id);
+      }
+    }
+    if (extracted.invoiceNumber) setInvoiceNumber(extracted.invoiceNumber);
+    if (extracted.invoiceDate) setInvoiceDate(extracted.invoiceDate);
+    if (extracted.totalValue > 0) setInvoiceValue(String(extracted.totalValue));
+    if (extracted.currency) setInvoiceCurrency(extracted.currency);
+    if (extracted.incoterm) setIncoterm(extracted.incoterm);
+    toast.success('Applied AI-extracted fields to invoice header — verify before saving');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supplierId.trim()) {
@@ -296,11 +319,24 @@ export function StepReceivedInvoicePanel({
                   : 'Canonical shipment header synced with Shipments and Landed Cost.'}
               </CardDescription>
             </div>
-            {isCreating && onCancelNew && (
-              <Button type="button" size="sm" variant="ghost" onClick={onCancelNew}>
-                Cancel
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {!isReadOnly && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAiExtractOpen(true)}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>AI Extract Invoice</span>
+                </Button>
+              )}
+              {isCreating && onCancelNew && (
+                <Button type="button" size="sm" variant="ghost" onClick={onCancelNew}>
+                  Cancel
+                </Button>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -531,6 +567,12 @@ export function StepReceivedInvoicePanel({
           </Card>
         </div>
       )}
+
+      <AIInvoiceExtractDialog
+        open={aiExtractOpen}
+        onOpenChange={setAiExtractOpen}
+        onApplyExtracted={handleApplyExtractedInvoice}
+      />
     </div>
   );
 }

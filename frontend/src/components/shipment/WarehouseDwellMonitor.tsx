@@ -4,10 +4,15 @@ import {
   Building2,
   Clock,
   DollarSign,
+  MessageSquareText,
   RefreshCw,
   Search,
   Truck,
 } from 'lucide-react';
+import {
+  AICommunicationDraftDialog,
+  type CommunicationDraftSeed,
+} from '@/components/ai/AICommunicationDraftDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -42,6 +47,7 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'active' | 'all' | 'dispatched'>('active');
+  const [draftSeed, setDraftSeed] = React.useState<CommunicationDraftSeed | null>(null);
 
   const loadData = React.useCallback(async () => {
     setLoading(true);
@@ -295,15 +301,33 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs"
-                        onClick={() => onSelectShipment?.(item.shipmentId)}
-                      >
-                        <Truck className="h-3.5 w-3.5 mr-1" />
-                        Manage
-                      </Button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          title="Draft CHA / Warehouse Reminder"
+                          onClick={() =>
+                            setDraftSeed({
+                              purpose: 'cha_dwell',
+                              recipientName: item.warehouseName || 'Clearing Agent / Warehouse',
+                              referenceNo: item.containerNumber,
+                              contextSummary: `Container ${item.containerNumber} (${item.containerSizeType}) for shipment ${item.shipmentId} (BL: ${item.blAwbNumber || 'N/A'}, Invoice: ${item.invoiceNumber || 'N/A'}) has been in ${item.warehouseName || 'warehouse'} since ${item.gateInDate} (${item.dwellDays} days; ${item.billableDays} billable days, est. charges INR ${item.estimatedCharges.toFixed(2)}). Please prioritize clearance/dispatch.`,
+                            })
+                          }
+                        >
+                          <MessageSquareText className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => onSelectShipment?.(item.shipmentId)}
+                        >
+                          <Truck className="h-3.5 w-3.5 mr-1" />
+                          Manage
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -312,6 +336,15 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
           </TableBody>
         </Table>
       </div>
+
+      <AICommunicationDraftDialog
+        open={!!draftSeed}
+        onOpenChange={(open) => {
+          if (!open) setDraftSeed(null);
+        }}
+        title="Draft Warehouse / CHA Reminder"
+        seed={draftSeed}
+      />
     </div>
   );
 }

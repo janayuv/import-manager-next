@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { emitAppAction, subscribeAppActions, type AppActionEvent } from '@/lib/app-events';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { aiService } from '@/services/ai-service';
 import { cepaService } from '@/services/cepa-service';
 import { dashboardService, type DashboardOverview } from '@/services/dashboard-settings-service';
 import { backupService } from '@/services/data-ops-service';
@@ -16,6 +17,12 @@ import {
   resolveAlertTarget,
 } from './dashboard-utils';
 import { SuggestionsPanel } from './SuggestionsPanel';
+
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    generateExecutiveBriefing: vi.fn(),
+  },
+}));
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -327,5 +334,20 @@ describe('Executive Dashboard Intelligence & Communication', () => {
       'open-shortcuts',
     ]);
     unsub();
+
+    vi.mocked(aiService.generateExecutiveBriefing).mockResolvedValue({
+      title: 'Daily Import Digest',
+      summary: '5 shipments active with 2 pending BOEs.',
+      bullets: ['1 shipment past ETA needs follow-up.'],
+      focusAction: 'Clear pending BOE filings.',
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Briefing/i }));
+    await waitFor(() =>
+      expect(screen.getByText('Daily Import Digest')).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Clear pending BOE filings\./)).toBeInTheDocument();
   });
 });

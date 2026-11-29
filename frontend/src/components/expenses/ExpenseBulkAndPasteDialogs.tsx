@@ -1,5 +1,8 @@
+import * as React from 'react';
+import { FileUp, Loader2, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { CsvImportDialog } from '@/components/master/CsvImportDialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,6 +21,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { prepareDocumentForAI } from '@/lib/document-ai';
+import { aiService } from '@/services/ai-service';
 import { expenseService } from '@/services/expense-service';
 import type { Shipment } from '@/services/shipment-invoice-service';
 
@@ -36,15 +41,112 @@ export function ExpensePasteLinesDialog({
   setPasteText,
   onApplyPaste,
 }: PasteLinesDialogProps) {
+  const [aiParsing, setAiParsing] = React.useState(false);
+  const [aiNote, setAiNote] = React.useState<string | null>(null);
+  const [imageDataUrls, setImageDataUrls] = React.useState<string[]>([]);
+  const [attachedFileName, setAttachedFileName] = React.useState('');
+  const billFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setAiNote(null);
+      setAiParsing(false);
+      setImageDataUrls([]);
+      setAttachedFileName('');
+    }
+  }, [open]);
+
+  const handleBillFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const prepared = await prepareDocumentForAI(file, { includePdfVision: true });
+      setAttachedFileName(prepared.fileName);
+      setImageDataUrls(prepared.imageDataUrls);
+      if (prepared.text && !pasteText.trim()) {
+        setPasteText(prepared.text);
+      }
+      setAiNote(null);
+      toast.success(`Attached ${prepared.fileName} — click AI Parse Bill / Text to extract lines`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load bill file');
+    } finally {
+      if (billFileRef.current) billFileRef.current.value = '';
+    }
+  };
+
+  const handleAIParse = async () => {
+    if (!pasteText.trim() && imageDataUrls.length === 0) {
+      toast.error('Paste unstructured invoice/CHA text or upload a bill PDF/image first');
+      return;
+    }
+    setAiParsing(true);
+    setAiNote(null);
+    try {
+      const res =
+        imageDataUrls.length > 0
+          ? await aiService.parseExpenseDocument(pasteText, imageDataUrls)
+          : await aiService.parseExpenseLines(pasteText);
+      setPasteText(res.formattedPasteText);
+      const modelLabel = res.cached ? 'cached' : res.modelUsed || 'OpenRouter';
+      setAiNote(
+        `AI extracted ${res.lines.length} line(s) (${modelLabel}). Review the lines above before clicking Import Pasted Lines.${
+          res.notes ? ` Note: ${res.notes}` : ''
+        }`,
+      );
+      toast.success(`Extracted ${res.lines.length} expense line(s) — please verify before importing`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI parsing failed');
+    } finally {
+      setAiParsing(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle>Paste Expense Lines from Excel / Tally</DialogTitle>
           <DialogDescription>
-            Paste tab- or comma-separated lines. Format: <span className="font-mono">Expense Type, Basic Amount, [Remarks]</span> or <span className="font-mono">Expense Type, Basic, CGST%, SGST%, IGST%, TDS%, [Remarks]</span>.
+            Paste tab- or comma-separated lines, or upload a CHA/forwarder bill (PDF/image) or unstructured text and click <span className="font-medium">AI Parse Text</span>. Format: <span className="font-mono">Expense Type, Basic Amount, [Remarks]</span> or <span className="font-mono">Expense Type, Basic, CGST%, SGST%, IGST%, TDS%, [Remarks]</span>.
           </DialogDescription>
         </DialogHeader>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={billFileRef}
+            type="file"
+            accept=".pdf,image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => void handleBillFileChange(e)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => billFileRef.current?.click()}
+            disabled={aiParsing}
+          >
+            <FileUp className="mr-1.5 h-3.5 w-3.5" />
+            Upload Bill (PDF / Image)
+          </Button>
+          {attachedFileName && (
+            <Badge variant="secondary" className="gap-1.5 text-xs font-normal">
+              {attachedFileName}
+              {imageDataUrls.length > 0 ? ` • ${imageDataUrls.length} img` : ''}
+              <button
+                type="button"
+                aria-label="Remove attached bill"
+                onClick={() => {
+                  setAttachedFileName('');
+                  setImageDataUrls([]);
+                }}
+                className="ml-1 hover:text-destructive"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          )}
+        </div>
         <Textarea
           rows={7}
           className="font-mono text-xs"
@@ -52,13 +154,33 @@ export function ExpensePasteLinesDialog({
           value={pasteText}
           onChange={(e) => setPasteText(e.target.value)}
         />
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+        {aiNote && (
+          <div className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground">
+            {aiNote}
+          </div>
+        )}
+        <DialogFooter className="flex-wrap justify-between gap-2 sm:justify-between">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => void handleAIParse()}
+            disabled={aiParsing || (!pasteText.trim() && imageDataUrls.length === 0)}
+          >
+            {aiParsing ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            {aiParsing ? 'Parsing...' : 'AI Parse Text'}
           </Button>
-          <Button onClick={onApplyPaste} disabled={!pasteText.trim()}>
-            Import Pasted Lines
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button onClick={onApplyPaste} disabled={!pasteText.trim() || aiParsing}>
+              Import Pasted Lines
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

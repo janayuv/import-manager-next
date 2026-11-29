@@ -6,6 +6,14 @@ import { ItemMasterPage } from '@/pages/ItemMasterPage';
 import { SuppliersPage } from '@/pages/SuppliersPage';
 import { itemService, optionsService, supplierService } from '@/services/master-service';
 import { securityService } from '@/services/security-service';
+import { aiService } from '@/services/ai-service';
+
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    suggestHSN: vi.fn(),
+    generateTechnicalWriteUp: vi.fn(),
+  },
+}));
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -298,6 +306,96 @@ describe('Stage 4 Master Data UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('suggests HSN codes via AI and applies selected HSN to Item Master form', async () => {
+    vi.mocked(supplierService.list).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(itemService.list).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(aiService.suggestHSN).mockResolvedValue({
+      candidates: [
+        {
+          hsnCode: '85423100',
+          description: 'Electronic integrated circuits: Processors and controllers',
+          rationale: '32-bit MCU IC',
+        },
+      ],
+      suggestedCategory: 'Electronics',
+      suggestedEndUse: 'Industrial Control',
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+      notes: 'Verify against CBIC Customs Tariff.',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ItemMasterPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Add Item/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Add Item/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Item Description/i)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Item Description/i), {
+      target: { value: 'Industrial 32-bit MCU microcontroller' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /AI Suggest/i }));
+
+    await waitFor(() => {
+      expect(aiService.suggestHSN).toHaveBeenCalledWith(
+        'Industrial 32-bit MCU microcontroller',
+        '',
+        '',
+        ['Electronics'],
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Use 85423100/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Use 85423100/i }));
+    expect(screen.getByLabelText(/HSN Code/i)).toHaveValue('85423100');
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Category: Electronics/i }));
+    expect(screen.getByLabelText(/^Category$/i)).toHaveValue('Electronics');
+
+    vi.mocked(aiService.generateTechnicalWriteUp).mockResolvedValue({
+      writeUp: '32-bit industrial microcontroller IC used in PLC automation boards under HSN 85423100.',
+      modelUsed: 'nvidia/nemotron-3.5-super-vl:free',
+      cached: false,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Generate Write-Up/i }));
+    await waitFor(() => {
+      expect(aiService.generateTechnicalWriteUp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          itemDescription: 'Industrial 32-bit MCU microcontroller',
+          hsnCode: '85423100',
+          category: 'Electronics',
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Technical Write-Up/i)).toHaveValue(
+        '32-bit industrial microcontroller IC used in PLC automation boards under HSN 85423100.',
+      );
     });
   });
 });

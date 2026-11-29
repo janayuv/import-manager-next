@@ -5,12 +5,17 @@ import {
   DollarSign,
   Eye,
   FileSpreadsheet,
+  MessageSquareText,
   Plus,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  AICommunicationDraftDialog,
+  type CommunicationDraftSeed,
+} from '@/components/ai/AICommunicationDraftDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -74,6 +79,7 @@ export function PurchaseOrdersPage() {
   // Modals
   const [createModalOpen, setCreateModalOpen] = React.useState(false);
   const [viewPO, setViewPO] = React.useState<PurchaseOrder | null>(null);
+  const [draftSeed, setDraftSeed] = React.useState<CommunicationDraftSeed | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
   // Form State
@@ -906,12 +912,43 @@ export function PurchaseOrdersPage() {
               </div>
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="flex-wrap justify-between gap-2 sm:justify-between">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const pendingItems = (viewPO.lineItems ?? [])
+                    .filter((li) => li.pendingQuantity > 0)
+                    .map((li) => `${li.partNumber}: ${li.pendingQuantity} ${li.unit} pending`)
+                    .slice(0, 6);
+                  const summary = pendingItems.length > 0
+                    ? `Pending items on PO ${viewPO.poNumber} (${viewPO.poDate}): ${pendingItems.join('; ')}. Please share dispatch status and shipping documents.`
+                    : `Following up on PO ${viewPO.poNumber} (${viewPO.poDate}), total ${viewPO.currency} ${viewPO.totalAmount.toFixed(2)}. Please confirm shipment schedule and commercial docs.`;
+                  setDraftSeed({
+                    purpose: 'po_followup',
+                    recipientName: viewPO.supplierName ?? '',
+                    referenceNo: viewPO.poNumber,
+                    contextSummary: summary,
+                  });
+                }}
+              >
+                <MessageSquareText className="mr-1.5 h-4 w-4" />
+                Draft Supplier Follow-Up
+              </Button>
               <Button onClick={() => setViewPO(null)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
       )}
+
+      <AICommunicationDraftDialog
+        open={!!draftSeed}
+        onOpenChange={(open) => {
+          if (!open) setDraftSeed(null);
+        }}
+        title="Draft Supplier PO Follow-Up"
+        seed={draftSeed}
+      />
     </div>
   );
 }

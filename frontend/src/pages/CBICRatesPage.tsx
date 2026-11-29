@@ -51,10 +51,11 @@ import {
   type CBICExchangeRateInput,
 } from '@/services/cbic-rates-service';
 import {
-  extractTextFromPdf,
   parseCBICNotificationText,
   type ExtractedCurrencyRate,
 } from '@/lib/cbic-parser';
+import { prepareDocumentForAI } from '@/lib/document-ai';
+import { aiService } from '@/services/ai-service';
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 
@@ -95,6 +96,8 @@ export function CBICRatesPage() {
   const [uploadEffectiveFrom, setUploadEffectiveFrom] = React.useState('');
   const [uploadStatus, setUploadStatus] = React.useState('Verified');
   const [uploadRawText, setUploadRawText] = React.useState('');
+  const [uploadImageUrls, setUploadImageUrls] = React.useState<string[]>([]);
+  const [aiParsingCbic, setAiParsingCbic] = React.useState(false);
   const [uploadTab, setUploadTab] = React.useState<'rates' | 'text'>('rates');
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -185,10 +188,16 @@ export function CBICRatesPage() {
     try {
       let text = '';
       if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
-        const buffer = await file.arrayBuffer();
-        text = await extractTextFromPdf(buffer);
+        const prepared = await prepareDocumentForAI(file, { includePdfVision: true });
+        text = prepared.text;
+        setUploadImageUrls(prepared.imageDataUrls);
+      } else if (file.type.startsWith('image/')) {
+        const prepared = await prepareDocumentForAI(file, { includePdfVision: true });
+        text = prepared.text;
+        setUploadImageUrls(prepared.imageDataUrls);
       } else {
         text = await file.text();
+        setUploadImageUrls([]);
       }
 
       processExtractedText(text);
@@ -216,6 +225,39 @@ export function CBICRatesPage() {
       toast.success(
         `Extracted ${parsed.rates.length} currencies from ${parsed.notificationNumber} (w.e.f ${parsed.effectiveFrom})`,
       );
+    }
+  };
+
+  const handleAIFallbackParse = async () => {
+    if (!uploadRawText.trim() && uploadImageUrls.length === 0) {
+      toast.error('Upload a CBIC PDF/image or paste notification text first');
+      return;
+    }
+    setAiParsingCbic(true);
+    try {
+      const res = await aiService.parseCBICNotification(uploadRawText, uploadImageUrls);
+      const mapped: ExtractedCurrencyRate[] = res.rates.map((r) => {
+        const unit = r.currencyUnit > 0 ? r.currencyUnit : 1;
+        return {
+          currencyCode: r.currencyCode,
+          currencyName: r.currencyName || r.currencyCode,
+          currencyUnit: unit,
+          rateImport: r.rateImport,
+          rateExport: r.rateExport,
+          effectiveRate: Number((r.rateImport / unit).toFixed(6)),
+        };
+      });
+      setPreviewRates(mapped);
+      if (res.notificationNumber) setUploadNotifNumber(res.notificationNumber);
+      if (res.effectiveFrom) setUploadEffectiveFrom(res.effectiveFrom);
+      setUploadTab('rates');
+      toast.success(
+        `AI fallback extracted ${mapped.length} currencies (${res.cached ? 'cached' : res.modelUsed || 'OpenRouter'}) — verify before ingesting`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI CBIC fallback parsing failed');
+    } finally {
+      setAiParsingCbic(false);
     }
   };
 
@@ -657,9 +699,21 @@ export function CBICRatesPage() {
 
             <TabsContent value="rates" className="flex-1 overflow-auto mt-2 border rounded-md">
               {previewRates.length === 0 ? (
-                <div className="p-8 text-center text-muted-foreground text-xs space-y-2">
+                <div className="p-8 text-center text-muted-foreground text-xs space-y-3">
                   <AlertCircle className="h-8 w-8 mx-auto text-amber-500" />
                   <p>No currencies detected yet. Upload a CBIC PDF notification or paste document text in the raw text tab.</p>
+                  {(uploadRawText.trim() || uploadImageUrls.length > 0) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={aiParsingCbic}
+                      onClick={() => void handleAIFallbackParse()}
+                    >
+                      <Sparkles className="h-3.5 w-3.5 mr-1 text-primary" />
+                      {aiParsingCbic ? 'Parsing with AI...' : 'Try AI Fallback Parser'}
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <Table>
@@ -751,15 +805,28 @@ export function CBICRatesPage() {
                 <span className="text-[11px] text-muted-foreground">
                   Paste content copied from gazette PDF, ICEGATE notification, or official release.
                 </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-7 text-xs"
-                  onClick={() => processExtractedText(uploadRawText)}
-                >
-                  <Sparkles className="h-3.5 w-3.5 mr-1 text-primary" />
-                  Parse Text
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 text-xs"
+                    onClick={() => processExtractedText(uploadRawText)}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 mr-1 text-primary" />
+                    Parse Text
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={aiParsingCbic || (!uploadRawText.trim() && uploadImageUrls.length === 0)}
+                    onClick={() => void handleAIFallbackParse()}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 mr-1 text-primary" />
+                    {aiParsingCbic ? 'AI Parsing...' : 'AI Fallback Parse'}
+                  </Button>
+                </div>
               </div>
             </TabsContent>
           </Tabs>

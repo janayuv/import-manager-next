@@ -8,9 +8,12 @@ import {
   IndianRupee,
   Link2Off,
   Save,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { AIBoeExtractDialog } from '@/components/ai/AIBoeExtractDialog';
+import type { AIExtractedBOEResult } from '@/services/ai-service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -112,6 +115,7 @@ export function StepBoeFirstCopyPanel({
   const [savingDuty, setSavingDuty] = React.useState(false);
 
   const [uploadingCategory, setUploadingCategory] = React.useState<string | null>(null);
+  const [aiExtractOpen, setAiExtractOpen] = React.useState(false);
   const prevFirstCopySyncKeyRef = React.useRef<string | null>(null);
   const prevDutySyncKeyRef = React.useRef<string | null>(null);
 
@@ -152,6 +156,18 @@ export function StepBoeFirstCopyPanel({
   const linkedBoeId = state.boe?.boeId || state.shipment.boeId || '';
   const hasLinkedBoe = Boolean(linkedBoeId);
   const isReadOnly = !canWrite || state.shipment.isFrozen;
+
+  const handleApplyExtractedBoe = (extracted: AIExtractedBOEResult) => {
+    if (extracted.beNumber) setBeNumber(extracted.beNumber);
+    if (extracted.beDate) setBeDate(extracted.beDate);
+    if (extracted.location) setLocation(extracted.location);
+    if (extracted.paymentDate) setPaymentDate(extracted.paymentDate);
+    if (extracted.dutyPaid > 0) setDutyPaid(String(extracted.dutyPaid));
+    if (extracted.challanNumber) setChallanNumber(extracted.challanNumber);
+    if (extracted.refId) setRefId(extracted.refId);
+    if (extracted.transactionId) setTransactionId(extracted.transactionId);
+    toast.success('Applied AI-extracted BOE fields — verify before saving');
+  };
 
   const handleSaveFirstCopy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,18 +277,31 @@ export function StepBoeFirstCopyPanel({
                 Captures BE Number &amp; BE Date (plus optional Port Location). Exchange rate and item duty calculation happen at Step 4.
               </CardDescription>
             </div>
-            {hasLinkedBoe && !isReadOnly && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={unlinking}
-                onClick={() => void handleUnlinkBoe()}
-              >
-                <Link2Off className="h-3.5 w-3.5" />
-                <span>{unlinking ? 'Unlinking...' : 'Unlink BOE'}</span>
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {!isReadOnly && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAiExtractOpen(true)}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>AI Extract BOE</span>
+                </Button>
+              )}
+              {hasLinkedBoe && !isReadOnly && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={unlinking}
+                  onClick={() => void handleUnlinkBoe()}
+                >
+                  <Link2Off className="h-3.5 w-3.5" />
+                  <span>{unlinking ? 'Unlinking...' : 'Unlink BOE'}</span>
+                </Button>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -437,6 +466,12 @@ export function StepBoeFirstCopyPanel({
           </div>
         </CardContent>
       </Card>
+
+      <AIBoeExtractDialog
+        open={aiExtractOpen}
+        onOpenChange={setAiExtractOpen}
+        onApplyExtracted={handleApplyExtractedBoe}
+      />
     </div>
   );
 }

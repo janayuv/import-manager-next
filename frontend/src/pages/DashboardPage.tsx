@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { DatabaseBackup, RefreshCw } from 'lucide-react';
+import { DatabaseBackup, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
+import { AIInsightBriefCard } from '@/components/ai/AIInsightBriefCard';
 import { CommunicationHubRow } from '@/components/dashboard/CommunicationHubRow';
 import { DashboardAnalyticsCharts } from '@/components/dashboard/DashboardAnalyticsCharts';
 import { DashboardKpiGrid } from '@/components/dashboard/DashboardKpiGrid';
@@ -27,6 +28,7 @@ import { SkeletonCard, SkeletonChart } from '@/components/ui/skeleton';
 import { ErrorState } from '@/components/ui/state-view';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { aiService, type AIInsightBriefResult } from '@/services/ai-service';
 import { cepaService } from '@/services/cepa-service';
 import {
   dashboardService,
@@ -65,6 +67,8 @@ export function DashboardPage() {
   const [busyActionId, setBusyActionId] = React.useState<string | null>(null);
   const [runningBackup, setRunningBackup] = React.useState(false);
   const [scanningExceptions, setScanningExceptions] = React.useState(false);
+  const [aiBrief, setAiBrief] = React.useState<AIInsightBriefResult | null>(null);
+  const [generatingBrief, setGeneratingBrief] = React.useState(false);
 
   const load = React.useCallback(
     async (forceRefresh = false) => {
@@ -193,6 +197,32 @@ export function DashboardPage() {
     [navigate, handleRunBackup, handleScanExceptions, handleRebuildSnapshot],
   );
 
+  const handleGenerateAIBrief = async () => {
+    if (!overview) return;
+    setGeneratingBrief(true);
+    try {
+      const payload = {
+        financialYear: overview.financialYear || 'all',
+        kpis: overview.kpis,
+        alerts: overview.alerts.map((a) => ({ kind: a.kind, severity: a.severity, title: a.title, count: a.count })),
+        topSuppliers: overview.supplierBreakdown.slice(0, 5),
+        activeRodtepScrips: rodtepScrips.length,
+        cepaSavingsInr: cepaReport?.kpis?.totalSavings ?? 0,
+      };
+      const res = await aiService.generateExecutiveBriefing(JSON.stringify(payload));
+      setAiBrief(res);
+      toast.success(
+        res.cached
+          ? 'Loaded cached AI executive briefing'
+          : `Executive briefing generated (${res.modelUsed || 'OpenRouter'})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate AI briefing');
+    } finally {
+      setGeneratingBrief(false);
+    }
+  };
+
   const derived = React.useMemo(
     () => (overview ? computeDerivedMetrics(overview, rodtepScrips) : null),
     [overview, rodtepScrips],
@@ -260,6 +290,20 @@ export function DashboardPage() {
                 Rebuild Snapshot
               </Button>
             )}
+            {overview && (
+              <Button
+                variant="outline"
+                onClick={() => void handleGenerateAIBrief()}
+                disabled={generatingBrief}
+              >
+                {generatingBrief ? (
+                  <Loader2 strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4" />
+                )}
+                {generatingBrief ? 'Briefing...' : 'AI Briefing'}
+              </Button>
+            )}
           </>
         }
       />
@@ -297,6 +341,14 @@ export function DashboardPage() {
             backupHealth={backupHealth}
             transitReport={transitReport}
           />
+
+          {aiBrief && (
+            <AIInsightBriefCard
+              brief={aiBrief}
+              fallbackTitle="AI Executive Briefing"
+              onDismiss={() => setAiBrief(null)}
+            />
+          )}
 
           <SuggestionsPanel
             suggestions={suggestions}

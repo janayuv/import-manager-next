@@ -17,6 +17,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/memory"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/scheduler"
+	"github.com/janayuv/import-manager-next/backend/services/ai"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/backup"
 	"github.com/janayuv/import-manager-next/backend/services/boe"
@@ -92,6 +93,7 @@ type Runtime struct {
 	Company            *company.Service
 	MobileSync         *mobile_sync.Service
 	HealthService      *health.Service
+	AI                 *ai.Service
 	DBKey              string
 }
 
@@ -185,6 +187,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	cepaSvc := cepa.NewService(dbMgr.DB(), securitySvc)
 	dashSvc := dashboard.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	settingsSvc := settings.NewService(dbMgr.DB(), securitySvc, auditSvc)
+	aiSvc := ai.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore)
 	restoreCtrl := connection.NewRestoreControl()
 	backupSvc := backup.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, restoreCtrl, cfg.Paths.BackupsDir, cfg.Paths.TempDir, dbKey)
 	gdriveSvc := google_drive.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, cfg.Paths.BackupsDir)
@@ -249,6 +252,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		CEPA:               cepaSvc,
 		Dashboard:          dashSvc,
 		Settings:           settingsSvc,
+		AI:                 aiSvc,
 		Backup:             backupSvc,
 		GoogleDrive:        gdriveSvc,
 		RecycleBin:         recycleSvc,
@@ -433,6 +437,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.Settings != nil {
 		r.Settings.SetDB(newDB)
+	}
+	if r.AI != nil {
+		r.AI.SetDB(newDB)
 	}
 	if r.Backup != nil {
 		r.Backup.SetDB(newDB)

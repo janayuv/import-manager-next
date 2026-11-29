@@ -18,6 +18,7 @@ const (
 	BackupPassphraseAccount       = "ImportManager_BackupPassphrase_v1"
 	GoogleDriveTokensAccount      = "ImportManager_GoogleDriveTokens_v1"
 	GoogleDriveOAuthClientAccount = "ImportManager_GoogleDriveOAuthClient_v1"
+	OpenRouterAPIKeyAccount       = "ImportManager_OpenRouterApiKey_v1"
 )
 
 // ErrSecretNotFound is returned when a named secret is not present in the credential store.

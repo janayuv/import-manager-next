@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { AlertCircle, Bug, CheckCircle2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, Bug, CheckCircle2, Loader2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,12 +8,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { aiService } from '@/services/ai-service';
 import { workflowService, type BugNote, type ErrorMemoryRecord } from '@/services/workflow-service';
 
 export function ErrorCenterPage() {
   const [errors, setErrors] = React.useState<ErrorMemoryRecord[]>([]);
   const [bugNotes, setBugNotes] = React.useState<BugNote[]>([]);
   const [statusFilter, setStatusFilter] = React.useState('all');
+  const [explainingId, setExplainingId] = React.useState<string | null>(null);
 
   const [bugTitle, setBugTitle] = React.useState('');
   const [bugDesc, setBugDesc] = React.useState('');
@@ -42,6 +44,25 @@ export function ErrorCenterPage() {
       await refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Status update failed');
+    }
+  };
+
+  const handleExplainError = async (id: string) => {
+    setExplainingId(id);
+    try {
+      const res = await aiService.explainError(id);
+      setErrors((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, aiSummary: res.summary } : item)),
+      );
+      toast.success(
+        res.cached
+          ? 'Loaded cached AI diagnostic summary'
+          : `AI explanation saved (${res.modelUsed || 'OpenRouter'})`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to explain error with AI');
+    } finally {
+      setExplainingId(null);
     }
   };
 
@@ -128,8 +149,8 @@ export function ErrorCenterPage() {
                 <p className="text-sm text-muted-foreground">No recorded error groups match this filter.</p>
               ) : (
                 errors.map((err) => (
-                  <div key={err.id} className="flex flex-wrap items-center justify-between gap-3 rounded border p-3 text-sm">
-                    <div className="space-y-1">
+                  <div key={err.id} className="flex flex-wrap items-start justify-between gap-3 rounded border p-3 text-sm">
+                    <div className="space-y-1.5 flex-1 min-w-[240px]">
                       <div className="flex items-center gap-2 font-medium">
                         <AlertCircle className="h-4 w-4 text-destructive" />
                         <span>{err.errorMessage}</span>
@@ -139,8 +160,32 @@ export function ErrorCenterPage() {
                       <div className="text-xs text-muted-foreground">
                         Module: {err.moduleName || 'core'} • Command: {err.commandName || 'n/a'} • Last seen: {err.lastSeenAt}
                       </div>
+                      {err.aiSummary && (
+                        <div className="mt-1.5 rounded-md border border-primary/20 bg-primary/5 p-2.5 text-xs text-foreground">
+                          <div className="mb-0.5 flex items-center gap-1 font-medium text-primary">
+                            <Sparkles className="h-3 w-3" />
+                            AI Diagnostic Summary
+                          </div>
+                          <p className="whitespace-pre-wrap leading-relaxed">{err.aiSummary}</p>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {!err.aiSummary && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={explainingId === err.id}
+                          onClick={() => void handleExplainError(err.id)}
+                        >
+                          {explainingId === err.id ? (
+                            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="mr-1 h-3 w-3" />
+                          )}
+                          Explain with AI
+                        </Button>
+                      )}
                       {err.status !== 'acknowledged' && (
                         <Button
                           size="sm"

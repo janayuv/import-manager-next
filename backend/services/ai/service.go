@@ -1,0 +1,1620 @@
+package ai
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/janayuv/import-manager-next/backend/crypto"
+	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/security"
+)
+
+const (
+	configSettingsKey      = "ai_openrouter_config"
+	usageSettingsKey       = "ai_openrouter_usage"
+	cacheSettingsKeyPrefix = "ai_openrouter_cache_"
+	maxCachedEntries       = 50
+)
+
+type persistedAIConfig struct {
+	Enabled             bool     `json:"enabled"`
+	PrimaryModel        string   `json:"primaryModel"`
+	FallbackModels      []string `json:"fallbackModels"`
+	DailyCallLimit      int      `json:"dailyCallLimit"`
+	RedactSensitiveData bool     `json:"redactSensitiveData"`
+}
+
+type dailyUsageState struct {
+	DateUTC string `json:"dateUtc"`
+	Count   int    `json:"count"`
+}
+
+// Service provides opt-in OpenRouter (:free) AI assistance backed by Windows Credential Manager and app_settings.
+type Service struct {
+	db         *sql.DB
+	security   *security.Service
+	audit      *audit.Service
+	secrets    crypto.SecretStore
+	BaseURL    string
+	httpClient *http.Client
+	nowFn      func() time.Time
+
+	dbMu          sync.RWMutex
+	rateMu        sync.Mutex
+	rpmTimestamps []time.Time
+}
+
+// NewService creates an OpenRouter AI service.
+func NewService(db *sql.DB, sec *security.Service, aud *audit.Service, secrets crypto.SecretStore) *Service {
+	return &Service{
+		db:         db,
+		security:   sec,
+		audit:      aud,
+		secrets:    secrets,
+		BaseURL:    DefaultBaseURL,
+		httpClient: &http.Client{Timeout: DefaultHTTPTimeout},
+		nowFn:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetDB rebinds the service to an active database handle on company switch.
+func (s *Service) SetDB(db *sql.DB) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	s.db = db
+}
+
+func defaultPersistedConfig() persistedAIConfig {
+	fallbacks := make([]string, len(DefaultFallbackModels))
+	copy(fallbacks, DefaultFallbackModels)
+	return persistedAIConfig{
+		Enabled:             false,
+		PrimaryModel:        DefaultPrimaryModel,
+		FallbackModels:      fallbacks,
+		DailyCallLimit:      DefaultDailyCallLimit,
+		RedactSensitiveData: true,
+	}
+}
+
+func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
+	cfg.PrimaryModel = strings.TrimSpace(cfg.PrimaryModel)
+	if cfg.PrimaryModel == "" {
+		cfg.PrimaryModel = DefaultPrimaryModel
+	}
+
+	seen := map[string]bool{cfg.PrimaryModel: true}
+	cleanFallbacks := make([]string, 0, len(cfg.FallbackModels))
+	for _, m := range cfg.FallbackModels {
+		trimmed := strings.TrimSpace(m)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			cleanFallbacks = append(cleanFallbacks, trimmed)
+		}
+	}
+	if len(cleanFallbacks) == 0 {
+		for _, m := range DefaultFallbackModels {
+			if !seen[m] {
+				seen[m] = true
+				cleanFallbacks = append(cleanFallbacks, m)
+			}
+		}
+	}
+	cfg.FallbackModels = cleanFallbacks
+
+	if cfg.DailyCallLimit <= 0 {
+		cfg.DailyCallLimit = DefaultDailyCallLimit
+	} else if cfg.DailyCallLimit > MaxDailyCallLimit {
+		cfg.DailyCallLimit = MaxDailyCallLimit
+	}
+	return cfg
+}
+
+func (s *Service) getDB() (*sql.DB, error) {
+	s.dbMu.RLock()
+	db := s.db
+	s.dbMu.RUnlock()
+	if db == nil {
+		return nil, errors.New("ai service database is not initialized")
+	}
+	return db, nil
+}
+
+func (s *Service) readAppSetting(key string) (string, bool, error) {
+	db, err := s.getDB()
+	if err != nil {
+		return "", false, err
+	}
+	var val string
+	err = db.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (s *Service) writeAppSetting(key, val string) error {
+	db, err := s.getDB()
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(
+		`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, val,
+	)
+	return err
+}
+
+func (s *Service) loadConfig() (persistedAIConfig, error) {
+	cfg := defaultPersistedConfig()
+	raw, found, err := s.readAppSetting(configSettingsKey)
+	if err != nil {
+		return cfg, err
+	}
+	if found && strings.TrimSpace(raw) != "" {
+		if unmarshalErr := json.Unmarshal([]byte(raw), &cfg); unmarshalErr != nil {
+			return defaultPersistedConfig(), nil
+		}
+	}
+	return normalizeConfig(cfg), nil
+}
+
+func (s *Service) loadUsage() (dailyUsageState, error) {
+	today := s.nowFn().Format("2006-01-02")
+	state := dailyUsageState{DateUTC: today, Count: 0}
+	raw, found, err := s.readAppSetting(usageSettingsKey)
+	if err != nil {
+		return state, err
+	}
+	if !found || strings.TrimSpace(raw) == "" {
+		return state, nil
+	}
+	var loaded dailyUsageState
+	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
+		return state, nil
+	}
+	if loaded.DateUTC != today {
+		return state, nil
+	}
+	return loaded, nil
+}
+
+func (s *Service) incrementUsage() error {
+	state, err := s.loadUsage()
+	if err != nil {
+		return err
+	}
+	state.Count++
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return s.writeAppSetting(usageSettingsKey, string(raw))
+}
+
+func (s *Service) checkAndReserveRateSlot(dailyLimit int) error {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+
+	usage, err := s.loadUsage()
+	if err != nil {
+		return fmt.Errorf("read AI usage quota: %w", err)
+	}
+	if usage.Count >= dailyLimit {
+		return fmt.Errorf("daily AI call limit reached (%d/%d UTC); resets at 00:00 UTC or adjust limit in Settings", usage.Count, dailyLimit)
+	}
+
+	now := s.nowFn()
+	cutoff := now.Add(-1 * time.Minute)
+	kept := s.rpmTimestamps[:0]
+	for _, ts := range s.rpmTimestamps {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= FreeTierMaxRPM {
+		return fmt.Errorf("per-minute AI rate limit reached (%d requests/min for OpenRouter free tier); wait a few seconds and retry", FreeTierMaxRPM)
+	}
+	s.rpmTimestamps = append(kept, now)
+	return nil
+}
+
+func (s *Service) resolveAPIKey() (string, error) {
+	if s.secrets == nil {
+		return "", errors.New("credential store unavailable")
+	}
+	key, err := s.secrets.GetSecret(crypto.OpenRouterAPIKeyAccount)
+	if err != nil {
+		if errors.Is(err, crypto.ErrSecretNotFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read OpenRouter API key: %w", err)
+	}
+	return strings.TrimSpace(key), nil
+}
+
+// GetSettings returns the current OpenRouter AI settings, masked key hint, and today's call usage.
+func (s *Service) GetSettings() (models.AISettings, error) {
+	if _, err := s.security.RequirePermission(security.PermDataRead); err != nil {
+		return models.AISettings{}, err
+	}
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	usage, err := s.loadUsage()
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	key, err := s.resolveAPIKey()
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	return models.AISettings{
+		Enabled:             cfg.Enabled,
+		PrimaryModel:        cfg.PrimaryModel,
+		FallbackModels:      cfg.FallbackModels,
+		DailyCallLimit:      cfg.DailyCallLimit,
+		RedactSensitiveData: cfg.RedactSensitiveData,
+		HasAPIKey:           key != "",
+		APIKeyHint:          MaskAPIKeyHint(key),
+		CallsUsedToday:      usage.Count,
+		QuotaDateUTC:        usage.DateUTC,
+	}, nil
+}
+
+// SaveSettings persists OpenRouter AI preferences in app_settings.
+func (s *Service) SaveSettings(in models.SaveAISettingsInput) (models.AISettings, error) {
+	sess, err := s.security.RequireAnyPermission(
+		security.PermAdminSystemTools,
+		security.PermAutomationSystemAgent,
+		security.PermBackupSettings,
+	)
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	cfg := normalizeConfig(persistedAIConfig{
+		Enabled:             in.Enabled,
+		PrimaryModel:        in.PrimaryModel,
+		FallbackModels:      in.FallbackModels,
+		DailyCallLimit:      in.DailyCallLimit,
+		RedactSensitiveData: in.RedactSensitiveData,
+	})
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return models.AISettings{}, fmt.Errorf("marshal AI settings: %w", err)
+	}
+	if err := s.writeAppSetting(configSettingsKey, string(raw)); err != nil {
+		return models.AISettings{}, fmt.Errorf("persist AI settings: %w", err)
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_SETTINGS_SAVED", "ai_config", configSettingsKey, "SUCCESS", "INFO", cfg)
+	}
+	return s.GetSettings()
+}
+
+// SaveAPIKey stores the OpenRouter API key securely in Windows Credential Manager (never in SQLite).
+func (s *Service) SaveAPIKey(apiKey string) (models.AISettings, error) {
+	sess, err := s.security.RequireAnyPermission(
+		security.PermAdminSystemTools,
+		security.PermAutomationSystemAgent,
+		security.PermBackupSettings,
+	)
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	trimmed := strings.TrimSpace(apiKey)
+	if trimmed == "" {
+		return models.AISettings{}, errors.New("API key cannot be empty")
+	}
+	if len(trimmed) < 12 {
+		return models.AISettings{}, errors.New("API key appears too short")
+	}
+	if s.secrets == nil {
+		return models.AISettings{}, errors.New("credential store unavailable")
+	}
+	if err := s.secrets.SetSecret(crypto.OpenRouterAPIKeyAccount, trimmed); err != nil {
+		return models.AISettings{}, fmt.Errorf("store OpenRouter API key: %w", err)
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_SAVED", "credential", crypto.OpenRouterAPIKeyAccount, "SUCCESS", "SECURITY", map[string]any{
+			"hint": MaskAPIKeyHint(trimmed),
+		})
+	}
+	return s.GetSettings()
+}
+
+// DeleteAPIKey removes the stored OpenRouter API key from Windows Credential Manager.
+func (s *Service) DeleteAPIKey() (models.AISettings, error) {
+	sess, err := s.security.RequireAnyPermission(
+		security.PermAdminSystemTools,
+		security.PermAutomationSystemAgent,
+		security.PermBackupSettings,
+	)
+	if err != nil {
+		return models.AISettings{}, err
+	}
+	if s.secrets == nil {
+		return models.AISettings{}, errors.New("credential store unavailable")
+	}
+	if err := s.secrets.DeleteSecret(crypto.OpenRouterAPIKeyAccount); err != nil {
+		return models.AISettings{}, fmt.Errorf("delete OpenRouter API key: %w", err)
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_DELETED", "credential", crypto.OpenRouterAPIKeyAccount, "SUCCESS", "SECURITY", map[string]any{})
+	}
+	return s.GetSettings()
+}
+
+// ListFreeModels fetches live zero-cost text chat models from OpenRouter's /models catalog.
+func (s *Service) ListFreeModels() ([]models.AIFreeModelOption, error) {
+	if _, err := s.security.RequirePermission(security.PermDataRead); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+	return fetchOpenRouterFreeModels(ctx, s.httpClient, s.BaseURL)
+}
+
+func (s *Service) executeCompletion(
+	ctx context.Context,
+	cfg persistedAIConfig,
+	apiKey string,
+	systemPrompt string,
+	userPrompt string,
+	maxTokens int,
+) (string, string, error) {
+	return s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, nil, maxTokens)
+}
+
+func (s *Service) executeMultimodalCompletion(
+	ctx context.Context,
+	cfg persistedAIConfig,
+	apiKey string,
+	systemPrompt string,
+	userPrompt string,
+	imageDataURLs []string,
+	maxTokens int,
+) (string, string, error) {
+	if err := s.checkAndReserveRateSlot(cfg.DailyCallLimit); err != nil {
+		return "", "", err
+	}
+
+	candidates := make([]string, 0, 1+len(cfg.FallbackModels))
+	candidates = append(candidates, cfg.PrimaryModel)
+	candidates = append(candidates, cfg.FallbackModels...)
+
+	modelsToTry := make([]string, 0, len(candidates))
+	for _, m := range candidates {
+		if strings.Contains(strings.ToLower(m), "embed") {
+			continue
+		}
+		modelsToTry = append(modelsToTry, m)
+	}
+	if len(modelsToTry) == 0 {
+		return "", "", errors.New("selected model is an embedding model and does not support chat completions; choose a text :free model or openrouter/free")
+	}
+
+	var lastErr error
+	for _, modelID := range modelsToTry {
+		_ = s.incrementUsage()
+		text, resolvedModel, err := callOpenRouter(ctx, s.httpClient, s.BaseURL, apiKey, modelID, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+		if err == nil {
+			return text, resolvedModel, nil
+		}
+		lastErr = err
+		var apiErr *openRouterAPIError
+		if errors.As(err, &apiErr) && apiErr.isRetryableFallback() {
+			continue
+		}
+		return "", "", err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no OpenRouter model succeeded")
+	}
+	return "", "", lastErr
+}
+
+func (s *Service) requireReady(allowWhenDisabled bool) (persistedAIConfig, string, error) {
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return cfg, "", err
+	}
+	if !allowWhenDisabled && !cfg.Enabled {
+		return cfg, "", errors.New("OpenRouter AI assistant is disabled; enable it in Application Settings first")
+	}
+	apiKey, err := s.resolveAPIKey()
+	if err != nil {
+		return cfg, "", err
+	}
+	if apiKey == "" {
+		return cfg, "", errors.New("OpenRouter API key is not configured; save your API key in Application Settings")
+	}
+	return cfg, apiKey, nil
+}
+
+// TestConnection verifies the saved OpenRouter API key and primary/fallback free model configuration.
+func (s *Service) TestConnection() (models.AIConnectionTestResult, error) {
+	sess, err := s.security.RequireAnyPermission(
+		security.PermAdminSystemTools,
+		security.PermAutomationSystemAgent,
+		security.PermBackupSettings,
+	)
+	if err != nil {
+		return models.AIConnectionTestResult{}, err
+	}
+	cfg, apiKey, err := s.requireReady(true)
+	if err != nil {
+		return models.AIConnectionTestResult{Success: false, Message: err.Error()}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	start := time.Now()
+	reply, modelUsed, callErr := s.executeCompletion(
+		ctx,
+		cfg,
+		apiKey,
+		"Respond with only the word OK.",
+		"Connection health check.",
+		512,
+	)
+	latency := time.Since(start).Milliseconds()
+	if callErr != nil {
+		if s.audit != nil {
+			_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", "openrouter", "FAILED", "WARNING", map[string]any{
+				"error": callErr.Error(),
+			})
+		}
+		return models.AIConnectionTestResult{
+			Success:   false,
+			Message:   callErr.Error(),
+			LatencyMs: latency,
+		}, nil
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", "openrouter", "SUCCESS", "INFO", map[string]any{
+			"model":     modelUsed,
+			"latencyMs": latency,
+		})
+	}
+	return models.AIConnectionTestResult{
+		Success:   true,
+		ModelUsed: modelUsed,
+		Message:   fmt.Sprintf("Connected (%s)", strings.TrimSpace(reply)),
+		LatencyMs: latency,
+	}, nil
+}
+
+func computeCacheKey(namespace string, parts ...string) string {
+	h := sha256.New()
+	h.Write([]byte(namespace))
+	for _, p := range parts {
+		h.Write([]byte{0})
+		h.Write([]byte(p))
+	}
+	return cacheSettingsKeyPrefix + hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+func (s *Service) getCachedValue(cacheKey string) (string, bool) {
+	val, found, err := s.readAppSetting(cacheKey)
+	if err != nil || !found || strings.TrimSpace(val) == "" {
+		return "", false
+	}
+	return val, true
+}
+
+func (s *Service) putCachedValue(cacheKey, val string) {
+	db, err := s.getDB()
+	if err != nil {
+		return
+	}
+	_ = s.writeAppSetting(cacheKey, val)
+	// Keep cache bounded so app_settings stays lean.
+	_, _ = db.Exec(
+		`DELETE FROM app_settings
+		 WHERE key LIKE ? AND key NOT IN (
+		   SELECT key FROM app_settings WHERE key LIKE ? ORDER BY datetime(updated_at) DESC LIMIT ?
+		 )`,
+		cacheSettingsKeyPrefix+"%",
+		cacheSettingsKeyPrefix+"%",
+		maxCachedEntries,
+	)
+}
+
+// ExplainError generates and persists a plain-English root-cause summary into error_memory.ai_summary.
+func (s *Service) ExplainError(errorID string) (models.AIErrorExplanationResult, error) {
+	sess, err := s.security.RequireAnyPermission(
+		security.PermAdminSystemHealth,
+		security.PermAutomationOpsCenter,
+		security.PermDataWrite,
+	)
+	if err != nil {
+		return models.AIErrorExplanationResult{}, err
+	}
+	trimmedID := strings.TrimSpace(errorID)
+	if trimmedID == "" {
+		return models.AIErrorExplanationResult{}, errors.New("errorId is required")
+	}
+
+	db, err := s.getDB()
+	if err != nil {
+		return models.AIErrorExplanationResult{}, err
+	}
+
+	var fingerprint, modName, cmdName, errCode, errMsg, stackTrace, existingSummary string
+	err = db.QueryRow(
+		`SELECT COALESCE(fingerprint, ''), COALESCE(module_name, ''), COALESCE(command_name, ''),
+		        COALESCE(error_code, ''), error_message, COALESCE(stack_trace, ''), COALESCE(ai_summary, '')
+		 FROM error_memory WHERE id = ?`,
+		trimmedID,
+	).Scan(&fingerprint, &modName, &cmdName, &errCode, &errMsg, &stackTrace, &existingSummary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.AIErrorExplanationResult{}, errors.New("error record not found")
+	}
+	if err != nil {
+		return models.AIErrorExplanationResult{}, fmt.Errorf("load error record: %w", err)
+	}
+
+	if strings.TrimSpace(existingSummary) != "" {
+		return models.AIErrorExplanationResult{
+			ErrorID: trimmedID,
+			Summary: existingSummary,
+			Cached:  true,
+		}, nil
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIErrorExplanationResult{}, err
+	}
+
+	stackSnippet := strings.TrimSpace(stackTrace)
+	if len(stackSnippet) > 600 {
+		stackSnippet = stackSnippet[:600]
+	}
+
+	payload := fmt.Sprintf(
+		"Module: %s\nCommand: %s\nError Code: %s\nMessage: %s\nStack snippet: %s",
+		modName, cmdName, errCode, errMsg, stackSnippet,
+	)
+	if cfg.RedactSensitiveData {
+		payload = RedactSensitiveText(payload)
+	}
+
+	cacheKey := computeCacheKey("explain_error", fingerprint, payload)
+	if cachedSummary, hit := s.getCachedValue(cacheKey); hit {
+		_, _ = db.Exec(`UPDATE error_memory SET ai_summary = ? WHERE id = ?`, cachedSummary, trimmedID)
+		return models.AIErrorExplanationResult{
+			ErrorID: trimmedID,
+			Summary: cachedSummary,
+			Cached:  true,
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You are a senior diagnostics assistant for Import Manager (Go + Wails + SQLCipher desktop ERP). " +
+		"Explain the likely root cause and 2-3 safe operator troubleshooting steps in concise plain text (max 90 words). Do not invent file paths."
+	summary, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, payload, 1024)
+	if err != nil {
+		return models.AIErrorExplanationResult{}, err
+	}
+
+	if _, updErr := db.Exec(`UPDATE error_memory SET ai_summary = ? WHERE id = ?`, summary, trimmedID); updErr != nil {
+		return models.AIErrorExplanationResult{}, fmt.Errorf("save ai_summary: %w", updErr)
+	}
+	s.putCachedValue(cacheKey, summary)
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_EXPLAIN_ERROR", "error_memory", trimmedID, "SUCCESS", "INFO", map[string]any{
+			"model": modelUsed,
+		})
+	}
+
+	return models.AIErrorExplanationResult{
+		ErrorID:   trimmedID,
+		Summary:   summary,
+		ModelUsed: modelUsed,
+		Cached:    false,
+	}, nil
+}
+
+type rawExpenseParseResponse struct {
+	Lines []models.AIParsedExpenseLine `json:"lines"`
+	Notes string                       `json:"notes"`
+}
+
+// ParseExpenseLines converts unstructured CHA/forwarder invoice text into structured expense lines
+// aligned with active expense_types in the database, ready for human review in ExpensePasteLinesDialog.
+func (s *Service) ParseExpenseLines(rawText string) (models.AIParseExpenseLinesResult, error) {
+	return s.ParseExpenseDocument(rawText, nil)
+}
+
+// ParseExpenseDocument extracts expense lines from unstructured text and/or bill images (PNG/JPEG/WEBP data URLs).
+func (s *Service) ParseExpenseDocument(rawText string, imageDataURLs []string) (models.AIParseExpenseLinesResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, err
+	}
+	cleanImages, err := validateImageDataURLs(imageDataURLs)
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, err
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(cleanImages) == 0 {
+		return models.AIParseExpenseLinesResult{}, errors.New("paste text or upload a bill image/PDF")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, err
+	}
+
+	db, err := s.getDB()
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, err
+	}
+
+	rows, err := db.Query(`SELECT name FROM expense_types WHERE COALESCE(is_active, 1) = 1 ORDER BY name ASC`)
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, fmt.Errorf("load expense types: %w", err)
+	}
+	defer rows.Close()
+
+	var typeNames []string
+	for rows.Next() {
+		var name string
+		if scanErr := rows.Scan(&name); scanErr == nil && strings.TrimSpace(name) != "" {
+			typeNames = append(typeNames, strings.TrimSpace(name))
+		}
+	}
+
+	sanitizedText := trimmed
+	if cfg.RedactSensitiveData && sanitizedText != "" {
+		sanitizedText = RedactSensitiveText(trimmed)
+	}
+
+	typesCatalog := strings.Join(typeNames, ", ")
+	cacheParts := []string{typesCatalog, sanitizedText}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("parse_expenses", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIParseExpenseLinesResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && len(cachedRes.Lines) > 0 {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You extract import logistics/CHA expense line items into strict JSON. " +
+		"Return ONLY valid JSON with schema: {\"lines\":[{\"expenseType\":string,\"basicAmount\":number,\"cgstPct\":number,\"sgstPct\":number,\"igstPct\":number,\"tdsPct\":number,\"remarks\":string}],\"notes\":string}. " +
+		"Match expenseType to the closest name from the allowed catalog when possible. Use 0 for unknown tax percentages. Never invent amounts not present in the input."
+
+	userPrompt := fmt.Sprintf("Allowed expense types: [%s]\n\nUnstructured text:\n%s", typesCatalog, sanitizedText)
+	if sanitizedText == "" {
+		userPrompt = fmt.Sprintf("Allowed expense types: [%s]\n\nExtract all logistics/CHA charge line items from the attached bill image(s).", typesCatalog)
+	}
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	if err != nil {
+		return models.AIParseExpenseLinesResult{}, err
+	}
+
+	jsonBody := extractJSONPayload(completion)
+	var parsed rawExpenseParseResponse
+	if err := json.Unmarshal([]byte(jsonBody), &parsed); err != nil {
+		return models.AIParseExpenseLinesResult{}, fmt.Errorf("AI returned invalid JSON structure: %w", err)
+	}
+	if len(parsed.Lines) == 0 {
+		return models.AIParseExpenseLinesResult{}, errors.New("no expense lines could be identified from the pasted text")
+	}
+
+	formattedLines := make([]string, 0, len(parsed.Lines))
+	cleanLines := make([]models.AIParsedExpenseLine, 0, len(parsed.Lines))
+	for _, line := range parsed.Lines {
+		et := strings.TrimSpace(line.ExpenseType)
+		if et == "" || line.BasicAmount <= 0 {
+			continue
+		}
+		line.ExpenseType = et
+		line.Remarks = strings.ReplaceAll(strings.TrimSpace(line.Remarks), "\t", " ")
+		cleanLines = append(cleanLines, line)
+		formattedLines = append(formattedLines, fmt.Sprintf(
+			"%s\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%s",
+			line.ExpenseType,
+			line.BasicAmount,
+			line.CgstPct,
+			line.SgstPct,
+			line.IgstPct,
+			line.TdsPct,
+			line.Remarks,
+		))
+	}
+	if len(cleanLines) == 0 {
+		return models.AIParseExpenseLinesResult{}, errors.New("parsed lines had zero or invalid amounts")
+	}
+
+	res := models.AIParseExpenseLinesResult{
+		Lines:              cleanLines,
+		FormattedPasteText: strings.Join(formattedLines, "\n"),
+		ModelUsed:          modelUsed,
+		Cached:             false,
+		Notes:              strings.TrimSpace(parsed.Notes),
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_PARSE_EXPENSE_LINES", "expense_draft", "", "SUCCESS", "INFO", map[string]any{
+			"model":     modelUsed,
+			"lineCount": len(cleanLines),
+		})
+	}
+
+	return res, nil
+}
+
+type rawDraftResponse struct {
+	Subject string `json:"subject"`
+	Body    string `json:"body"`
+}
+
+// DraftCommunication generates an editable follow-up draft for suppliers or clearing agents.
+func (s *Service) DraftCommunication(in models.AIDraftCommunicationInput) (models.AIDraftCommunicationResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIDraftCommunicationResult{}, err
+	}
+	ctxText := strings.TrimSpace(in.ContextSummary)
+	if ctxText == "" {
+		return models.AIDraftCommunicationResult{}, errors.New("contextSummary is required")
+	}
+	if len(ctxText) > 4000 {
+		ctxText = ctxText[:4000]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIDraftCommunicationResult{}, err
+	}
+
+	if cfg.RedactSensitiveData {
+		ctxText = RedactSensitiveText(ctxText)
+	}
+
+	channel := strings.ToLower(strings.TrimSpace(in.Channel))
+	if channel != "whatsapp" {
+		channel = "email"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You draft concise, polite business messages for an import logistics team. " +
+		"Return ONLY valid JSON: {\"subject\":string,\"body\":string}. Keep subject empty for whatsapp."
+	userPrompt := fmt.Sprintf(
+		"Channel: %s\nPurpose: %s\nRecipient: %s\nReference: %s\nDetails: %s",
+		channel, strings.TrimSpace(in.Purpose), strings.TrimSpace(in.RecipientName), strings.TrimSpace(in.ReferenceNo), ctxText,
+	)
+
+	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	if err != nil {
+		return models.AIDraftCommunicationResult{}, err
+	}
+
+	var parsed rawDraftResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIDraftCommunicationResult{
+			Subject:   strings.TrimSpace(in.ReferenceNo),
+			Body:      strings.TrimSpace(completion),
+			ModelUsed: modelUsed,
+		}, nil
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_DRAFT_COMMUNICATION", "communication", strings.TrimSpace(in.ReferenceNo), "SUCCESS", "INFO", map[string]any{
+			"model":   modelUsed,
+			"channel": channel,
+		})
+	}
+
+	return models.AIDraftCommunicationResult{
+		Subject:   strings.TrimSpace(parsed.Subject),
+		Body:      strings.TrimSpace(parsed.Body),
+		ModelUsed: modelUsed,
+	}, nil
+}
+
+type rawCsvMapResponse struct {
+	TargetToSource map[string]string `json:"targetToSource"`
+	Notes          string            `json:"notes"`
+}
+
+// MapCsvHeaders aligns uploaded CSV column headers (using only header + 2 sample rows) to expected template headers.
+func (s *Service) MapCsvHeaders(templateHeaders []string, sampleCsv string) (models.AICsvHeaderMapResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AICsvHeaderMapResult{}, err
+	}
+	cleanTargets := make([]string, 0, len(templateHeaders))
+	for _, h := range templateHeaders {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			cleanTargets = append(cleanTargets, trimmed)
+		}
+	}
+	if len(cleanTargets) == 0 {
+		return models.AICsvHeaderMapResult{}, errors.New("templateHeaders are required")
+	}
+	trimmedSample := strings.TrimSpace(sampleCsv)
+	if trimmedSample == "" {
+		return models.AICsvHeaderMapResult{}, errors.New("sampleCsv is required")
+	}
+	// Limit payload strictly to the first 3 lines (header + max 2 sample rows).
+	lines := strings.Split(strings.ReplaceAll(trimmedSample, "\r\n", "\n"), "\n")
+	if len(lines) > 3 {
+		lines = lines[:3]
+	}
+	limitedSample := strings.Join(lines, "\n")
+	if len(limitedSample) > 4000 {
+		limitedSample = limitedSample[:4000]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AICsvHeaderMapResult{}, err
+	}
+	if cfg.RedactSensitiveData {
+		limitedSample = RedactSensitiveText(limitedSample)
+	}
+
+	targetsJoined := strings.Join(cleanTargets, ", ")
+	cacheKey := computeCacheKey("map_csv_headers", targetsJoined, limitedSample)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AICsvHeaderMapResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && len(cachedRes.TargetToSource) > 0 {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You map uploaded CSV columns to an ERP template schema. " +
+		"Return ONLY valid JSON: {\"targetToSource\":{templateHeader: exactUploadedHeaderOrEmpty},\"notes\":string}. " +
+		"Every key in targetToSource must be an exact template header; values must be exact column names from the uploaded CSV header row or empty string \"\" if absent."
+	userPrompt := fmt.Sprintf("Target template headers: [%s]\n\nUploaded CSV sample:\n%s", targetsJoined, limitedSample)
+
+	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	if err != nil {
+		return models.AICsvHeaderMapResult{}, err
+	}
+
+	var parsed rawCsvMapResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AICsvHeaderMapResult{}, fmt.Errorf("AI returned invalid CSV mapping JSON: %w", err)
+	}
+
+	allowedTargets := make(map[string]bool, len(cleanTargets))
+	for _, t := range cleanTargets {
+		allowedTargets[t] = true
+	}
+	cleanMap := make(map[string]string, len(cleanTargets))
+	for k, v := range parsed.TargetToSource {
+		tk := strings.TrimSpace(k)
+		tv := strings.TrimSpace(v)
+		if allowedTargets[tk] && tv != "" {
+			cleanMap[tk] = tv
+		}
+	}
+	if len(cleanMap) == 0 {
+		return models.AICsvHeaderMapResult{}, errors.New("no matching CSV columns could be mapped")
+	}
+
+	res := models.AICsvHeaderMapResult{
+		TargetToSource: cleanMap,
+		ModelUsed:      modelUsed,
+		Cached:         false,
+		Notes:          strings.TrimSpace(parsed.Notes),
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_MAP_CSV_HEADERS", "csv_import", "", "SUCCESS", "INFO", map[string]any{
+			"model":       modelUsed,
+			"mappedCount": len(cleanMap),
+		})
+	}
+	return res, nil
+}
+
+type rawInvoiceExtractResponse struct {
+	SupplierName  string                          `json:"supplierName"`
+	InvoiceNumber string                          `json:"invoiceNumber"`
+	InvoiceDate   string                          `json:"invoiceDate"`
+	Currency      string                          `json:"currency"`
+	Incoterm      string                          `json:"incoterm"`
+	TotalValue    float64                         `json:"totalValue"`
+	BlAwbNumber   string                          `json:"blAwbNumber"`
+	Lines         []models.AIExtractedInvoiceLine `json:"lines"`
+	Notes         string                          `json:"notes"`
+}
+
+// ExtractCommercialInvoice extracts invoice header fields and SKU line items from invoice text and/or images.
+func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []string) (models.AIExtractedInvoiceResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIExtractedInvoiceResult{}, err
+	}
+	cleanImages, err := validateImageDataURLs(imageDataURLs)
+	if err != nil {
+		return models.AIExtractedInvoiceResult{}, err
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(cleanImages) == 0 {
+		return models.AIExtractedInvoiceResult{}, errors.New("paste invoice text or upload an invoice PDF/image")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIExtractedInvoiceResult{}, err
+	}
+
+	sanitizedText := trimmed
+	if cfg.RedactSensitiveData && sanitizedText != "" {
+		sanitizedText = RedactSensitiveText(trimmed)
+	}
+
+	cacheParts := []string{sanitizedText}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("extract_commercial_invoice", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIExtractedInvoiceResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You extract import commercial invoice header and line items into strict JSON. " +
+		"Return ONLY valid JSON: {\"supplierName\":string,\"invoiceNumber\":string,\"invoiceDate\":\"YYYY-MM-DD\",\"currency\":string,\"incoterm\":string,\"totalValue\":number,\"blAwbNumber\":string,\"lines\":[{\"partNumber\":string,\"description\":string,\"hsnCode\":string,\"unit\":string,\"quantity\":number,\"unitPrice\":number}],\"notes\":string}. " +
+		"Use 3-letter ISO currency code (e.g. USD, EUR, INR). Never invent values not present in the source."
+	userPrompt := "Extract commercial invoice header and line items from the provided document."
+	if sanitizedText != "" {
+		userPrompt = fmt.Sprintf("Commercial invoice text:\n%s", sanitizedText)
+	}
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	if err != nil {
+		return models.AIExtractedInvoiceResult{}, err
+	}
+
+	var parsed rawInvoiceExtractResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIExtractedInvoiceResult{}, fmt.Errorf("AI returned invalid invoice JSON: %w", err)
+	}
+
+	cleanLines := make([]models.AIExtractedInvoiceLine, 0, len(parsed.Lines))
+	pasteLines := make([]string, 0, len(parsed.Lines))
+	for _, ln := range parsed.Lines {
+		ln.PartNumber = strings.ReplaceAll(strings.TrimSpace(ln.PartNumber), "\t", " ")
+		ln.Description = strings.ReplaceAll(strings.TrimSpace(ln.Description), "\t", " ")
+		ln.HsnCode = strings.TrimSpace(ln.HsnCode)
+		ln.Unit = strings.TrimSpace(ln.Unit)
+		if ln.Unit == "" {
+			ln.Unit = "NOS"
+		}
+		if ln.PartNumber == "" && ln.Description == "" {
+			continue
+		}
+		cleanLines = append(cleanLines, ln)
+		if ln.PartNumber != "" && ln.Quantity > 0 {
+			pasteLines = append(pasteLines, fmt.Sprintf(
+				"%s\t%s\t%s\t%.4g\t%.4f",
+				ln.PartNumber,
+				ln.Description,
+				ln.Unit,
+				ln.Quantity,
+				ln.UnitPrice,
+			))
+		}
+	}
+
+	res := models.AIExtractedInvoiceResult{
+		SupplierName:       strings.TrimSpace(parsed.SupplierName),
+		InvoiceNumber:      strings.TrimSpace(parsed.InvoiceNumber),
+		InvoiceDate:        strings.TrimSpace(parsed.InvoiceDate),
+		Currency:           strings.ToUpper(strings.TrimSpace(parsed.Currency)),
+		Incoterm:           strings.ToUpper(strings.TrimSpace(parsed.Incoterm)),
+		TotalValue:         parsed.TotalValue,
+		BlAwbNumber:        strings.TrimSpace(parsed.BlAwbNumber),
+		Lines:              cleanLines,
+		FormattedPasteText: strings.Join(pasteLines, "\n"),
+		ModelUsed:          modelUsed,
+		Cached:             false,
+		Notes:              strings.TrimSpace(parsed.Notes),
+	}
+
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_EXTRACT_INVOICE", "commercial_invoice", res.InvoiceNumber, "SUCCESS", "INFO", map[string]any{
+			"model":     modelUsed,
+			"lineCount": len(cleanLines),
+			"images":    len(cleanImages),
+		})
+	}
+	return res, nil
+}
+
+type rawSuggestHSNResponse struct {
+	Candidates        []models.AIHSNCandidate `json:"candidates"`
+	SuggestedCategory string                  `json:"suggestedCategory"`
+	SuggestedEndUse   string                  `json:"suggestedEndUse"`
+	Notes             string                  `json:"notes"`
+}
+
+// SuggestHSN recommends candidate 8-digit Indian Customs Tariff (HSN/CTH) codes and category/end-use hints
+// from an item description for manual verification against the CBIC tariff.
+func (s *Service) SuggestHSN(
+	itemDescription string,
+	technicalWriteUp string,
+	countryOfOrigin string,
+	existingCategories []string,
+) (models.AISuggestHSNResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AISuggestHSNResult{}, err
+	}
+	desc := strings.TrimSpace(itemDescription)
+	tech := strings.TrimSpace(technicalWriteUp)
+	if desc == "" && tech == "" {
+		return models.AISuggestHSNResult{}, errors.New("itemDescription or technicalWriteUp is required")
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AISuggestHSNResult{}, err
+	}
+
+	if cfg.RedactSensitiveData {
+		desc = RedactSensitiveText(desc)
+		tech = RedactSensitiveText(tech)
+	}
+	if len(tech) > 2000 {
+		tech = tech[:2000]
+	}
+
+	cleanCats := make([]string, 0, len(existingCategories))
+	for _, c := range existingCategories {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			cleanCats = append(cleanCats, trimmed)
+		}
+	}
+	catsCatalog := strings.Join(cleanCats, ", ")
+	country := strings.TrimSpace(countryOfOrigin)
+
+	cacheKey := computeCacheKey("suggest_hsn", desc, tech, country, catsCatalog)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AISuggestHSNResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && len(cachedRes.Candidates) > 0 {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You are an Indian Customs Tariff (HSN/CTH) classification assistant. " +
+		"Return ONLY valid JSON: {\"candidates\":[{\"hsnCode\":string,\"description\":string,\"rationale\":string}],\"suggestedCategory\":string,\"suggestedEndUse\":string,\"notes\":string}. " +
+		"Provide 2-3 likely 8-digit (or 4-8 digit) Indian HSN codes ordered best-first. Pick suggestedCategory from allowed categories when possible. Keep descriptions and rationale concise."
+	userPrompt := fmt.Sprintf(
+		"Item description: %s\nTechnical write-up: %s\nCountry of origin: %s\nAllowed categories: [%s]",
+		desc, tech, country, catsCatalog,
+	)
+
+	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	if err != nil {
+		return models.AISuggestHSNResult{}, err
+	}
+
+	var parsed rawSuggestHSNResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AISuggestHSNResult{}, fmt.Errorf("AI returned invalid HSN suggestion JSON: %w", err)
+	}
+
+	cleanCandidates := make([]models.AIHSNCandidate, 0, len(parsed.Candidates))
+	for _, c := range parsed.Candidates {
+		c.HsnCode = strings.TrimSpace(c.HsnCode)
+		c.Description = strings.TrimSpace(c.Description)
+		c.Rationale = strings.TrimSpace(c.Rationale)
+		if c.HsnCode == "" {
+			continue
+		}
+		cleanCandidates = append(cleanCandidates, c)
+	}
+	if len(cleanCandidates) == 0 {
+		return models.AISuggestHSNResult{}, errors.New("AI did not return any HSN code candidates")
+	}
+
+	notes := strings.TrimSpace(parsed.Notes)
+	if notes == "" {
+		notes = "Verify the selected HSN code against the official CBIC Customs Tariff before BOE filing."
+	}
+
+	res := models.AISuggestHSNResult{
+		Candidates:        cleanCandidates,
+		SuggestedCategory: strings.TrimSpace(parsed.SuggestedCategory),
+		SuggestedEndUse:   strings.TrimSpace(parsed.SuggestedEndUse),
+		ModelUsed:         modelUsed,
+		Cached:            false,
+		Notes:             notes,
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_SUGGEST_HSN", "item_master", "", "SUCCESS", "INFO", map[string]any{
+			"model":          modelUsed,
+			"candidateCount": len(cleanCandidates),
+		})
+	}
+	return res, nil
+}
+
+type rawInsightBriefResponse struct {
+	Title       string   `json:"title"`
+	Summary     string   `json:"summary"`
+	Bullets     []string `json:"bullets"`
+	FocusAction string   `json:"focusAction"`
+}
+
+func (s *Service) generateInsightBrief(
+	auditAction string,
+	entityType string,
+	cacheNamespace string,
+	systemPrompt string,
+	payload string,
+	includeDateInCache bool,
+) (models.AIInsightBriefResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataRead, security.PermDataWrite)
+	if err != nil {
+		return models.AIInsightBriefResult{}, err
+	}
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return models.AIInsightBriefResult{}, errors.New("metrics payload is required")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIInsightBriefResult{}, err
+	}
+	if cfg.RedactSensitiveData {
+		trimmed = RedactSensitiveText(trimmed)
+	}
+
+	cacheParts := []string{trimmed}
+	if includeDateInCache {
+		cacheParts = append(cacheParts, s.nowFn().Format("2006-01-02"))
+	}
+	cacheKey := computeCacheKey(cacheNamespace, cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIInsightBriefResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && strings.TrimSpace(cachedRes.Summary) != "" {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, trimmed, 1024)
+	if err != nil {
+		return models.AIInsightBriefResult{}, err
+	}
+
+	var parsed rawInsightBriefResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIInsightBriefResult{}, fmt.Errorf("AI returned invalid insight JSON: %w", err)
+	}
+
+	cleanBullets := make([]string, 0, len(parsed.Bullets))
+	for _, b := range parsed.Bullets {
+		if bt := strings.TrimSpace(b); bt != "" {
+			cleanBullets = append(cleanBullets, bt)
+		}
+	}
+	summary := strings.TrimSpace(parsed.Summary)
+	if summary == "" && len(cleanBullets) == 0 {
+		return models.AIInsightBriefResult{}, errors.New("AI returned an empty briefing")
+	}
+
+	res := models.AIInsightBriefResult{
+		Title:       strings.TrimSpace(parsed.Title),
+		Summary:     summary,
+		Bullets:     cleanBullets,
+		FocusAction: strings.TrimSpace(parsed.FocusAction),
+		ModelUsed:   modelUsed,
+		Cached:      false,
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, auditAction, entityType, "", "SUCCESS", "INFO", map[string]any{
+			"model": modelUsed,
+		})
+	}
+	return res, nil
+}
+
+// GenerateExecutiveBriefing summarizes pre-computed dashboard KPIs and alerts into an executive digest.
+func (s *Service) GenerateExecutiveBriefing(metricsJSON string) (models.AIInsightBriefResult, error) {
+	systemPrompt := "You are an operations analyst for Import Manager ERP. " +
+		"Summarize the provided pre-computed import KPIs and alerts into strict JSON: " +
+		"{\"title\":string,\"summary\":string,\"bullets\":[string],\"focusAction\":string}. " +
+		"Include 3-5 concise bullets citing exact figures from the input only. Never invent numbers."
+	return s.generateInsightBrief(
+		"AI_DASHBOARD_BRIEFING",
+		"dashboard",
+		"dashboard_briefing",
+		systemPrompt,
+		metricsJSON,
+		true,
+	)
+}
+
+// ExplainPartCostVariance explains landed-cost drivers and period variance from pre-computed part analysis metrics.
+func (s *Service) ExplainPartCostVariance(partSummaryJSON string) (models.AIInsightBriefResult, error) {
+	systemPrompt := "You are a landed-cost & customs duty analyst for Import Manager ERP. " +
+		"Analyze the provided pre-computed part import history and landed-cost breakdown into strict JSON: " +
+		"{\"title\":string,\"summary\":string,\"bullets\":[string],\"focusAction\":string}. " +
+		"Explain the main cost drivers (material value, BCD/SWS/IGST/interest, logistics expenses, unit cost range across shipments) using only provided numbers."
+	return s.generateInsightBrief(
+		"AI_PART_VARIANCE_EXPLAIN",
+		"part_period_analysis",
+		"part_variance_brief",
+		systemPrompt,
+		partSummaryJSON,
+		false,
+	)
+}
+
+// AnalyzeCepaOpportunities summarizes CEPA/FTA compliance issues and missed preferential savings for review.
+func (s *Service) AnalyzeCepaOpportunities(cepaSummaryJSON string) (models.AIInsightBriefResult, error) {
+	systemPrompt := "You are an Indian Customs FTA/CEPA savings advisor for Import Manager ERP. " +
+		"Analyze the provided CEPA KPIs, COO compliance alerts, and missed opportunities into strict JSON: " +
+		"{\"title\":string,\"summary\":string,\"bullets\":[string],\"focusAction\":string}. " +
+		"Highlight missing Certificate of Origin (COO) risks and highest-value missed preferential-origin opportunities using only provided data."
+	return s.generateInsightBrief(
+		"AI_CEPA_REVIEW",
+		"cepa_savings",
+		"cepa_review_brief",
+		systemPrompt,
+		cepaSummaryJSON,
+		false,
+	)
+}
+
+type rawBOEExtractResponse struct {
+	BeNumber             string  `json:"beNumber"`
+	BeDate               string  `json:"beDate"`
+	Location             string  `json:"location"`
+	OocDate              string  `json:"oocDate"`
+	TotalAssessableValue float64 `json:"totalAssessableValue"`
+	TotalDuty            float64 `json:"totalDuty"`
+	DutyPaid             float64 `json:"dutyPaid"`
+	PaymentDate          string  `json:"paymentDate"`
+	ChallanNumber        string  `json:"challanNumber"`
+	RefId                string  `json:"refId"`
+	TransactionId        string  `json:"transactionId"`
+	Notes                string  `json:"notes"`
+}
+
+// ExtractBOE extracts Bill of Entry (First/Final Copy) and ICEGATE challan fields from text/images/PDFs.
+func (s *Service) ExtractBOE(rawText string, imageDataURLs []string) (models.AIExtractedBOEResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIExtractedBOEResult{}, err
+	}
+	cleanImages, err := validateImageDataURLs(imageDataURLs)
+	if err != nil {
+		return models.AIExtractedBOEResult{}, err
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(cleanImages) == 0 {
+		return models.AIExtractedBOEResult{}, errors.New("paste BOE text or upload a BOE PDF/image")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIExtractedBOEResult{}, err
+	}
+
+	sanitizedText := trimmed
+	if cfg.RedactSensitiveData && sanitizedText != "" {
+		sanitizedText = RedactSensitiveText(trimmed)
+	}
+
+	cacheParts := []string{sanitizedText}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("extract_boe", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIExtractedBOEResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && (cachedRes.BeNumber != "" || cachedRes.ChallanNumber != "") {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You extract Indian Customs Bill of Entry (BOE) and ICEGATE duty challan metadata into strict JSON. " +
+		"Return ONLY valid JSON: {\"beNumber\":string,\"beDate\":\"YYYY-MM-DD\",\"location\":string,\"oocDate\":\"YYYY-MM-DD\",\"totalAssessableValue\":number,\"totalDuty\":number,\"dutyPaid\":number,\"paymentDate\":\"YYYY-MM-DD\",\"challanNumber\":string,\"refId\":string,\"transactionId\":string,\"notes\":string}. " +
+		"Use Indian port codes for location when present (e.g. INMAA4, INNSA1). Use empty string or 0 for fields not present. Never invent values."
+	userPrompt := "Extract Bill of Entry and/or duty challan fields from the attached BOE document."
+	if sanitizedText != "" {
+		userPrompt = fmt.Sprintf("Bill of Entry / Challan text:\n%s", sanitizedText)
+	}
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 1024)
+	if err != nil {
+		return models.AIExtractedBOEResult{}, err
+	}
+
+	var parsed rawBOEExtractResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIExtractedBOEResult{}, fmt.Errorf("AI returned invalid BOE JSON: %w", err)
+	}
+
+	res := models.AIExtractedBOEResult{
+		BeNumber:             strings.TrimSpace(parsed.BeNumber),
+		BeDate:               strings.TrimSpace(parsed.BeDate),
+		Location:             strings.ToUpper(strings.TrimSpace(parsed.Location)),
+		OocDate:              strings.TrimSpace(parsed.OocDate),
+		TotalAssessableValue: parsed.TotalAssessableValue,
+		TotalDuty:            parsed.TotalDuty,
+		DutyPaid:             parsed.DutyPaid,
+		PaymentDate:          strings.TrimSpace(parsed.PaymentDate),
+		ChallanNumber:        strings.TrimSpace(parsed.ChallanNumber),
+		RefId:                strings.TrimSpace(parsed.RefId),
+		TransactionId:        strings.TrimSpace(parsed.TransactionId),
+		ModelUsed:            modelUsed,
+		Cached:               false,
+		Notes:                strings.TrimSpace(parsed.Notes),
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_EXTRACT_BOE", "boe_details", res.BeNumber, "SUCCESS", "INFO", map[string]any{
+			"model":  modelUsed,
+			"images": len(cleanImages),
+		})
+	}
+	return res, nil
+}
+
+type rawCBICParseResponse struct {
+	NotificationNumber string                    `json:"notificationNumber"`
+	EffectiveFrom      string                    `json:"effectiveFrom"`
+	Rates              []models.AIParsedCBICRate `json:"rates"`
+	Notes              string                    `json:"notes"`
+}
+
+// ParseCBICNotification serves as an AI fallback parser when CBIC exchange-rate gazette tables
+// do not match deterministic regex extraction.
+func (s *Service) ParseCBICNotification(rawText string, imageDataURLs []string) (models.AIParsedCBICResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIParsedCBICResult{}, err
+	}
+	cleanImages, err := validateImageDataURLs(imageDataURLs)
+	if err != nil {
+		return models.AIParsedCBICResult{}, err
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(cleanImages) == 0 {
+		return models.AIParsedCBICResult{}, errors.New("CBIC notification text or document image is required")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIParsedCBICResult{}, err
+	}
+
+	cacheParts := []string{trimmed}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("parse_cbic_notification", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIParsedCBICResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && len(cachedRes.Rates) > 0 {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You extract Indian CBIC Section 14 exchange rate notifications into strict JSON. " +
+		"Return ONLY valid JSON: {\"notificationNumber\":string,\"effectiveFrom\":\"YYYY-MM-DD\",\"rates\":[{\"currencyCode\":string,\"currencyName\":string,\"currencyUnit\":number,\"rateImport\":number,\"rateExport\":number}],\"notes\":string}. " +
+		"Use 3-letter ISO currencyCode (USD, EUR, JPY, KRW, etc.). Note that JPY/KRW often have currencyUnit 100. Never invent rates."
+	userPrompt := "Extract notification number, effective date, and currency import/export rates from the CBIC notification."
+	if trimmed != "" {
+		userPrompt = fmt.Sprintf("CBIC Notification text:\n%s", trimmed)
+	}
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	if err != nil {
+		return models.AIParsedCBICResult{}, err
+	}
+
+	var parsed rawCBICParseResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIParsedCBICResult{}, fmt.Errorf("AI returned invalid CBIC JSON: %w", err)
+	}
+
+	cleanRates := make([]models.AIParsedCBICRate, 0, len(parsed.Rates))
+	for _, r := range parsed.Rates {
+		r.CurrencyCode = strings.ToUpper(strings.TrimSpace(r.CurrencyCode))
+		r.CurrencyName = strings.TrimSpace(r.CurrencyName)
+		if r.CurrencyUnit <= 0 {
+			r.CurrencyUnit = 1
+		}
+		if r.CurrencyCode == "" || r.RateImport <= 0 {
+			continue
+		}
+		cleanRates = append(cleanRates, r)
+	}
+	if len(cleanRates) == 0 {
+		return models.AIParsedCBICResult{}, errors.New("AI could not extract any valid CBIC currency rates")
+	}
+
+	res := models.AIParsedCBICResult{
+		NotificationNumber: strings.TrimSpace(parsed.NotificationNumber),
+		EffectiveFrom:      strings.TrimSpace(parsed.EffectiveFrom),
+		Rates:              cleanRates,
+		ModelUsed:          modelUsed,
+		Cached:             false,
+		Notes:              strings.TrimSpace(parsed.Notes),
+	}
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_PARSE_CBIC", "cbic_rates", res.NotificationNumber, "SUCCESS", "INFO", map[string]any{
+			"model":     modelUsed,
+			"rateCount": len(cleanRates),
+		})
+	}
+	return res, nil
+}
+
+// GenerateTechnicalWriteUp generates a concise, customs-ready Item Master technical write-up for review.
+func (s *Service) GenerateTechnicalWriteUp(in models.AITechnicalWriteUpInput) (models.AITechnicalWriteUpResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AITechnicalWriteUpResult{}, err
+	}
+	desc := strings.TrimSpace(in.ItemDescription)
+	existing := strings.TrimSpace(in.ExistingNotes)
+	if desc == "" && existing == "" {
+		return models.AITechnicalWriteUpResult{}, errors.New("itemDescription or existingNotes is required")
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AITechnicalWriteUpResult{}, err
+	}
+
+	partNo := strings.TrimSpace(in.PartNumber)
+	hsn := strings.TrimSpace(in.HsnCode)
+	cat := strings.TrimSpace(in.Category)
+	endUse := strings.TrimSpace(in.EndUse)
+	origin := strings.TrimSpace(in.CountryOfOrigin)
+
+	if cfg.RedactSensitiveData {
+		desc = RedactSensitiveText(desc)
+		existing = RedactSensitiveText(existing)
+	}
+	if len(existing) > 2000 {
+		existing = existing[:2000]
+	}
+
+	cacheKey := computeCacheKey("tech_writeup", partNo, desc, hsn, cat, endUse, origin, existing)
+	if cachedWriteUp, hit := s.getCachedValue(cacheKey); hit {
+		return models.AITechnicalWriteUpResult{
+			WriteUp: cachedWriteUp,
+			Cached:  true,
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You write concise, clear technical write-ups for Indian Customs Bill of Entry (BOE) clearance and Item Master records. " +
+		"Produce plain text (no markdown headings or asterisks, max 120 words) covering: " +
+		"(1) Product Overview & Function, (2) Typical Construction/Material & Working Principle, (3) End-Use Application, and (4) HSN Alignment note if an HSN code is provided. " +
+		"Base technical details on the provided description without fabricating specific proprietary test numbers or unstated certifications."
+
+	userPrompt := fmt.Sprintf(
+		"Part Number: %s\nDescription: %s\nHSN Code: %s\nCategory: %s\nEnd Use: %s\nCountry of Origin: %s\nAdditional Notes: %s",
+		partNo, desc, hsn, cat, endUse, origin, existing,
+	)
+
+	writeUp, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	if err != nil {
+		return models.AITechnicalWriteUpResult{}, err
+	}
+	writeUp = strings.TrimSpace(writeUp)
+	s.putCachedValue(cacheKey, writeUp)
+
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_GENERATE_TECH_WRITEUP", "item_master", partNo, "SUCCESS", "INFO", map[string]any{
+			"model": modelUsed,
+		})
+	}
+	return models.AITechnicalWriteUpResult{
+		WriteUp:   writeUp,
+		ModelUsed: modelUsed,
+		Cached:    false,
+	}, nil
+}

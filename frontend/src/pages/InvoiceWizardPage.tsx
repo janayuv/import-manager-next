@@ -6,14 +6,19 @@ import {
   CheckCircle2,
   ChevronsUpDown,
   ClipboardPaste,
+  FileUp,
+  Loader2,
   Pencil,
   Plus,
   Save,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { prepareDocumentForAI } from '@/lib/document-ai';
+import { aiService } from '@/services/ai-service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -117,6 +122,10 @@ export function InvoiceWizardPage() {
 
   const [pasteOpen, setPasteOpen] = React.useState(false);
   const [pasteText, setPasteText] = React.useState('');
+  const [pasteImageUrls, setPasteImageUrls] = React.useState<string[]>([]);
+  const [pasteFileName, setPasteFileName] = React.useState('');
+  const [aiExtractingLines, setAiExtractingLines] = React.useState(false);
+  const pasteFileRef = React.useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = React.useState(false);
 
   const [drafts, setDrafts] = React.useState<StoredDraft[]>(() => {
@@ -1230,15 +1239,68 @@ export function InvoiceWizardPage() {
         </Card>
       )}
 
-      <Dialog open={pasteOpen} onOpenChange={setPasteOpen}>
+      <Dialog
+        open={pasteOpen}
+        onOpenChange={(open) => {
+          setPasteOpen(open);
+          if (!open) {
+            setPasteImageUrls([]);
+            setPasteFileName('');
+            setAiExtractingLines(false);
+          }
+        }}
+      >
         <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>Multi-Line Clipboard Paste</DialogTitle>
             <DialogDescription>
               Paste rows separated by tab, comma, semicolon, or pipe (Format A: PartNo, Qty, Price or
-              Format B: PartNo, Desc, Unit, Qty, Price).
+              Format B: PartNo, Desc, Unit, Qty, Price), or upload an invoice PDF/image for AI extraction.
             </DialogDescription>
           </DialogHeader>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={pasteFileRef}
+              type="file"
+              accept=".pdf,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                void prepareDocumentForAI(file, { includePdfVision: true })
+                  .then((prep) => {
+                    setPasteFileName(prep.fileName);
+                    setPasteImageUrls(prep.imageDataUrls);
+                    if (prep.text && !pasteText.trim()) {
+                      setPasteText(prep.text);
+                    }
+                    toast.success(`Attached ${prep.fileName} for AI line extraction`);
+                  })
+                  .catch((err) => {
+                    toast.error(err instanceof Error ? err.message : 'Failed to load document');
+                  })
+                  .finally(() => {
+                    if (pasteFileRef.current) pasteFileRef.current.value = '';
+                  });
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => pasteFileRef.current?.click()}
+              disabled={aiExtractingLines}
+            >
+              <FileUp className="mr-1.5 h-3.5 w-3.5" />
+              Upload PDF / Image
+            </Button>
+            {pasteFileName && (
+              <Badge variant="secondary" className="text-xs font-normal">
+                {pasteFileName}
+                {pasteImageUrls.length > 0 ? ` (${pasteImageUrls.length} img)` : ''}
+              </Badge>
+            )}
+          </div>
           <Textarea
             rows={7}
             className="font-mono text-xs"
@@ -1246,11 +1308,49 @@ export function InvoiceWizardPage() {
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
           />
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPasteOpen(false)}>
-              Cancel
+          <DialogFooter className="flex-wrap justify-between gap-2 sm:justify-between">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={aiExtractingLines || (!pasteText.trim() && pasteImageUrls.length === 0)}
+              onClick={() => {
+                setAiExtractingLines(true);
+                void aiService
+                  .extractCommercialInvoice(pasteText, pasteImageUrls)
+                  .then((res) => {
+                    if (!res.formattedPasteText.trim()) {
+                      toast.warning('AI extracted header info, but no SKU line items were found');
+                      return;
+                    }
+                    setPasteText(res.formattedPasteText);
+                    toast.success(
+                      `Extracted ${res.lines.length} line(s) — verify before clicking Parse & Append`,
+                    );
+                  })
+                  .catch((err) => {
+                    toast.error(err instanceof Error ? err.message : 'AI line extraction failed');
+                  })
+                  .finally(() => setAiExtractingLines(false));
+              }}
+            >
+              {aiExtractingLines ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              {aiExtractingLines ? 'Extracting...' : 'AI Extract Lines'}
             </Button>
-            <Button onClick={() => void handleMultiLinePaste()}>Parse &amp; Append</Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setPasteOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={() => void handleMultiLinePaste()}
+                disabled={aiExtractingLines || !pasteText.trim()}
+              >
+                Parse &amp; Append
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
