@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 26 {
-		t.Fatalf("expected 26 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 27 {
+		t.Fatalf("expected 27 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -202,5 +202,117 @@ func TestMigration0025_WizardSchemaAndBackfill(t *testing.T) {
 		VALUES ('SCA-M25-2', 'SCW-M25-1', 'SHP-M25-1', 'boe_first_copy', 'BOE_FIRST_COPY', 'PENDING')
 	`); err == nil {
 		t.Fatalf("expected duplicate active (workflow_id, activity_code) to fail idx_sca_active_workflow_activity")
+	}
+}
+
+func TestMigration0027_ContainerItemTrackingAndReportViewParity(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.4.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion != 27 {
+		t.Fatalf("expected 27 applied migrations, got %d", res.CurrentVersion)
+	}
+
+	// Verify container_id column exists on invoice_line_items
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(invoice_line_items)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(invoice_line_items) failed: %v", err)
+	}
+	hasContainerID := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			t.Fatalf("scan table_info failed: %v", err)
+		}
+		if name == "container_id" {
+			hasContainerID = true
+		}
+	}
+	rows.Close()
+	if !hasContainerID {
+		t.Fatalf("expected invoice_line_items to have column container_id")
+	}
+
+	// Verify idx_invoice_line_items_container_id index exists
+	var idxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM sqlite_schema
+		WHERE type = 'index' AND name = 'idx_invoice_line_items_container_id'
+	`).Scan(&idxCount); err != nil {
+		t.Fatalf("query sqlite_schema for index failed: %v", err)
+	}
+	if idxCount != 1 {
+		t.Fatalf("expected index idx_invoice_line_items_container_id to exist, count=%d", idxCount)
+	}
+
+	// Seed 1 supplier, 1 item (PART-SPLIT), 1 shipment (SHP-SPLIT), 2 containers (CONT-1, CONT-2),
+	// 1 invoice (INV-SPLIT) with two invoice_line_items rows for PART-SPLIT, and 1 boe_calculations row.
+	stmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, is_active)
+		 VALUES ('SUP-SPLIT', 'Split Container Supplier', 'DE', 'split@sup.de', 1)`,
+		`INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, supplier_id, is_active)
+		 VALUES ('ITM-SPLIT', 'PART-SPLIT', 'Split Part', 'PCS', 'USD', 6016.0, '84821010', 'SUP-SPLIT', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-SPLIT', 'SUP-SPLIT', 'INV-NO-SPLIT', '2026-12-01', 'Parts', 41606656.0, 'USD', 'FOB', 'SEA', 'STANDARD', 'in-transit')`,
+		`INSERT INTO shipment_containers (id, shipment_id, container_number)
+		 VALUES ('CONT-1', 'SHP-SPLIT', 'MSKU1111111')`,
+		`INSERT INTO shipment_containers (id, shipment_id, container_number)
+		 VALUES ('CONT-2', 'SHP-SPLIT', 'MSKU2222222')`,
+		`INSERT INTO invoices (id, shipment_id, status)
+		 VALUES ('INV-SPLIT', 'SHP-SPLIT', 'finalized')`,
+		`INSERT INTO invoice_line_items (id, invoice_id, item_id, quantity, unit_price, container_id)
+		 VALUES ('ILI-SPLIT-1', 'INV-SPLIT', 'ITM-SPLIT', 3456.0, 6016.0, 'CONT-1')`,
+		`INSERT INTO invoice_line_items (id, invoice_id, item_id, quantity, unit_price, container_id)
+		 VALUES ('ILI-SPLIT-2', 'INV-SPLIT', 'ITM-SPLIT', 3456.0, 6016.0, 'CONT-2')`,
+		`INSERT INTO boe_calculations (id, shipment_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		 VALUES ('CALC-SPLIT', 'SHP-SPLIT', 'Split Container Supplier', 'INV-NO-SPLIT', 'Final', '{}', '[]',
+		 '{"exchangeRate": 85.0, "interest": 0.0, "items": [{"partNumber": "PART-SPLIT", "description": "Split Part", "itemValueInr": 45000.0, "assessableValue": 50000.0, "bcdValue": 1000.0, "swsValue": 100.0, "igstValue": 0.0}]}')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	var rowCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM report_view WHERE invoice_no = 'INV-NO-SPLIT'`).Scan(&rowCount); err != nil {
+		t.Fatalf("count report_view rows failed: %v", err)
+	}
+	if rowCount != 1 {
+		t.Fatalf("expected exactly 1 aggregated row in report_view for split item, got %d", rowCount)
+	}
+
+	var qty, unitPrice, bcdAmount, ldcPerQty float64
+	if err := db.QueryRowContext(ctx, `
+		SELECT qty, unit_price, bcd_amount, ldc_per_qty
+		FROM report_view
+		WHERE invoice_no = 'INV-NO-SPLIT'
+	`).Scan(&qty, &unitPrice, &bcdAmount, &ldcPerQty); err != nil {
+		t.Fatalf("query report_view failed: %v", err)
+	}
+	if qty != 6912.0 {
+		t.Fatalf("expected aggregated qty 6912.0, got %v", qty)
+	}
+	if unitPrice != 6016.0 {
+		t.Fatalf("expected unit_price 6016.0, got %v", unitPrice)
+	}
+	if bcdAmount != 1000.0 {
+		t.Fatalf("expected non-duplicated bcd_amount 1000.0, got %v", bcdAmount)
+	}
+	expectedLdc := 6.6696 // ROUND((45000 + 1000 + 100) / 6912.0, 4)
+	if ldcPerQty != expectedLdc {
+		t.Fatalf("expected ldc_per_qty %v, got %v", expectedLdc, ldcPerQty)
 	}
 }
