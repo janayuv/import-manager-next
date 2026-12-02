@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/validation"
@@ -437,12 +438,277 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 		if n == 0 {
 			return fmt.Errorf("shipment %q not found", id)
 		}
+		if in.SyncContainers {
+			if syncErr := syncShipmentContainersTx(tx, cleanID, in.Containers); syncErr != nil {
+				return syncErr
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return models.Shipment{}, err
 	}
 	return r.GetByID(id)
+}
+
+func syncShipmentContainersTx(tx *sql.Tx, shipmentID string, inputs []models.ShipmentContainerInput) error {
+	rows, err := tx.Query(`
+		SELECT id, container_number, container_size_type, COALESCE(seal_number, ''),
+		       route_type, delivery_status, free_days_allowed, storage_rate_per_day,
+		       COALESCE(remarks, '')
+		FROM shipment_containers
+		WHERE shipment_id = ? AND deleted_at IS NULL
+		ORDER BY created_at ASC, id ASC`, shipmentID)
+	if err != nil {
+		return fmt.Errorf("load shipment containers: %w", err)
+	}
+
+	type existingCont struct {
+		ID         string
+		Number     string
+		SizeType   string
+		SealNumber string
+		RouteType  string
+		Status     string
+		FreeDays   int
+		Rate       float64
+		Remarks    string
+	}
+	var existingList []existingCont
+	byID := make(map[string]existingCont)
+	byNumber := make(map[string]existingCont)
+	for rows.Next() {
+		var c existingCont
+		if sErr := rows.Scan(&c.ID, &c.Number, &c.SizeType, &c.SealNumber, &c.RouteType, &c.Status, &c.FreeDays, &c.Rate, &c.Remarks); sErr != nil {
+			rows.Close()
+			return fmt.Errorf("scan shipment container: %w", sErr)
+		}
+		existingList = append(existingList, c)
+		byID[c.ID] = c
+		byNumber[strings.ToLower(strings.TrimSpace(c.Number))] = c
+	}
+	if rErr := rows.Err(); rErr != nil {
+		rows.Close()
+		return rErr
+	}
+	rows.Close()
+
+	normalized := make([]models.ShipmentContainerInput, len(inputs))
+	seenInReq := make(map[string]bool, len(inputs))
+	for i, cin := range inputs {
+		num := strings.TrimSpace(cin.ContainerNumber)
+		if num == "" {
+			return errors.New("containerNumber is required for each container row")
+		}
+		if cin.FreeDaysAllowed < 0 {
+			return fmt.Errorf("freeDaysAllowed cannot be negative for container %q", num)
+		}
+		if cin.StorageRatePerDay < 0 {
+			return fmt.Errorf("storageRatePerDay cannot be negative for container %q", num)
+		}
+		var dErr error
+		if cin.GateInDate, dErr = validation.NormalizeDate(cin.GateInDate); dErr != nil {
+			return fmt.Errorf("invalid gateInDate for container %q: %w", num, dErr)
+		}
+		if cin.GateOutDate, dErr = validation.NormalizeDate(cin.GateOutDate); dErr != nil {
+			return fmt.Errorf("invalid gateOutDate for container %q: %w", num, dErr)
+		}
+		if cin.DateOfDelivery, dErr = validation.NormalizeDate(cin.DateOfDelivery); dErr != nil {
+			return fmt.Errorf("invalid dateOfDelivery for container %q: %w", num, dErr)
+		}
+		if cin.EmptyReturnDate, dErr = validation.NormalizeDate(cin.EmptyReturnDate); dErr != nil {
+			return fmt.Errorf("invalid emptyReturnDate for container %q: %w", num, dErr)
+		}
+		numKey := strings.ToLower(num)
+		if seenInReq[numKey] {
+			return fmt.Errorf("duplicate container number %q in request", num)
+		}
+		seenInReq[numKey] = true
+		cin.ContainerNumber = num
+		normalized[i] = cin
+	}
+
+	// Match existing active rows by ID first, then remaining unmatched rows by lowercase ContainerNumber.
+	matchedByIdx := make(map[int]existingCont, len(normalized))
+	matchedIDs := make(map[string]bool, len(normalized))
+	for i, cin := range normalized {
+		cleanCID := strings.TrimSpace(cin.ID)
+		if cleanCID != "" {
+			if m, ok := byID[cleanCID]; ok {
+				matchedByIdx[i] = m
+				matchedIDs[m.ID] = true
+			}
+		}
+	}
+	for i, cin := range normalized {
+		if _, already := matchedByIdx[i]; already {
+			continue
+		}
+		numKey := strings.ToLower(cin.ContainerNumber)
+		if m, ok := byNumber[numKey]; ok && !matchedIDs[m.ID] {
+			matchedByIdx[i] = m
+			matchedIDs[m.ID] = true
+		}
+	}
+
+	now := time.Now().Format("2006-01-02 15:04:05")
+
+	// Soft-delete omitted active containers and clear invoice_line_items.container_id links first
+	// so any container number freed by deletion can be reused by subsequent updates/inserts.
+	for _, ex := range existingList {
+		if matchedIDs[ex.ID] {
+			continue
+		}
+		if _, dErr := tx.Exec(`
+			UPDATE shipment_containers
+			SET deleted_at = ?, updated_at = ?
+			WHERE id = ? AND shipment_id = ? AND deleted_at IS NULL`,
+			now, now, ex.ID, shipmentID,
+		); dErr != nil {
+			return fmt.Errorf("soft delete container %s: %w", ex.ID, dErr)
+		}
+		if _, cErr := tx.Exec(`
+			UPDATE invoice_line_items
+			SET container_id = NULL
+			WHERE container_id = ? AND deleted_at IS NULL`,
+			ex.ID,
+		); cErr != nil {
+			return fmt.Errorf("clear invoice line links for container %s: %w", ex.ID, cErr)
+		}
+	}
+
+	// Upsert matched and new containers.
+	for i, cin := range normalized {
+		if matched, hasMatch := matchedByIdx[i]; hasMatch {
+			sizeType := strings.TrimSpace(cin.ContainerSizeType)
+			if sizeType == "" {
+				sizeType = matched.SizeType
+			}
+			freeDays := matched.FreeDays
+			if cin.FreeDaysAllowed > 0 {
+				freeDays = cin.FreeDaysAllowed
+			}
+			rate := matched.Rate
+			if cin.StorageRatePerDay > 0 {
+				rate = cin.StorageRatePerDay
+			}
+			seal := strings.TrimSpace(cin.SealNumber)
+			if seal == "" {
+				seal = matched.SealNumber
+			}
+			remarks := strings.TrimSpace(cin.Remarks)
+			if remarks == "" {
+				remarks = matched.Remarks
+			}
+
+			if _, uErr := tx.Exec(`
+				UPDATE shipment_containers
+				SET container_number = ?,
+				    container_size_type = ?,
+				    seal_number = ?,
+				    free_days_allowed = ?,
+				    storage_rate_per_day = ?,
+				    remarks = ?,
+				    updated_at = ?
+				WHERE id = ? AND shipment_id = ? AND deleted_at IS NULL`,
+				cin.ContainerNumber, sizeType, nullIfEmpty(seal),
+				freeDays, rate, nullIfEmpty(remarks), now,
+				matched.ID, shipmentID,
+			); uErr != nil {
+				return fmt.Errorf("update container %s: %w", matched.ID, uErr)
+			}
+			continue
+		}
+
+		newID := strings.TrimSpace(cin.ID)
+		if newID == "" {
+			newID = "CONT-" + uuid.New().String()[:8]
+		}
+		sizeType := strings.TrimSpace(cin.ContainerSizeType)
+		if sizeType == "" {
+			sizeType = "40FT"
+		}
+		routeType := strings.ToUpper(strings.TrimSpace(cin.RouteType))
+		if routeType == "" {
+			routeType = "DIRECT"
+		}
+		status := strings.ToUpper(strings.TrimSpace(cin.DeliveryStatus))
+		if status == "" {
+			if strings.TrimSpace(cin.DateOfDelivery) != "" {
+				status = "DELIVERED"
+			} else if routeType == "WAREHOUSE" && strings.TrimSpace(cin.GateInDate) != "" {
+				status = "IN_WAREHOUSE"
+			} else {
+				status = "PENDING"
+			}
+		}
+		whRate := cin.WarehouseStorageRatePerDay
+		if whRate == 0 && cin.StorageRatePerDay > 0 {
+			whRate = cin.StorageRatePerDay
+		}
+
+		if _, iErr := tx.Exec(`
+			INSERT INTO shipment_containers (
+				id, shipment_id, container_number, container_size_type,
+				seal_number, route_type,
+				warehouse_name, gate_in_date, gate_out_date,
+				port_discharge_date, cfs_gate_in_date, cfs_gate_out_date, factory_gate_in_date,
+				free_days_allowed, storage_rate_per_day,
+				port_demurrage_free_days, port_demurrage_rate_per_day, port_demurrage_amount,
+				cfs_ground_rent_free_days, cfs_ground_rent_rate_per_day, cfs_ground_rent_amount,
+				shipping_line_detention_free_days, shipping_line_detention_rate_per_day, shipping_line_detention_amount,
+				warehouse_storage_days, warehouse_storage_rate_per_day, warehouse_storage_amount,
+				delivery_status, date_of_delivery,
+				transporter_name, vehicle_number, lr_number, empty_return_date,
+				remarks, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newID, shipmentID, cin.ContainerNumber, sizeType,
+			nullIfEmpty(cin.SealNumber), routeType,
+			nullIfEmpty(cin.WarehouseName), nullIfEmpty(cin.GateInDate), nullIfEmpty(cin.GateOutDate),
+			nullIfEmpty(cin.PortDischargeDate), nullIfEmpty(cin.CFSGateInDate), nullIfEmpty(cin.CFSGateOutDate), nullIfEmpty(cin.FactoryGateInDate),
+			cin.FreeDaysAllowed, cin.StorageRatePerDay,
+			cin.PortDemurrageFreeDays, cin.PortDemurrageRatePerDay, cin.PortDemurrageAmount,
+			cin.CFSGroundRentFreeDays, cin.CFSGroundRentRatePerDay, cin.CFSGroundRentAmount,
+			cin.ShippingLineDetentionFreeDays, cin.ShippingLineDetentionRatePerDay, cin.ShippingLineDetentionAmount,
+			cin.WarehouseStorageDays, whRate, cin.WarehouseStorageAmount,
+			status, nullIfEmpty(cin.DateOfDelivery),
+			nullIfEmpty(cin.TransporterName), nullIfEmpty(cin.VehicleNumber), nullIfEmpty(cin.LRNumber), nullIfEmpty(cin.EmptyReturnDate),
+			nullIfEmpty(cin.Remarks), now, now,
+		); iErr != nil {
+			return fmt.Errorf("insert container %s: %w", cin.ContainerNumber, iErr)
+		}
+	}
+
+	// Recompute shipments.container_number summary from active containers.
+	sumRows, err := tx.Query(`
+		SELECT container_number
+		FROM shipment_containers
+		WHERE shipment_id = ? AND deleted_at IS NULL
+		ORDER BY created_at ASC, id ASC`, shipmentID)
+	if err != nil {
+		return fmt.Errorf("load container summary: %w", err)
+	}
+	defer sumRows.Close()
+
+	var numbers []string
+	for sumRows.Next() {
+		var n string
+		if sErr := sumRows.Scan(&n); sErr != nil {
+			return sErr
+		}
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			numbers = append(numbers, trimmed)
+		}
+	}
+	if err := sumRows.Err(); err != nil {
+		return err
+	}
+
+	summary := strings.Join(numbers, ", ")
+	if _, uErr := tx.Exec(`UPDATE shipments SET container_number = ? WHERE id = ? AND deleted_at IS NULL`, nullIfEmpty(summary), shipmentID); uErr != nil {
+		return fmt.Errorf("update shipment container summary: %w", uErr)
+	}
+	return nil
 }
 
 // SetFrozen updates shipments.is_frozen.

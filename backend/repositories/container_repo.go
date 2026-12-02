@@ -67,7 +67,23 @@ func (r *ContainerRepository) ListByShipment(shipmentID string) ([]models.Shipme
 		c.DwellDays, c.BillableDays, c.StorageCost = computeDwell(c.GateInDate, c.GateOutDate, c.FreeDaysAllowed, c.StorageRatePerDay)
 		list = append(list, c)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(list) > 0 {
+		ids := make([]string, len(list))
+		for i, c := range list {
+			ids[i] = c.ID
+		}
+		itemsMap, err := r.loadContainerItemsMap(ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			list[i].Items = itemsMap[list[i].ID]
+		}
+	}
+	return list, nil
 }
 
 // GetByID returns a single container by ID.
@@ -108,6 +124,11 @@ func (r *ContainerRepository) GetByID(id string) (models.ShipmentContainer, erro
 		return models.ShipmentContainer{}, fmt.Errorf("get container %s: %w", id, err)
 	}
 	c.DwellDays, c.BillableDays, c.StorageCost = computeDwell(c.GateInDate, c.GateOutDate, c.FreeDaysAllowed, c.StorageRatePerDay)
+	itemsMap, err := r.loadContainerItemsMap([]string{c.ID})
+	if err != nil {
+		return models.ShipmentContainer{}, err
+	}
+	c.Items = itemsMap[c.ID]
 	return c, nil
 }
 
@@ -275,15 +296,27 @@ func (r *ContainerRepository) Update(id string, in models.ShipmentContainerInput
 	return r.GetByID(id)
 }
 
-// Delete marks a container record as soft-deleted.
+// Delete marks a container record as soft-deleted and clears any invoice line links.
 func (r *ContainerRepository) Delete(id string) error {
+	cleanID := strings.TrimSpace(id)
 	var shipmentID string
-	_ = r.db.QueryRow(`SELECT shipment_id FROM shipment_containers WHERE id = ?`, id).Scan(&shipmentID)
+	_ = r.db.QueryRow(`SELECT shipment_id FROM shipment_containers WHERE id = ?`, cleanID).Scan(&shipmentID)
 
 	now := time.Now().Format("2006-01-02 15:04:05")
-	_, err := r.db.Exec(`UPDATE shipment_containers SET deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, id)
+	tx, err := r.db.Begin()
 	if err != nil {
+		return fmt.Errorf("begin delete container %s: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`UPDATE shipment_containers SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, now, now, cleanID); err != nil {
 		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+	if _, err := tx.Exec(`UPDATE invoice_line_items SET container_id = NULL WHERE container_id = ? AND deleted_at IS NULL`, cleanID); err != nil {
+		return fmt.Errorf("clear invoice line container_id %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete container %s: %w", id, err)
 	}
 	if shipmentID != "" {
 		_ = r.SyncShipmentRollupStatus(shipmentID)
@@ -456,7 +489,107 @@ func (r *ContainerRepository) ListWarehouseDwell(filter string) ([]models.Wareho
 		s.DwellDays, s.BillableDays, s.EstimatedCharges = computeDwell(s.GateInDate, s.GateOutDate, s.FreeDaysAllowed, s.StorageRatePerDay)
 		summaries = append(summaries, s)
 	}
-	return summaries, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(summaries) > 0 {
+		ids := make([]string, len(summaries))
+		for i, s := range summaries {
+			ids[i] = s.ContainerID
+		}
+		itemsMap, err := r.loadContainerItemsMap(ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range summaries {
+			summaries[i].Items = itemsMap[summaries[i].ContainerID]
+		}
+	}
+	return summaries, nil
+}
+
+func (r *ContainerRepository) loadContainerItemsMap(containerIDs []string) (map[string][]models.ContainerItemSummary, error) {
+	result := make(map[string][]models.ContainerItemSummary)
+	if len(containerIDs) == 0 {
+		return result, nil
+	}
+
+	seen := make(map[string]bool, len(containerIDs))
+	unique := make([]string, 0, len(containerIDs))
+	for _, id := range containerIDs {
+		clean := strings.TrimSpace(id)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		unique = append(unique, clean)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+
+	const chunkSize = 400
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+
+		query := fmt.Sprintf(`
+			SELECT ili.container_id,
+			       ili.item_id,
+			       COALESCE(i.part_number, ''),
+			       COALESCE(i.item_description, ''),
+			       COALESCE(i.unit, ''),
+			       COALESCE(SUM(ili.quantity), 0),
+			       inv.id,
+			       COALESCE(inv.status, '')
+			FROM invoice_line_items ili
+			JOIN invoices inv ON inv.id = ili.invoice_id AND inv.deleted_at IS NULL
+			JOIN items i ON i.id = ili.item_id AND i.deleted_at IS NULL
+			WHERE ili.deleted_at IS NULL
+			  AND ili.container_id IN (%s)
+			GROUP BY ili.container_id, ili.item_id, inv.id, inv.status
+			ORDER BY i.part_number ASC, inv.id ASC`, strings.Join(placeholders, ","))
+
+		rows, err := r.db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load container items: %w", err)
+		}
+		for rows.Next() {
+			var containerID string
+			var item models.ContainerItemSummary
+			if err := rows.Scan(
+				&containerID,
+				&item.ItemID,
+				&item.PartNumber,
+				&item.ItemDescription,
+				&item.Unit,
+				&item.Quantity,
+				&item.InvoiceID,
+				&item.InvoiceStatus,
+			); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan container item summary: %w", err)
+			}
+			result[containerID] = append(result[containerID], item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	return result, nil
 }
 
 // SyncShipmentRollupStatus updates parent shipment status and delivery date based on container statuses.

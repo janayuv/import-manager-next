@@ -9,6 +9,9 @@ import (
 	"github.com/janayuv/import-manager-next/backend/database/migrations"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/invoice"
+	"github.com/janayuv/import-manager-next/backend/services/invoice_wizard"
+	"github.com/janayuv/import-manager-next/backend/services/item_master"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/shipment"
 	"github.com/janayuv/import-manager-next/backend/services/supplier"
@@ -364,5 +367,255 @@ func TestSplitShipment2Direct1Warehouse(t *testing.T) {
 	}
 	if shFinal.DateOfDelivery != "2026-11-12" {
 		t.Fatalf("expected dateOfDelivery 2026-11-12, got %s", shFinal.DateOfDelivery)
+	}
+}
+
+func TestContainerItemHydrationSafeUpdateAndDeleteCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "test_container_items.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-12345")
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Global Maritime Supplies", Country: "Singapore", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	itemSvc := item_master.NewService(db, secSvc, auditSvc, tmp)
+	p1, err := itemSvc.Create(models.ItemInput{
+		PartNumber: "P-1", ItemDescription: "Copper Coil", Unit: "KG", Currency: "USD",
+		UnitPrice: 10.0, HSNCode: "74081100", SupplierID: sup.ID, IsActive: true, BCD: "5", SWS: "10", IGST: "18",
+	})
+	if err != nil {
+		t.Fatalf("create P-1: %v", err)
+	}
+	p2, err := itemSvc.Create(models.ItemInput{
+		PartNumber: "P-2", ItemDescription: "Steel Rod", Unit: "PCS", Currency: "USD",
+		UnitPrice: 20.0, HSNCode: "72142000", SupplierID: sup.ID, IsActive: true, BCD: "5", SWS: "10", IGST: "18",
+	})
+	if err != nil {
+		t.Fatalf("create P-2: %v", err)
+	}
+
+	svc := shipment.NewService(db, secSvc, auditSvc)
+	wiz := invoice_wizard.NewService(db, secSvc, auditSvc)
+	invSvc := invoice.NewService(db, secSvc, auditSvc)
+
+	// 1. Create shipment with 2 containers (C-1 40FT, C-2 20FT)
+	sh, err := svc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONT-ITEMS-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Metals",
+		InvoiceValue:    2000.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "FCL",
+		ContainerNumber: "C-1, C-2",
+		Status:          "customs-clearance",
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "C-1", ContainerSizeType: "40FT", RouteType: "DIRECT"},
+			{ContainerNumber: "C-2", ContainerSizeType: "20FT", RouteType: "DIRECT"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	containers, err := svc.ListContainers(sh.ID)
+	if err != nil || len(containers) != 2 {
+		t.Fatalf("expected 2 containers, got %d (err=%v)", len(containers), err)
+	}
+	var c1, c2 models.ShipmentContainer
+	for _, c := range containers {
+		switch c.ContainerNumber {
+		case "C-1":
+			c1 = c
+		case "C-2":
+			c2 = c
+		}
+	}
+
+	// 2. Save invoice assigning P-1 (qty 100 across 60 + 40) to C-1 and P-2 (qty 50) to C-2
+	savedInv, err := wiz.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID:           sh.ID,
+		Finalize:             true,
+		LineTotalDecimals:    2,
+		InvoiceTotalDecimals: 2,
+		Lines: []models.InvoiceLineInput{
+			{ItemID: p1.ID, ContainerID: c1.ID, Quantity: 60, UnitPrice: 10},
+			{ItemID: p1.ID, ContainerID: c1.ID, Quantity: 40, UnitPrice: 10},
+			{ItemID: p2.ID, ContainerID: c2.ID, Quantity: 50, UnitPrice: 20},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save invoice: %v", err)
+	}
+
+	// 3. Move C-1 to warehouse
+	if err := svc.ProcessContainerMovement(models.ContainerMovementAction{
+		ShipmentID:    sh.ID,
+		ContainerIDs:  []string{c1.ID},
+		ActionType:    "MOVE_TO_WAREHOUSE",
+		WarehouseName: "Main CFS Warehouse",
+		GateInDate:    "2026-11-05",
+	}); err != nil {
+		t.Fatalf("move C-1 to warehouse: %v", err)
+	}
+
+	// 4. Assert ListContainers hydrates C-1.Items (aggregated qty 100) and C-2.Items (qty 50)
+	listed, err := svc.ListContainers(sh.ID)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("list containers: len=%d err=%v", len(listed), err)
+	}
+	for _, c := range listed {
+		switch c.ContainerNumber {
+		case "C-1":
+			if len(c.Items) != 1 {
+				t.Fatalf("expected C-1 to have 1 aggregated item, got %+v", c.Items)
+			}
+			if c.Items[0].ItemID != p1.ID || c.Items[0].PartNumber != "P-1" || c.Items[0].Quantity != 100 || c.Items[0].InvoiceID != savedInv.Invoice.ID || c.Items[0].InvoiceStatus != "Finalized" {
+				t.Fatalf("unexpected C-1 item summary: %+v", c.Items[0])
+			}
+		case "C-2":
+			if len(c.Items) != 1 {
+				t.Fatalf("expected C-2 to have 1 item, got %+v", c.Items)
+			}
+			if c.Items[0].ItemID != p2.ID || c.Items[0].PartNumber != "P-2" || c.Items[0].Quantity != 50 {
+				t.Fatalf("unexpected C-2 item summary: %+v", c.Items[0])
+			}
+		}
+	}
+
+	// 5. Assert GetWarehouseDwellReport("active") returns C-1 with Items containing P-1 qty 100
+	dwell, err := svc.GetWarehouseDwellReport("active")
+	if err != nil || len(dwell) != 1 {
+		t.Fatalf("expected 1 active warehouse dwell row, got %d (err=%v)", len(dwell), err)
+	}
+	if dwell[0].ContainerID != c1.ID || len(dwell[0].Items) != 1 || dwell[0].Items[0].PartNumber != "P-1" || dwell[0].Items[0].Quantity != 100 {
+		t.Fatalf("unexpected dwell items: %+v", dwell[0])
+	}
+
+	// 6. Call svc.Update with SyncContainers: false (without Containers) -> C-1 and C-2 remain intact & C-1 stays IN_WAREHOUSE
+	if _, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONT-ITEMS-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Metals",
+		InvoiceValue:    2000.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "FCL",
+		ContainerNumber: "C-1, C-2",
+		Status:          "in-warehouse",
+		SyncContainers:  false,
+	}); err != nil {
+		t.Fatalf("update without syncContainers: %v", err)
+	}
+	afterNoSync, err := svc.ListContainers(sh.ID)
+	if err != nil || len(afterNoSync) != 2 {
+		t.Fatalf("expected 2 containers after SyncContainers=false, got %d (err=%v)", len(afterNoSync), err)
+	}
+	if afterNoSync[0].DeliveryStatus != "IN_WAREHOUSE" || afterNoSync[0].GateInDate != "2026-11-05" {
+		t.Fatalf("expected C-1 to stay IN_WAREHOUSE with gate-in date, got %+v", afterNoSync[0])
+	}
+
+	// 7. Call svc.Update with SyncContainers: true, updating C-1 size, adding C-3, omitting C-2
+	shSynced, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONT-ITEMS-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Metals",
+		InvoiceValue:    2000.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "FCL",
+		Status:          "in-warehouse",
+		SyncContainers:  true,
+		Containers: []models.ShipmentContainerInput{
+			{ID: c1.ID, ContainerNumber: "C-1", ContainerSizeType: "40FT_HC", RouteType: "DIRECT"},
+			{ContainerNumber: "C-3", ContainerSizeType: "40FT", RouteType: "DIRECT"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("update with SyncContainers=true: %v", err)
+	}
+	if shSynced.ContainerNumber != "C-1, C-3" {
+		t.Fatalf("expected recomputed containerNumber 'C-1, C-3', got %q", shSynced.ContainerNumber)
+	}
+
+	afterSync, err := svc.ListContainers(sh.ID)
+	if err != nil || len(afterSync) != 2 {
+		t.Fatalf("expected 2 active containers after sync, got %d (err=%v)", len(afterSync), err)
+	}
+	var syncedC1, syncedC3 models.ShipmentContainer
+	for _, c := range afterSync {
+		switch c.ContainerNumber {
+		case "C-1":
+			syncedC1 = c
+		case "C-3":
+			syncedC3 = c
+		}
+	}
+	if syncedC1.ID != c1.ID || syncedC1.ContainerSizeType != "40FT_HC" || syncedC1.DeliveryStatus != "IN_WAREHOUSE" || syncedC1.GateInDate != "2026-11-05" || syncedC1.WarehouseName != "Main CFS Warehouse" || syncedC1.RouteType != "WAREHOUSE" {
+		t.Fatalf("expected C-1 movement/warehouse state preserved and size updated, got %+v", syncedC1)
+	}
+	if syncedC3.ID == "" || syncedC3.ContainerSizeType != "40FT" {
+		t.Fatalf("expected C-3 to be created, got %+v", syncedC3)
+	}
+
+	// Verify C-2 is soft-deleted
+	var c2DeletedAt string
+	if err := db.QueryRow(`SELECT COALESCE(deleted_at, '') FROM shipment_containers WHERE id = ?`, c2.ID).Scan(&c2DeletedAt); err != nil {
+		t.Fatalf("query deleted C-2: %v", err)
+	}
+	if c2DeletedAt == "" {
+		t.Fatalf("expected C-2 to be soft-deleted")
+	}
+
+	// Verify P-2 invoice line now has ContainerID == ""
+	invAfterSync, err := invSvc.GetDetail(savedInv.Invoice.ID)
+	if err != nil {
+		t.Fatalf("get invoice detail after sync: %v", err)
+	}
+	for _, ln := range invAfterSync.Lines {
+		if ln.ItemID == p2.ID && ln.ContainerID != "" {
+			t.Fatalf("expected P-2 invoice line ContainerID cleared after C-2 removal, got %q", ln.ContainerID)
+		}
+		if ln.ItemID == p1.ID && ln.ContainerID != c1.ID {
+			t.Fatalf("expected P-1 invoice line ContainerID to remain %q, got %q", c1.ID, ln.ContainerID)
+		}
+	}
+
+	// 8. DeleteContainer(C-1.ID) -> P-1 invoice lines now have ContainerID == ""
+	if err := svc.DeleteContainer(c1.ID); err != nil {
+		t.Fatalf("delete container C-1: %v", err)
+	}
+	invAfterDel, err := invSvc.GetDetail(savedInv.Invoice.ID)
+	if err != nil {
+		t.Fatalf("get invoice detail after delete: %v", err)
+	}
+	for _, ln := range invAfterDel.Lines {
+		if ln.ItemID == p1.ID && ln.ContainerID != "" {
+			t.Fatalf("expected P-1 invoice line ContainerID cleared after C-1 delete, got %q", ln.ContainerID)
+		}
 	}
 }
