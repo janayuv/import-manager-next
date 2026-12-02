@@ -63,6 +63,9 @@ describe('Stage 5 Shipments & Invoice Wizard UI', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
     vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
       needsSetup: false,
       adminUsername: 'admin',
@@ -351,6 +354,485 @@ describe('Stage 5 Shipments & Invoice Wizard UI', () => {
       expect(shipmentService.checkDuplicate).toHaveBeenCalledWith('Sup-001', 'INV-UNIQUE-100', '');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(invoiceInput).toHaveAttribute('aria-invalid', 'false');
+    });
+  });
+
+  it('adds multiple containers with sizes in Create Shipment and derives containerNumber', async () => {
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(supplierService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'Sup-001',
+          supplierName: 'CNF Co LTD',
+          shortName: 'CNF',
+          country: 'South Korea',
+          email: '',
+          phone: '',
+          beneficiaryName: '',
+          bankName: '',
+          branch: '',
+          bankAddress: '',
+          accountNo: '',
+          swiftCode: '',
+          iban: '',
+          isActive: true,
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(shipmentService.create).mockResolvedValue({
+      id: 'SHP-101',
+      supplierId: 'Sup-001',
+      supplierName: 'CNF Co LTD',
+      invoiceNumber: 'INV-MULTI-01',
+      invoiceDate: '2026-11-01',
+      goodsCategory: 'General',
+      invoiceValue: 15000,
+      invoiceCurrency: 'USD',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      blAwbNumber: '',
+      blAwbDate: '',
+      vesselName: '',
+      containerNumber: 'WHLU5837201, WHSU5683966',
+      grossWeightKg: 0,
+      etd: '',
+      eta: '',
+      status: 'docs-rcvd',
+      dateOfDelivery: '',
+      isFrozen: false,
+      createdAt: '',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /New Shipment/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /New Shipment/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create Shipment' })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Invoice Number \*/i), {
+      target: { value: 'INV-MULTI-01' },
+    });
+    fireEvent.change(screen.getByLabelText(/Invoice Value \*/i), {
+      target: { value: '15000' },
+    });
+
+    const addContainerBtn = screen.getByRole('button', { name: /\+ Add Container/i });
+    fireEvent.click(addContainerBtn);
+    fireEvent.click(addContainerBtn);
+
+    fireEvent.change(screen.getByLabelText('Container Number 1'), {
+      target: { value: 'WHLU5837201' },
+    });
+    fireEvent.change(screen.getByLabelText('Container Number 2'), {
+      target: { value: 'WHSU5683966' },
+    });
+
+    // Change second container size from default 40FT to 20FT
+    fireEvent.click(screen.getByRole('combobox', { name: 'Container Size 2' }));
+    const option20ft = await screen.findByRole('option', { name: '20FT' });
+    fireEvent.click(option20ft);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Shipment' }));
+
+    await waitFor(() => {
+      expect(shipmentService.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          containerNumber: 'WHLU5837201, WHSU5683966',
+          syncContainers: true,
+          containers: [
+            expect.objectContaining({
+              containerNumber: 'WHLU5837201',
+              containerSizeType: '40FT',
+            }),
+            expect.objectContaining({
+              containerNumber: 'WHSU5683966',
+              containerSizeType: '20FT',
+            }),
+          ],
+        }),
+      );
+    });
+  });
+
+  it('loads existing containers on Edit, confirms before removing a stuffed container, and submits syncContainers: true', async () => {
+    const mockShipment = {
+      id: 'SHP-201',
+      supplierId: 'Sup-001',
+      supplierName: 'CNF Co LTD',
+      invoiceNumber: 'INV-EDIT-01',
+      invoiceDate: '2026-11-01',
+      goodsCategory: 'General',
+      invoiceValue: 22000,
+      invoiceCurrency: 'USD',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      blAwbNumber: '',
+      blAwbDate: '',
+      vesselName: '',
+      containerNumber: 'CONT-A, CONT-B',
+      grossWeightKg: 0,
+      etd: '',
+      eta: '',
+      status: 'in-transit',
+      dateOfDelivery: '',
+      isFrozen: false,
+      createdAt: '',
+    };
+
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [mockShipment],
+      totalCount: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(supplierService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'Sup-001',
+          supplierName: 'CNF Co LTD',
+          shortName: 'CNF',
+          country: 'South Korea',
+          email: '',
+          phone: '',
+          beneficiaryName: '',
+          bankName: '',
+          branch: '',
+          bankAddress: '',
+          accountNo: '',
+          swiftCode: '',
+          iban: '',
+          isActive: true,
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(shipmentService.getDetail).mockResolvedValue({
+      shipment: mockShipment,
+      invoices: [],
+      boes: [],
+      expenses: [],
+      containers: [
+        {
+          id: 'C-1',
+          shipmentId: 'SHP-201',
+          containerNumber: 'CONT-A',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 3,
+          portDemurrageRatePerDay: 500,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 3,
+          cfsGroundRentRatePerDay: 300,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 14,
+          shippingLineDetentionRatePerDay: 1000,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'PENDING',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          items: [
+            {
+              itemId: 'ITM-1',
+              partNumber: '53297471',
+              itemDescription: 'Steel Coil',
+              unit: 'KG',
+              quantity: 3456,
+              invoiceId: 'INV-1',
+              invoiceStatus: 'Finalized',
+            },
+          ],
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'C-2',
+          shipmentId: 'SHP-201',
+          containerNumber: 'CONT-B',
+          containerSizeType: '20FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 3,
+          portDemurrageRatePerDay: 500,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 3,
+          cfsGroundRentRatePerDay: 300,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 14,
+          shippingLineDetentionRatePerDay: 1000,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'PENDING',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          items: [],
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    vi.mocked(shipmentService.update).mockResolvedValue({
+      ...mockShipment,
+      containerNumber: 'CONT-B',
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm');
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Edit SHP-201' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit SHP-201' }));
+
+    await waitFor(() => {
+      expect(shipmentService.getDetail).toHaveBeenCalledWith('SHP-201');
+      expect(screen.getByLabelText('Container Number 1')).toHaveValue('CONT-A');
+      expect(screen.getByLabelText('Container Number 2')).toHaveValue('CONT-B');
+      expect(screen.getByText(/1 stuffed item/i)).toBeInTheDocument();
+    });
+
+    // Cancel first removal confirmation on stuffed container
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove container 1' }));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Container Number 1')).toHaveValue('CONT-A');
+
+    // Confirm second removal on stuffed container
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove container 1' }));
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Container Number 1')).toHaveValue('CONT-B');
+      expect(screen.queryByLabelText('Container Number 2')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Shipment' }));
+
+    await waitFor(() => {
+      expect(shipmentService.update).toHaveBeenCalledWith(
+        'SHP-201',
+        expect.objectContaining({
+          syncContainers: true,
+          containerNumber: 'CONT-B',
+          containers: [
+            expect.objectContaining({
+              id: 'C-2',
+              containerNumber: 'CONT-B',
+              containerSizeType: '20FT',
+            }),
+          ],
+        }),
+      );
+    });
+
+    confirmSpy.mockRestore();
+  });
+
+  it('renders stuffed items in Shipment Detail containers table', async () => {
+    const mockShipment = {
+      id: 'SHP-301',
+      supplierId: 'Sup-001',
+      supplierName: 'CNF Co LTD',
+      invoiceNumber: 'INV-DET-01',
+      invoiceDate: '2026-11-01',
+      goodsCategory: 'General',
+      invoiceValue: 22000,
+      invoiceCurrency: 'USD',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      blAwbNumber: '',
+      blAwbDate: '',
+      vesselName: '',
+      containerNumber: 'WHLU5837201, WHSU5683966',
+      grossWeightKg: 0,
+      etd: '',
+      eta: '',
+      status: 'in-transit',
+      dateOfDelivery: '',
+      isFrozen: false,
+      createdAt: '',
+    };
+
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [mockShipment],
+      totalCount: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(shipmentService.getDetail).mockResolvedValue({
+      shipment: mockShipment,
+      invoices: [],
+      boes: [],
+      expenses: [],
+      containers: [
+        {
+          id: 'C-1',
+          shipmentId: 'SHP-301',
+          containerNumber: 'WHLU5837201',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 3,
+          portDemurrageRatePerDay: 500,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 3,
+          cfsGroundRentRatePerDay: 300,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 14,
+          shippingLineDetentionRatePerDay: 1000,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'PENDING',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          items: [
+            {
+              itemId: 'ITM-1',
+              partNumber: '53297471',
+              itemDescription: 'Steel Coil',
+              unit: 'KG',
+              quantity: 3456,
+              invoiceId: 'INV-1',
+              invoiceStatus: 'Finalized',
+            },
+          ],
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'C-2',
+          shipmentId: 'SHP-301',
+          containerNumber: 'WHSU5683966',
+          containerSizeType: '20FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 3,
+          portDemurrageRatePerDay: 500,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 3,
+          cfsGroundRentRatePerDay: 300,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 14,
+          shippingLineDetentionRatePerDay: 1000,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'PENDING',
+          dateOfDelivery: '',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          items: [],
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Inspect SHP-301' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect SHP-301' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Items Stuffed')).toBeInTheDocument();
+      expect(screen.getByText('53297471 × 3456 KG')).toBeInTheDocument();
     });
   });
 

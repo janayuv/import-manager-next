@@ -76,9 +76,54 @@ import {
 import {
   shipmentService,
   type Shipment,
+  type ShipmentContainerInput,
   type ShipmentDetail,
   type ShipmentInput,
 } from '@/services/shipment-invoice-service';
+
+const CONTAINER_SIZE_OPTIONS = ['20FT', '40FT', '40FT_HC', '45FT', 'LCL', 'AIR'] as const;
+
+interface ContainerFormRow {
+  id?: string;
+  containerNumber: string;
+  containerSizeType: string;
+  itemsCount?: number;
+}
+
+function toShipmentContainerInput(row: ContainerFormRow, shipmentId: string): ShipmentContainerInput {
+  return {
+    id: row.id || undefined,
+    shipmentId,
+    containerNumber: row.containerNumber.trim().toUpperCase(),
+    containerSizeType: row.containerSizeType || '40FT',
+    sealNumber: '',
+    routeType: 'DIRECT',
+    warehouseName: '',
+    gateInDate: '',
+    gateOutDate: '',
+    freeDaysAllowed: 0,
+    storageRatePerDay: 0,
+    portDemurrageFreeDays: 0,
+    portDemurrageRatePerDay: 0,
+    portDemurrageAmount: 0,
+    cfsGroundRentFreeDays: 0,
+    cfsGroundRentRatePerDay: 0,
+    cfsGroundRentAmount: 0,
+    shippingLineDetentionFreeDays: 0,
+    shippingLineDetentionRatePerDay: 0,
+    shippingLineDetentionAmount: 0,
+    warehouseStorageDays: 0,
+    warehouseStorageRatePerDay: 0,
+    warehouseStorageAmount: 0,
+    deliveryStatus: 'PENDING',
+    dateOfDelivery: '',
+    transporterName: '',
+    vehicleNumber: '',
+    lrNumber: '',
+    emptyReturnDate: '',
+    remarks: '',
+  };
+}
 
 const shipmentSchema = z.object({
   supplierId: z.string().min(1, 'Supplier is required'),
@@ -232,8 +277,11 @@ export function ShipmentsPage() {
 
   const formCardRef = React.useRef<HTMLDivElement | null>(null);
   const dupCheckSeqRef = React.useRef(0);
+  const editDetailSeqRef = React.useRef(0);
   const [formOpen, setFormOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<Shipment | null>(null);
+  const [containerRows, setContainerRows] = React.useState<ContainerFormRow[]>([]);
+  const [containersLoading, setContainersLoading] = React.useState(false);
   const [duplicateShipment, setDuplicateShipment] = React.useState<Shipment | null>(null);
   const [checkingDuplicate, setCheckingDuplicate] = React.useState(false);
   const [detail, setDetail] = React.useState<ShipmentDetail | null>(null);
@@ -427,9 +475,12 @@ export function ShipmentsPage() {
   const openCreate = () => {
     void loadLookups();
     dupCheckSeqRef.current += 1;
+    editDetailSeqRef.current += 1;
     setEditing(null);
     setDuplicateShipment(null);
     setCheckingDuplicate(false);
+    setContainerRows([]);
+    setContainersLoading(false);
     form.reset({
       ...EMPTY_SHIPMENT,
       supplierId: suppliers[0]?.id ?? '',
@@ -441,9 +492,51 @@ export function ShipmentsPage() {
   const openEdit = (sh: Shipment) => {
     void loadLookups();
     dupCheckSeqRef.current += 1;
+    const seq = ++editDetailSeqRef.current;
     setEditing(sh);
     setDuplicateShipment(null);
     setCheckingDuplicate(false);
+
+    const fallbackRows: ContainerFormRow[] = (sh.containerNumber || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((num) => ({
+        containerNumber: num,
+        containerSizeType: '40FT',
+        itemsCount: 0,
+      }));
+    setContainerRows(fallbackRows);
+    setContainersLoading(false);
+
+    if (typeof shipmentService.getDetail === 'function') {
+      setContainersLoading(true);
+      void shipmentService
+        .getDetail(sh.id)
+        .then((d) => {
+          if (seq !== editDetailSeqRef.current) return;
+          const existing = d?.containers ?? [];
+          if (existing.length > 0) {
+            setContainerRows(
+              existing.map((c) => ({
+                id: c.id,
+                containerNumber: c.containerNumber,
+                containerSizeType: c.containerSizeType || '40FT',
+                itemsCount: c.items?.length ?? 0,
+              })),
+            );
+          }
+        })
+        .catch(() => {
+          // Keep fallback rows parsed from sh.containerNumber
+        })
+        .finally(() => {
+          if (seq === editDetailSeqRef.current) {
+            setContainersLoading(false);
+          }
+        });
+    }
+
     form.reset({
       supplierId: sh.supplierId,
       invoiceNumber: sh.invoiceNumber,
@@ -477,6 +570,19 @@ export function ShipmentsPage() {
     scrollToForm();
   };
 
+  const handleRemoveContainerRow = (idx: number) => {
+    const row = containerRows[idx];
+    if (!row) return;
+    if ((row.itemsCount ?? 0) > 0) {
+      const label = row.containerNumber.trim() || `#${idx + 1}`;
+      const ok = window.confirm(
+        `Container ${label} has ${row.itemsCount} stuffed item(s). Removing it will unlink those items from this container. Continue?`,
+      );
+      if (!ok) return;
+    }
+    setContainerRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const onSubmit = async (values: ShipmentFormValues) => {
     const existingDup =
       duplicateShipment ??
@@ -489,8 +595,27 @@ export function ShipmentsPage() {
       return;
     }
 
+    const nonEmptyRows = containerRows.filter((row) => row.containerNumber.trim() !== '');
+    const seenContainerNums = new Set<string>();
+    for (const row of nonEmptyRows) {
+      const key = row.containerNumber.trim().toUpperCase();
+      if (seenContainerNums.has(key)) {
+        toast.error(`Duplicate container number "${key}" in shipment.`);
+        return;
+      }
+      seenContainerNums.add(key);
+    }
+
+    const containerInputs = nonEmptyRows.map((row) =>
+      toShipmentContainerInput(row, editing?.id ?? ''),
+    );
+    const derivedContainerNumber = containerInputs.map((c) => c.containerNumber).join(', ');
+
     const payload: ShipmentInput = {
       ...values,
+      containerNumber: derivedContainerNumber,
+      containers: containerInputs,
+      syncContainers: true,
       plannedEtd: values.plannedEtd || values.etd,
       actualEtd: values.actualEtd || '',
       plannedEta: values.plannedEta || values.eta,
@@ -1100,11 +1225,6 @@ export function ShipmentsPage() {
                 </div>
 
                 <div className="space-y-1">
-                  <Label htmlFor="containerNumber">Container No</Label>
-                  <Input id="containerNumber" {...form.register('containerNumber')} />
-                </div>
-
-                <div className="space-y-1">
                   <Label>Status</Label>
                   <Select
                     value={form.watch('status')}
@@ -1152,6 +1272,119 @@ export function ShipmentsPage() {
                       },
                     })}
                   />
+                </div>
+
+                <div className="col-span-full rounded-md border border-border/70 bg-muted/20 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <Label className="text-sm font-medium">Containers ({containerRows.length})</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Add container numbers and sizes (20FT, 40FT, 40FT_HC, 45FT, LCL, AIR).
+                        {containersLoading ? ' Loading existing containers...' : ''}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setContainerRows((prev) => [
+                          ...prev,
+                          { containerNumber: '', containerSizeType: '40FT', itemsCount: 0 },
+                        ])
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1" />
+                      + Add Container
+                    </Button>
+                  </div>
+
+                  {containerRows.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No containers added yet. Click &quot;+ Add Container&quot; to add one or more containers.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {containerRows.map((row, idx) => {
+                        const sizeVal = row.containerSizeType || '40FT';
+                        const sizeOptions = CONTAINER_SIZE_OPTIONS.includes(
+                          sizeVal as (typeof CONTAINER_SIZE_OPTIONS)[number],
+                        )
+                          ? CONTAINER_SIZE_OPTIONS
+                          : ([sizeVal, ...CONTAINER_SIZE_OPTIONS] as const);
+                        return (
+                          <div
+                            key={row.id ?? `new-cont-${idx}`}
+                            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_160px_auto] items-center rounded border border-border/60 bg-background p-2"
+                          >
+                            <div className="space-y-1">
+                              <Label htmlFor={`container-number-${idx}`} className="sr-only">
+                                Container Number {idx + 1}
+                              </Label>
+                              <Input
+                                id={`container-number-${idx}`}
+                                aria-label={`Container Number ${idx + 1}`}
+                                placeholder="e.g. WHLU5837201"
+                                className="h-8 font-mono text-xs"
+                                value={row.containerNumber}
+                                onChange={(e) => {
+                                  const next = e.target.value;
+                                  setContainerRows((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, containerNumber: next } : item)),
+                                  );
+                                }}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`container-size-${idx}`} className="sr-only">
+                                Container Size {idx + 1}
+                              </Label>
+                              <Select
+                                value={sizeVal}
+                                onValueChange={(v) => {
+                                  setContainerRows((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, containerSizeType: v } : item)),
+                                  );
+                                }}
+                              >
+                                <SelectTrigger
+                                  id={`container-size-${idx}`}
+                                  aria-label={`Container Size ${idx + 1}`}
+                                  className="h-8 text-xs"
+                                >
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {sizeOptions.map((sz) => (
+                                    <SelectItem key={sz} value={sz}>
+                                      {sz}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5">
+                              {(row.itemsCount ?? 0) > 0 && (
+                                <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
+                                  {row.itemsCount} stuffed {row.itemsCount === 1 ? 'item' : 'items'}
+                                </Badge>
+                              )}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-8 w-8 p-0"
+                                aria-label={`Remove container ${idx + 1}`}
+                                onClick={() => handleRemoveContainerRow(idx)}
+                              >
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="col-span-full border-t border-border/60 pt-3">
@@ -1512,6 +1745,7 @@ export function ShipmentsPage() {
                         <TableRow className="text-[11px]">
                           <TableHead>Container No</TableHead>
                           <TableHead>Size</TableHead>
+                          <TableHead>Items Stuffed</TableHead>
                           <TableHead>Route / WH</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Dwell Days</TableHead>
@@ -1523,6 +1757,23 @@ export function ShipmentsPage() {
                           <TableRow key={c.id} className="text-xs">
                             <TableCell className="font-mono font-medium">{c.containerNumber}</TableCell>
                             <TableCell><Badge variant="outline" className="text-[10px]">{c.containerSizeType}</Badge></TableCell>
+                            <TableCell>
+                              {(c.items ?? []).length === 0 ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : (
+                                <div className="flex flex-col gap-1">
+                                  {(c.items ?? []).map((item, idx) => (
+                                    <span
+                                      key={`${c.id}-${item.itemId || item.partNumber}-${item.invoiceId}-${idx}`}
+                                      className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]"
+                                      title={item.itemDescription || item.partNumber}
+                                    >
+                                      {item.partNumber} × {item.quantity}{item.unit ? ` ${item.unit}` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </TableCell>
                             <TableCell>
                               {c.warehouseName ? (
                                 <span className="text-purple-700 dark:text-purple-400 font-medium">{c.warehouseName}</span>
