@@ -70,11 +70,16 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
     if (!q) return data;
     return data.filter(
       (item) =>
-        item.containerNumber.toLowerCase().includes(q) ||
-        item.shipmentId.toLowerCase().includes(q) ||
-        item.supplierName.toLowerCase().includes(q) ||
-        item.warehouseName.toLowerCase().includes(q) ||
-        item.invoiceNumber.toLowerCase().includes(q)
+        (item.containerNumber ?? '').toLowerCase().includes(q) ||
+        (item.shipmentId ?? '').toLowerCase().includes(q) ||
+        (item.supplierName ?? '').toLowerCase().includes(q) ||
+        (item.warehouseName ?? '').toLowerCase().includes(q) ||
+        (item.invoiceNumber ?? '').toLowerCase().includes(q) ||
+        (item.items ?? []).some(
+          (it) =>
+            (it.partNumber ?? '').toLowerCase().includes(q) ||
+            (it.itemDescription ?? '').toLowerCase().includes(q)
+        )
     );
   }, [data, search]);
 
@@ -171,7 +176,7 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
         <div className="relative w-full sm:w-80">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search container, shipment, warehouse..."
+            placeholder="Search container, shipment, warehouse, part..."
             className="pl-8 text-xs h-9"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -213,6 +218,7 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
             <TableRow className="text-xs">
               <TableHead>Container No</TableHead>
               <TableHead>Size</TableHead>
+              <TableHead>Items</TableHead>
               <TableHead>Shipment / BL</TableHead>
               <TableHead>Supplier</TableHead>
               <TableHead>Warehouse</TableHead>
@@ -226,19 +232,20 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={10} className="text-center py-6 text-xs text-muted-foreground">
+                <TableCell colSpan={11} className="text-center py-6 text-xs text-muted-foreground">
                   Loading warehouse storage data...
                 </TableCell>
               </TableRow>
             ) : filtered.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="text-center py-6 text-xs text-muted-foreground">
+                <TableCell colSpan={11} className="text-center py-6 text-xs text-muted-foreground">
                   No warehouse containers found matching the filter.
                 </TableCell>
               </TableRow>
             ) : (
               filtered.map((item) => {
                 const isDelivered = item.deliveryStatus === 'DELIVERED';
+                const stuffedItems = item.items ?? [];
                 return (
                   <TableRow key={item.containerId}>
                     <TableCell className="font-mono text-xs font-semibold">
@@ -248,6 +255,28 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
                       <Badge variant="outline" className="text-[10px]">
                         {item.containerSizeType}
                       </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {stuffedItems.length === 0 ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : (
+                        <div className="flex flex-col gap-1 max-w-[220px]">
+                          {stuffedItems.slice(0, 3).map((it, idx) => (
+                            <span
+                              key={`${item.containerId}-${it.itemId || it.partNumber}-${it.invoiceId}-${idx}`}
+                              className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] truncate"
+                              title={it.itemDescription ? `${it.partNumber} — ${it.itemDescription}` : it.partNumber}
+                            >
+                              {it.partNumber} — {it.quantity.toLocaleString()}{it.unit ? ` ${it.unit}` : ''}
+                            </span>
+                          ))}
+                          {stuffedItems.length > 3 && (
+                            <span className="text-[10px] text-muted-foreground font-medium">
+                              +{stuffedItems.length - 3} more
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">
                       <button

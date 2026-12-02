@@ -707,8 +707,30 @@ export function ContainerMovementDialog({
                             className="rounded border-border"
                           />
                         </TableCell>
-                        <TableCell className="font-mono text-xs font-medium">
-                          {c.containerNumber}
+                        <TableCell className="text-xs align-top">
+                          <div className="font-mono font-medium">{c.containerNumber}</div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(c.items ?? []).length === 0 ? (
+                              <span className="text-[10px] text-muted-foreground">No items assigned</span>
+                            ) : (
+                              <>
+                                {(c.items ?? []).slice(0, 3).map((it, idx) => (
+                                  <span
+                                    key={`${c.id}-${it.itemId || it.partNumber}-${it.invoiceId}-${idx}`}
+                                    className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+                                    title={it.itemDescription || it.partNumber}
+                                  >
+                                    {it.partNumber} ({it.quantity}{it.unit ? ` ${it.unit}` : ''})
+                                  </span>
+                                ))}
+                                {(c.items ?? []).length > 3 && (
+                                  <span className="text-[10px] text-muted-foreground self-center">
+                                    +{(c.items ?? []).length - 3} more
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell className="text-xs">
                           <Badge variant="outline" className="text-[10px]">

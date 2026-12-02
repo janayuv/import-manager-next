@@ -83,6 +83,17 @@ describe('ContainerMovementDialog (Staged Split Delivery & Warehouse Tracking)',
       warehouseStorageDays: 0,
       warehouseStorageRatePerDay: 500,
       warehouseStorageAmount: 0,
+      items: [
+        {
+          itemId: 'I1',
+          partNumber: '53297471',
+          itemDescription: 'NONWOVEN FILTER',
+          unit: 'KG',
+          quantity: 3456,
+          invoiceId: 'INV-1',
+          invoiceStatus: 'Finalized',
+        },
+      ],
       createdAt: '2026-11-01 10:00:00',
       updatedAt: '2026-11-01 10:00:00',
     },
@@ -188,6 +199,11 @@ describe('ContainerMovementDialog (Staged Split Delivery & Warehouse Tracking)',
     expect(screen.getByText(/11 days/)).toBeInTheDocument();
     expect(screen.getByText(/8 billable/)).toBeInTheDocument();
     expect(screen.getAllByText(/Central CFS Warehouse/).length).toBeGreaterThan(0);
+
+    // Check stuffed items summary in container rows
+    expect(screen.getByText(/53297471/)).toBeInTheDocument();
+    expect(screen.getByText(/\(3456 KG\)/)).toBeInTheDocument();
+    expect(screen.getAllByText('No items assigned').length).toBe(2);
   });
 
   it('submits Direct Delivery for selected container', async () => {
