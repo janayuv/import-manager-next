@@ -58,11 +58,13 @@ import {
   shipmentService,
   type InvoiceSummary,
   type Shipment,
+  type ShipmentContainer,
 } from '@/services/shipment-invoice-service';
 
 interface WizardLine {
   key: string;
   itemId: string;
+  containerId?: string;
   partNumber: string;
   itemDescription: string;
   unit: string;
@@ -73,6 +75,8 @@ interface WizardLine {
   swsPercent: number;
   igstPercent: number;
 }
+
+const UNASSIGNED_CONTAINER = '__unassigned__';
 
 interface StoredDraft {
   id: string;
@@ -110,6 +114,8 @@ export function InvoiceWizardPage() {
   const [taxIgst, setTaxIgst] = React.useState<number>(0);
 
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
+  const [containers, setContainers] = React.useState<ShipmentContainer[]>([]);
+  const [defaultContainerId, setDefaultContainerId] = React.useState('');
   const [items, setItems] = React.useState<Item[]>([]);
   const [selectedShipmentId, setSelectedShipmentId] = React.useState('');
   const [lineTotalDecimals, setLineTotalDecimals] = React.useState<0 | 2>(2);
@@ -119,6 +125,11 @@ export function InvoiceWizardPage() {
   const [lines, setLines] = React.useState<WizardLine[]>([]);
   const [addItemId, setAddItemId] = React.useState('');
   const [supplierOnly, setSupplierOnly] = React.useState(true);
+  const lineKeySeqRef = React.useRef(0);
+  const nextLineKey = React.useCallback((prefix: string) => {
+    lineKeySeqRef.current += 1;
+    return `${prefix}-${Date.now()}-${lineKeySeqRef.current}`;
+  }, []);
 
   const [pasteOpen, setPasteOpen] = React.useState(false);
   const [pasteText, setPasteText] = React.useState('');
@@ -168,8 +179,9 @@ export function InvoiceWizardPage() {
       });
 
       const loadedLines: WizardLine[] = (detail.lines ?? []).map((ln) => ({
-        key: `${ln.itemId}-${ln.id || Date.now()}`,
+        key: nextLineKey(ln.id ? `${ln.itemId}-${ln.id}` : ln.itemId),
         itemId: ln.itemId,
+        containerId: ln.containerId || '',
         partNumber: ln.partNumber,
         itemDescription: ln.itemDescription,
         unit: ln.unit,
@@ -186,7 +198,32 @@ export function InvoiceWizardPage() {
     } catch (err) {
       toast.error(`Failed to load invoice ${invoiceId}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, []);
+  }, [nextLineKey]);
+
+  React.useEffect(() => {
+    if (!selectedShipmentId) {
+      setContainers([]);
+      setDefaultContainerId('');
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve(shipmentService.listContainers?.(selectedShipmentId))
+      .then((rows) => {
+        if (cancelled) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setContainers(list);
+        setDefaultContainerId((prev) => (prev && list.some((c) => c.id === prev) ? prev : ''));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setContainers([]);
+          setDefaultContainerId('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedShipmentId]);
 
   React.useEffect(() => {
     if (editingTaxLineIdx !== null && lines[editingTaxLineIdx]) {
@@ -261,6 +298,7 @@ export function InvoiceWizardPage() {
   const handleStartNew = () => {
     setEditingInvoiceId('');
     setLines([]);
+    setDefaultContainerId('');
     setStep(1);
     setSearchParams({});
     if (shipments[0]) {
@@ -396,8 +434,9 @@ export function InvoiceWizardPage() {
     (item: Item) => {
       setAddItemId(item.id);
       const next: WizardLine = {
-        key: `${item.id}-${Date.now()}`,
+        key: nextLineKey(item.id),
         itemId: item.id,
+        containerId: defaultContainerId || '',
         partNumber: item.partNumber,
         itemDescription: item.itemDescription,
         unit: item.unit,
@@ -415,7 +454,7 @@ export function InvoiceWizardPage() {
       });
       toast.success(`Added ${item.partNumber}`);
     },
-    [saveLocalDraft],
+    [saveLocalDraft, defaultContainerId, nextLineKey],
   );
 
   const handleAddSelectedItem = () => {
@@ -436,8 +475,9 @@ export function InvoiceWizardPage() {
           continue;
         }
         valid.push({
-          key: `${p.itemId}-${p.row}-${Date.now()}`,
+          key: nextLineKey(`${p.itemId}-${p.row}`),
           itemId: p.itemId,
+          containerId: defaultContainerId || '',
           partNumber: p.partNumber,
           itemDescription: p.itemDescription,
           unit: p.unit,
@@ -512,6 +552,7 @@ export function InvoiceWizardPage() {
         invoiceTotalDecimals,
         lines: lines.map((l) => ({
           itemId: l.itemId,
+          containerId: l.containerId || '',
           quantity: l.quantity,
           unitPrice: l.unitPrice,
           dutyPercent: l.dutyPercent,
@@ -685,7 +726,12 @@ export function InvoiceWizardPage() {
                         setSelectedShipmentId(d.shipmentId);
                         setLineTotalDecimals(d.lineTotalDecimals === 0 ? 0 : 2);
                         setInvoiceTotalDecimals(d.invoiceTotalDecimals === 0 ? 0 : 2);
-                        setLines(d.lines);
+                        setLines(
+                          (d.lines ?? []).map((l) => ({
+                            ...l,
+                            containerId: l.containerId || '',
+                          })),
+                        );
                         setStep(2);
                         toast.info(`Restored draft for ${d.label}`);
                       }}
@@ -1019,6 +1065,27 @@ export function InvoiceWizardPage() {
                 <Plus className="h-4 w-4" />
                 Add Line
               </Button>
+              <div className="w-full sm:w-56 space-y-1">
+                <Label htmlFor="wizard-default-container" className="text-xs">
+                  Default Container
+                </Label>
+                <Select
+                  value={defaultContainerId || UNASSIGNED_CONTAINER}
+                  onValueChange={(v) => setDefaultContainerId(v === UNASSIGNED_CONTAINER ? '' : v)}
+                >
+                  <SelectTrigger id="wizard-default-container" aria-label="Default Container">
+                    <SelectValue placeholder="Unassigned" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={UNASSIGNED_CONTAINER}>Unassigned</SelectItem>
+                    {containers.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.containerNumber} ({c.containerSizeType})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="flex items-center space-x-2 pb-2">
                 <Switch
                   id="supplier-items-only"
@@ -1054,6 +1121,7 @@ export function InvoiceWizardPage() {
                 <TableRow>
                   <TableHead>Part No</TableHead>
                   <TableHead>Description</TableHead>
+                  <TableHead>Container</TableHead>
                   <TableHead>Qty</TableHead>
                   <TableHead>Unit Price</TableHead>
                   <TableHead>Line Total</TableHead>
@@ -1064,7 +1132,7 @@ export function InvoiceWizardPage() {
               <TableBody>
                 {lines.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="text-center text-muted-foreground">
                       Add catalog items above or paste multi-line spreadsheet data.
                     </TableCell>
                   </TableRow>
@@ -1077,6 +1145,34 @@ export function InvoiceWizardPage() {
                       <TableRow key={ln.key}>
                         <TableCell className="font-mono text-xs">{ln.partNumber}</TableCell>
                         <TableCell>{ln.itemDescription}</TableCell>
+                        <TableCell className="w-48">
+                          <Select
+                            value={ln.containerId || UNASSIGNED_CONTAINER}
+                            onValueChange={(v) => {
+                              const nextContainerId = v === UNASSIGNED_CONTAINER ? '' : v;
+                              const next = lines.map((x, i) =>
+                                i === idx ? { ...x, containerId: nextContainerId } : x,
+                              );
+                              setLines(next);
+                              saveLocalDraft(next);
+                            }}
+                          >
+                            <SelectTrigger
+                              className="h-8 text-xs"
+                              aria-label={`Container for line ${idx + 1} (${ln.partNumber})`}
+                            >
+                              <SelectValue placeholder="Unassigned" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={UNASSIGNED_CONTAINER}>Unassigned</SelectItem>
+                              {containers.map((c) => (
+                                <SelectItem key={c.id} value={c.id}>
+                                  {c.containerNumber} ({c.containerSizeType})
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </TableCell>
                         <TableCell className="w-28">
                           <Input
                             type="number"

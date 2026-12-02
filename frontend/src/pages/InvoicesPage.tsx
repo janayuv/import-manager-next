@@ -16,6 +16,13 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   Table,
   TableBody,
   TableCell,
@@ -31,10 +38,61 @@ import { itemService, type Item } from '@/services/master-service';
 import {
   invoiceService,
   invoiceWizardService,
+  shipmentService,
   type InvoiceDetail,
+  type InvoiceLineInput,
   type InvoiceLineItem,
   type InvoiceSummary,
+  type ShipmentContainer,
 } from '@/services/shipment-invoice-service';
+
+const UNASSIGNED_CONTAINER = '__unassigned__';
+
+function toLineInput(l: InvoiceLineItem): InvoiceLineInput {
+  return {
+    itemId: l.itemId,
+    containerId: l.containerId || '',
+    quantity: l.quantity,
+    unitPrice: l.unitPrice,
+    dutyPercent: l.dutyPercent,
+    swsPercent: l.swsPercent,
+    igstPercent: l.igstPercent,
+  };
+}
+
+function ContainerSelectField({
+  id,
+  value,
+  onChange,
+  containers,
+}: {
+  id: string;
+  value: string;
+  onChange: (next: string) => void;
+  containers: ShipmentContainer[];
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>Container</Label>
+      <Select
+        value={value || UNASSIGNED_CONTAINER}
+        onValueChange={(v) => onChange(v === UNASSIGNED_CONTAINER ? '' : v)}
+      >
+        <SelectTrigger id={id} aria-label="Container">
+          <SelectValue placeholder="Unassigned" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={UNASSIGNED_CONTAINER}>Unassigned</SelectItem>
+          {containers.map((c) => (
+            <SelectItem key={c.id} value={c.id}>
+              {c.containerNumber} ({c.containerSizeType})
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
 
 function roundPrecision(val: number, decimals: number): number {
   if (decimals <= 0) return Math.round(val);
@@ -56,7 +114,9 @@ export function InvoicesPage() {
   const [actionLoading, setActionLoading] = React.useState<string | null>(null);
 
   // Line item inline editing states
+  const [containers, setContainers] = React.useState<ShipmentContainer[]>([]);
   const [editingLine, setEditingLine] = React.useState<InvoiceLineItem | null>(null);
+  const [editContainerId, setEditContainerId] = React.useState<string>('');
   const [editQty, setEditQty] = React.useState<number>(1);
   const [editUnitPrice, setEditUnitPrice] = React.useState<number>(0);
   const [editDutyPercent, setEditDutyPercent] = React.useState<number>(0);
@@ -70,6 +130,7 @@ export function InvoicesPage() {
   const [addLineOpen, setAddLineOpen] = React.useState(false);
   const [catalogItems, setCatalogItems] = React.useState<Item[]>([]);
   const [addItemId, setAddItemId] = React.useState('');
+  const [addContainerId, setAddContainerId] = React.useState<string>('');
   const [addSearch, setAddSearch] = React.useState('');
   const [addQty, setAddQty] = React.useState<number>(1);
   const [addUnitPrice, setAddUnitPrice] = React.useState<number>(0);
@@ -106,6 +167,27 @@ export function InvoicesPage() {
     void load();
   }, [load]);
 
+  React.useEffect(() => {
+    const shipmentId = detail?.invoice.shipmentId;
+    if (!shipmentId) {
+      setContainers([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve(shipmentService.listContainers?.(shipmentId))
+      .then((rows) => {
+        if (!cancelled) {
+          setContainers(Array.isArray(rows) ? rows : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setContainers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail?.invoice.shipmentId]);
+
   const handleInspect = async (id: string) => {
     try {
       const d = await invoiceService.getDetail(id);
@@ -126,14 +208,7 @@ export function InvoicesPage() {
         freezeShipment: false,
         lineTotalDecimals: d.invoice.lineTotalDecimals,
         invoiceTotalDecimals: d.invoice.invoiceTotalDecimals,
-        lines: (d.lines ?? []).map((ln) => ({
-          itemId: ln.itemId,
-          quantity: ln.quantity,
-          unitPrice: ln.unitPrice,
-          dutyPercent: ln.dutyPercent,
-          swsPercent: ln.swsPercent,
-          igstPercent: ln.igstPercent,
-        })),
+        lines: (d.lines ?? []).map(toLineInput),
       });
       toast.success(`Invoice ${inv.id} finalized successfully!`);
       await load();
@@ -157,6 +232,7 @@ export function InvoicesPage() {
   // Open edit modal for a line item
   const handleOpenEditLine = (ln: InvoiceLineItem) => {
     setEditingLine(ln);
+    setEditContainerId(ln.containerId || '');
     setEditQty(ln.quantity);
     setEditUnitPrice(ln.unitPrice);
     setEditDutyPercent(ln.dutyPercent);
@@ -181,6 +257,7 @@ export function InvoicesPage() {
         if (l.id === editingLine.id) {
           return {
             itemId: l.itemId,
+            containerId: editContainerId || '',
             quantity: editQty,
             unitPrice: editUnitPrice,
             dutyPercent: editDutyPercent,
@@ -188,14 +265,7 @@ export function InvoicesPage() {
             igstPercent: editIgstPercent,
           };
         }
-        return {
-          itemId: l.itemId,
-          quantity: l.quantity,
-          unitPrice: l.unitPrice,
-          dutyPercent: l.dutyPercent,
-          swsPercent: l.swsPercent,
-          igstPercent: l.igstPercent,
-        };
+        return toLineInput(l);
       });
 
       const lineDec = detail.invoice.lineTotalDecimals;
@@ -248,14 +318,7 @@ export function InvoicesPage() {
     try {
       const remainingLines = (detail.lines ?? [])
         .filter((l) => l.id !== lineToDelete.id)
-        .map((l) => ({
-          itemId: l.itemId,
-          quantity: l.quantity,
-          unitPrice: l.unitPrice,
-          dutyPercent: l.dutyPercent,
-          swsPercent: l.swsPercent,
-          igstPercent: l.igstPercent,
-        }));
+        .map(toLineInput);
 
       const lineDec = detail.invoice.lineTotalDecimals;
       const invDec = detail.invoice.invoiceTotalDecimals;
@@ -302,6 +365,7 @@ export function InvoicesPage() {
     if (!detail) return;
     setAddLineOpen(true);
     setAddSearch('');
+    setAddContainerId('');
     setAddQty(1);
     try {
       const res = await itemService.list({
@@ -363,18 +427,12 @@ export function InvoicesPage() {
     }
     setLineActionLoading(true);
     try {
-      const existingLines = (detail.lines ?? []).map((l) => ({
-        itemId: l.itemId,
-        quantity: l.quantity,
-        unitPrice: l.unitPrice,
-        dutyPercent: l.dutyPercent,
-        swsPercent: l.swsPercent,
-        igstPercent: l.igstPercent,
-      }));
+      const existingLines = (detail.lines ?? []).map(toLineInput);
       const newLines = [
         ...existingLines,
         {
           itemId: addItemId,
+          containerId: addContainerId || '',
           quantity: addQty,
           unitPrice: addUnitPrice,
           dutyPercent: addDutyPercent,
@@ -637,6 +695,7 @@ export function InvoicesPage() {
                   <TableRow>
                     <TableHead>Part No</TableHead>
                     <TableHead>Description</TableHead>
+                    <TableHead>Container</TableHead>
                     <TableHead>Qty</TableHead>
                     <TableHead>Unit Price</TableHead>
                     <TableHead>Line Total</TableHead>
@@ -647,15 +706,34 @@ export function InvoicesPage() {
                 <TableBody>
                   {(detail.lines ?? []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center text-muted-foreground py-6">
+                      <TableCell colSpan={8} className="text-center text-muted-foreground py-6">
                         No line items on this invoice. Click &quot;Add Line Item&quot; to add one.
                       </TableCell>
                     </TableRow>
                   ) : (
-                    (detail.lines ?? []).map((ln) => (
+                    (detail.lines ?? []).map((ln) => {
+                      const matchedContainer =
+                        !ln.containerNumber && ln.containerId
+                          ? containers.find((c) => c.id === ln.containerId)
+                          : undefined;
+                      const containerNumber = ln.containerNumber || matchedContainer?.containerNumber || '';
+                      const containerSize = ln.containerSizeType || matchedContainer?.containerSizeType || '';
+                      return (
                       <TableRow key={ln.id}>
                         <TableCell className="font-mono text-xs font-semibold">{ln.partNumber}</TableCell>
                         <TableCell>{ln.itemDescription}</TableCell>
+                        <TableCell>
+                          {containerNumber ? (
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              {containerNumber}
+                              {containerSize ? ` (${containerSize})` : ''}
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary" className="text-[11px] font-normal text-muted-foreground">
+                              Unassigned
+                            </Badge>
+                          )}
+                        </TableCell>
                         <TableCell className="font-mono text-xs">
                           {ln.quantity} {ln.unit}
                         </TableCell>
@@ -704,7 +782,8 @@ export function InvoicesPage() {
                           )}
                         </TableCell>
                       </TableRow>
-                    ))
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -770,6 +849,13 @@ export function InvoicesPage() {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            <ContainerSelectField
+              id="edit-line-container"
+              value={editContainerId}
+              onChange={setEditContainerId}
+              containers={containers}
+            />
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="edit-line-qty">Quantity *</Label>
@@ -1001,6 +1087,13 @@ export function InvoicesPage() {
                   })}
               </div>
             </div>
+
+            <ContainerSelectField
+              id="add-line-container"
+              value={addContainerId}
+              onChange={setAddContainerId}
+              containers={containers}
+            />
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">

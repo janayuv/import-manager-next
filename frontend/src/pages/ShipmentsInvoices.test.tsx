@@ -46,6 +46,7 @@ vi.mock('@/services/shipment-invoice-service', () => ({
     checkReadyForDelivery: vi.fn(),
     downloadTemplateCsv: vi.fn(),
     importCsv: vi.fn(),
+    listContainers: vi.fn().mockResolvedValue([]),
   },
   invoiceService: {
     list: vi.fn(),
