@@ -3,6 +3,8 @@ package shipment_test
 import (
 	"context"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
@@ -533,8 +535,20 @@ func TestContainerItemHydrationSafeUpdateAndDeleteCleanup(t *testing.T) {
 	if err != nil || len(afterNoSync) != 2 {
 		t.Fatalf("expected 2 containers after SyncContainers=false, got %d (err=%v)", len(afterNoSync), err)
 	}
-	if afterNoSync[0].DeliveryStatus != "IN_WAREHOUSE" || afterNoSync[0].GateInDate != "2026-11-05" {
-		t.Fatalf("expected C-1 to stay IN_WAREHOUSE with gate-in date, got %+v", afterNoSync[0])
+	var noSyncC1, noSyncC2 models.ShipmentContainer
+	for _, c := range afterNoSync {
+		switch c.ContainerNumber {
+		case "C-1":
+			noSyncC1 = c
+		case "C-2":
+			noSyncC2 = c
+		}
+	}
+	if noSyncC1.ID != c1.ID || noSyncC1.DeliveryStatus != "IN_WAREHOUSE" || noSyncC1.GateInDate != "2026-11-05" {
+		t.Fatalf("expected C-1 to stay IN_WAREHOUSE with gate-in date, got %+v", noSyncC1)
+	}
+	if noSyncC2.ID != c2.ID {
+		t.Fatalf("expected C-2 to remain intact, got %+v", noSyncC2)
 	}
 
 	// 7. Call svc.Update with SyncContainers: true, updating C-1 size, adding C-3, omitting C-2
@@ -558,8 +572,13 @@ func TestContainerItemHydrationSafeUpdateAndDeleteCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update with SyncContainers=true: %v", err)
 	}
-	if shSynced.ContainerNumber != "C-1, C-3" {
-		t.Fatalf("expected recomputed containerNumber 'C-1, C-3', got %q", shSynced.ContainerNumber)
+	summaryParts := strings.Split(shSynced.ContainerNumber, ",")
+	for i := range summaryParts {
+		summaryParts[i] = strings.TrimSpace(summaryParts[i])
+	}
+	sort.Strings(summaryParts)
+	if len(summaryParts) != 2 || summaryParts[0] != "C-1" || summaryParts[1] != "C-3" {
+		t.Fatalf("expected recomputed containerNumber to contain C-1 and C-3 (without C-2), got %q", shSynced.ContainerNumber)
 	}
 
 	afterSync, err := svc.ListContainers(sh.ID)
