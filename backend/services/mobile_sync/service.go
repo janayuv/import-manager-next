@@ -463,12 +463,12 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var username, userID, role string
 
 	if s.securitySvc != nil {
-		sess, err := s.securitySvc.Authenticate(identifier, password, false)
+		verifiedUser, verifiedRole, err := s.securitySvc.VerifyCredentials(identifier, password)
 		if err == nil {
 			authenticated = true
-			username = sess.Username
-			userID = sess.UserID
-			role = sess.Role
+			username = verifiedUser
+			userID = verifiedUser
+			role = string(verifiedRole)
 		}
 	}
 
@@ -601,7 +601,7 @@ func (s *Service) extractToken(r *http.Request) string {
 	if tok := r.Header.Get("X-Auth-Token"); tok != "" {
 		return strings.TrimSpace(tok)
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
 func (s *Service) validateToken(token string) bool {
@@ -629,7 +629,7 @@ func (s *Service) authenticateBasic(identifier, password string) bool {
 		return false
 	}
 	if s.securitySvc != nil {
-		if _, err := s.securitySvc.Authenticate(identifier, password, false); err == nil {
+		if _, _, err := s.securitySvc.VerifyCredentials(identifier, password); err == nil {
 			return true
 		}
 	}

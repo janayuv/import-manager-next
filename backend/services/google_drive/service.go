@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime/multipart"
 	"net"
@@ -319,7 +320,7 @@ func (s *Service) serveLoopbackCallback(ln net.Listener, expectedState string) {
 		if errParam != "" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Error</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authentication Canceled or Denied</h2><p>Google reported: <strong>%s</strong></p><p>You may close this tab and try again in Import Manager.</p></div></body></html>`, errParam))
+			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Error</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authentication Canceled or Denied</h2><p>Google reported: <strong>%s</strong></p><p>You may close this tab and try again in Import Manager.</p></div></body></html>`, html.EscapeString(errParam)))
 			return
 		}
 		if state != expectedState || code == "" {
@@ -329,7 +330,7 @@ func (s *Service) serveLoopbackCallback(ln net.Listener, expectedState string) {
 		if err := s.exchangeCodeAndPersist(r.Context(), code); err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Failed</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authorization Incomplete</h2><p>%s</p><p>Please return to Import Manager and try again.</p></div></body></html>`, err.Error()))
+			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Failed</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authorization Incomplete</h2><p>%s</p><p>Please return to Import Manager and try again.</p></div></body></html>`, html.EscapeString(err.Error())))
 			return
 		}
 		s.mu.Lock()

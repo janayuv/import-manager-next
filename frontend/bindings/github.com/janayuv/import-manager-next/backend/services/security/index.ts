@@ -9,6 +9,7 @@ export {
 export {
     AuthSetupStatus,
     LockoutStatus,
+    Role,
     RoleMatrixRow,
     SecurityDashboardMetrics,
     SecuritySettings,

@@ -77,6 +77,21 @@ export class LockoutStatus {
 }
 
 /**
+ * Role represents a canonical ERP RBAC role.
+ */
+export enum Role {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    RoleAdministrator = "administrator",
+    RoleManager = "manager",
+    RoleOperator = "operator",
+    RoleViewer = "viewer",
+};
+
+/**
  * RoleMatrixRow describes a role and its granted permissions for UI rendering.
  */
 export class RoleMatrixRow {

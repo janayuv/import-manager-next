@@ -456,9 +456,10 @@ func (s *Service) CreateCompany(input models.CreateCompanyInput) (models.Company
 	// 7. If requested, switch to the new company immediately (outside any lock)
 	if input.SwitchImmediately && s.switchDB != nil {
 		switched, switchErr := s.SwitchCompany(compID)
-		if switchErr == nil {
-			return switched, nil
+		if switchErr != nil {
+			return newCompany, fmt.Errorf("company created, but automatic switch failed: %w", switchErr)
 		}
+		return switched, nil
 	}
 
 	return newCompany, nil
@@ -512,26 +513,22 @@ func (s *Service) UpdateCompany(input models.UpdateCompanyInput) (models.Company
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 
-	// Update in registry
-	regItem.Name = name
-	regItem.ShortCode = shortCode
-	regItem.UpdatedAt = now
-	_ = s.saveRegistryUnlocked(reg)
-
-	// Update in database (active or specific DB)
+	// Update in database (active or specific DB) before persisting the registry JSON
+	// so a failed DB open/write does not leave companies_registry.json out of sync.
 	targetDB := s.activeDB
 	var tempMgr *connection.Manager
 	if id != s.activeID {
 		var openErr error
 		tempMgr, openErr = connection.OpenEncrypted(regItem.DatabasePath, s.dbKey)
-		if openErr == nil {
-			defer tempMgr.Close()
-			targetDB = tempMgr.DB()
+		if openErr != nil {
+			return models.Company{}, fmt.Errorf("open company database for update: %w", openErr)
 		}
+		defer tempMgr.Close()
+		targetDB = tempMgr.DB()
 	}
 
 	if targetDB != nil {
-		_, _ = targetDB.Exec(`
+		if _, execErr := targetDB.Exec(`
 			INSERT INTO company_profile (
 				id, name, short_code, iec_code, gstin, pan,
 				address_line1, address_line2, city, state, postal_code, country,
@@ -572,7 +569,17 @@ func (s *Service) UpdateCompany(input models.UpdateCompanyInput) (models.Company
 			input.Phone, input.Email, input.Website,
 			input.BeneficiaryName, input.BankName, input.AccountNumber, input.IFSCCode, input.SwiftCode, input.BankBranch, input.BankAddress,
 			input.LogoData, input.BaseCurrency, input.FinancialYearFrom, input.FinancialYearTo, nowStr,
-		)
+		); execErr != nil {
+			return models.Company{}, fmt.Errorf("update company profile in database: %w", execErr)
+		}
+	}
+
+	// Update in registry
+	regItem.Name = name
+	regItem.ShortCode = shortCode
+	regItem.UpdatedAt = now
+	if saveErr := s.saveRegistryUnlocked(reg); saveErr != nil {
+		return models.Company{}, saveErr
 	}
 
 	if s.audit != nil {

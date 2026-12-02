@@ -187,23 +187,23 @@ func (s *Service) CompleteAdminSetup(username, password string) (SessionInfo, er
 	return sess, nil
 }
 
-// Authenticate verifies username + password using Argon2id (or legacy bcrypt with transparent upgrade),
-// checks and updates sliding-window lockout state, and creates a desktop session.
-func (s *Service) Authenticate(username, password string, rememberMe bool) (SessionInfo, error) {
+// VerifyCredentials validates username + password using Argon2id (or legacy bcrypt with transparent upgrade)
+// and updates sliding-window lockout state without creating or mutating the active desktop session.
+func (s *Service) VerifyCredentials(username, password string) (string, Role, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
-		return SessionInfo{}, errors.New("username and password are required")
+		return "", "", errors.New("username and password are required")
 	}
 
 	settings, err := s.loadSettingsUnlocked()
 	if err != nil {
-		return SessionInfo{}, err
+		return "", "", err
 	}
 
 	adminUser := s.readSetting(settingAdminUsername, "")
 	adminHash := s.readSetting(settingAdminPasswordHash, "")
 	if adminHash == "" {
-		return SessionInfo{}, errors.New("administrator account is not configured; complete setup first")
+		return "", "", errors.New("administrator account is not configured; complete setup first")
 	}
 
 	// Single-user desktop identity check (case-insensitive username match against configured admin).
@@ -214,13 +214,13 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 
 	lockStatus, err := s.lockout.GetStatus(targetUser, settings.LockoutThreshold)
 	if err != nil {
-		return SessionInfo{}, err
+		return "", "", err
 	}
 	if lockStatus.IsLocked {
 		_ = s.audit.RecordUserActivity(username, "LOGIN_BLOCKED_LOCKED", "session", targetUser, "DENIED", "WARNING", map[string]any{
 			"lockedUntil": lockStatus.LockedUntil,
 		})
-		return SessionInfo{}, fmt.Errorf("account is locked until %s (%ds remaining)", lockStatus.LockedUntil, lockStatus.RemainingSecs)
+		return "", "", fmt.Errorf("account is locked until %s (%ds remaining)", lockStatus.LockedUntil, lockStatus.RemainingSecs)
 	}
 
 	userMatches := strings.EqualFold(username, targetUser)
@@ -229,7 +229,7 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 	if userMatches {
 		passMatches, needsRehash, err = appcrypto.VerifyPassword(password, adminHash)
 		if err != nil {
-			return SessionInfo{}, err
+			return "", "", err
 		}
 	}
 
@@ -247,7 +247,7 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 			settings.LockoutDurationMinutes,
 		)
 		if recErr != nil {
-			return SessionInfo{}, recErr
+			return "", "", recErr
 		}
 		_ = s.audit.RecordUserActivity(username, "LOGIN_FAILED", "session", targetUser, "FAILURE", "WARNING", map[string]any{
 			"reason":       reason,
@@ -255,13 +255,13 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 			"isLocked":     afterLock.IsLocked,
 		})
 		if afterLock.IsLocked {
-			return SessionInfo{}, fmt.Errorf("invalid credentials; account locked until %s", afterLock.LockedUntil)
+			return "", "", fmt.Errorf("invalid credentials; account locked until %s", afterLock.LockedUntil)
 		}
 		rem := settings.LockoutThreshold - afterLock.FailureCount
 		if rem < 0 {
 			rem = 0
 		}
-		return SessionInfo{}, fmt.Errorf("invalid username or password (%d attempts remaining before lockout)", rem)
+		return "", "", fmt.Errorf("invalid username or password (%d attempts remaining before lockout)", rem)
 	}
 
 	// Successful authentication: clear lockout counters and transparently rehash legacy bcrypt -> Argon2id.
@@ -273,6 +273,16 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 	}
 
 	role := s.resolveUserRole(targetUser)
+	return targetUser, role, nil
+}
+
+// Authenticate verifies username + password using Argon2id (or legacy bcrypt with transparent upgrade),
+// checks and updates sliding-window lockout state, and creates a desktop session.
+func (s *Service) Authenticate(username, password string, rememberMe bool) (SessionInfo, error) {
+	targetUser, role, err := s.VerifyCredentials(username, password)
+	if err != nil {
+		return SessionInfo{}, err
+	}
 	sess := s.sessions.Create(targetUser, targetUser, role, rememberMe)
 	_ = s.audit.RecordUserActivity(targetUser, "LOGIN_SUCCESS", "session", sess.SessionID, "SUCCESS", "INFO", map[string]any{
 		"role":       string(role),
@@ -797,8 +807,14 @@ func (s *Service) resolveUserRole(userID string) Role {
 		if r, ok := ParseRole(raw); ok {
 			return r
 		}
+		return RoleViewer
 	}
-	return RoleAdministrator
+	if errors.Is(err, sql.ErrNoRows) {
+		if adminUser := s.readSetting(settingAdminUsername, ""); adminUser != "" && strings.EqualFold(userID, adminUser) {
+			return RoleAdministrator
+		}
+	}
+	return RoleViewer
 }
 
 func (s *Service) loadSettingsUnlocked() (SecuritySettings, error) {

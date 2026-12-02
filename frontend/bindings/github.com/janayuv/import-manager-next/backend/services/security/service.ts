@@ -244,6 +244,14 @@ export function UpdateSecuritySettings(input: $models.SecuritySettings): $Cancel
     });
 }
 
+/**
+ * VerifyCredentials validates username + password using Argon2id (or legacy bcrypt with transparent upgrade)
+ * and updates sliding-window lockout state without creating or mutating the active desktop session.
+ */
+export function VerifyCredentials(username: string, password: string): $CancellablePromise<[string, $models.Role]> {
+    return $Call.ByID(306824679, username, password);
+}
+
 // Private type creation functions
 const $$createType0 = $models.SessionInfo.createFrom;
 const $$createType1 = $Create.Array($$createType0);
