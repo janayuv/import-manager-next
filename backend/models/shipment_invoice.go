@@ -85,6 +85,7 @@ type ShipmentInput struct {
 	Status                   string                   `json:"status"`
 	DateOfDelivery           string                   `json:"dateOfDelivery"`
 	Containers               []ShipmentContainerInput `json:"containers,omitempty"`
+	SyncContainers           bool                     `json:"syncContainers,omitempty"`
 }
 
 // ShipmentPageRequest filters, sorts, and paginates shipments.
@@ -159,8 +160,11 @@ type InvoiceSummary struct {
 type InvoiceLineItem struct {
 	ID              string  `json:"id"`
 	InvoiceID       string  `json:"invoiceId"`
-	ItemID          string  `json:"itemId"`
-	PartNumber      string  `json:"partNumber"`
+	ItemID            string  `json:"itemId"`
+	ContainerID       string  `json:"containerId,omitempty"`
+	ContainerNumber   string  `json:"containerNumber,omitempty"`
+	ContainerSizeType string  `json:"containerSizeType,omitempty"`
+	PartNumber        string  `json:"partNumber"`
 	ItemDescription string  `json:"itemDescription"`
 	Unit            string  `json:"unit"`
 	HSNCode         string  `json:"hsnCode"`
@@ -183,6 +187,7 @@ type InvoiceDetail struct {
 // InvoiceLineInput carries a line item payload sent from the 3-step Invoice Wizard.
 type InvoiceLineInput struct {
 	ItemID      string  `json:"itemId"`
+	ContainerID string  `json:"containerId,omitempty"`
 	Quantity    float64 `json:"quantity"`
 	UnitPrice   float64 `json:"unitPrice"`
 	DutyPercent float64 `json:"dutyPercent"`

@@ -1,5 +1,16 @@
 package models
 
+// ContainerItemSummary represents an invoice line item assigned to a container.
+type ContainerItemSummary struct {
+	ItemID          string  `json:"itemId"`
+	PartNumber      string  `json:"partNumber"`
+	ItemDescription string  `json:"itemDescription"`
+	Unit            string  `json:"unit"`
+	Quantity        float64 `json:"quantity"`
+	InvoiceID       string  `json:"invoiceId"`
+	InvoiceStatus   string  `json:"invoiceStatus"`
+}
+
 // ShipmentContainer represents a physical container or LCL cargo lot in a shipment.
 type ShipmentContainer struct {
 	ID                string  `json:"id"`
@@ -39,6 +50,7 @@ type ShipmentContainer struct {
 	DwellDays         int     `json:"dwellDays"`         // Computed days in warehouse
 	BillableDays      int     `json:"billableDays"`      // max(0, dwellDays - freeDaysAllowed)
 	StorageCost       float64 `json:"storageCost"`       // billableDays * storageRatePerDay
+	Items             []ContainerItemSummary `json:"items,omitempty"`
 	CreatedAt         string  `json:"createdAt"`
 	UpdatedAt         string  `json:"updatedAt"`
 }
@@ -117,4 +129,5 @@ type WarehouseDwellSummary struct {
 	BillableDays      int     `json:"billableDays"`
 	StorageRatePerDay float64 `json:"storageRatePerDay"`
 	EstimatedCharges  float64 `json:"estimatedCharges"`
+	Items             []ContainerItemSummary `json:"items,omitempty"`
 }

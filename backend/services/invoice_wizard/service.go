@@ -187,6 +187,7 @@ func (s *Service) SaveInvoice(req models.SaveInvoiceRequest) (models.InvoiceDeta
 	}
 
 	var computedSum float64
+	validatedContainers := make(map[string]bool)
 	for i, ln := range req.Lines {
 		if strings.TrimSpace(ln.ItemID) == "" {
 			return models.InvoiceDetail{}, fmt.Errorf("line %d: itemId is required", i+1)
@@ -199,6 +200,23 @@ func (s *Service) SaveInvoice(req models.SaveInvoiceRequest) (models.InvoiceDeta
 		}
 		if _, itemErr := s.itemRepo.GetByID(ln.ItemID); itemErr != nil {
 			return models.InvoiceDetail{}, fmt.Errorf("line %d: %w", i+1, itemErr)
+		}
+		if cid := strings.TrimSpace(ln.ContainerID); cid != "" && !validatedContainers[cid] {
+			var ownerShipmentID string
+			cErr := s.db.QueryRow(
+				`SELECT shipment_id FROM shipment_containers WHERE id = ? AND deleted_at IS NULL`,
+				cid,
+			).Scan(&ownerShipmentID)
+			if errors.Is(cErr, sql.ErrNoRows) {
+				return models.InvoiceDetail{}, fmt.Errorf("line %d: container %s not found or deleted", i+1, cid)
+			}
+			if cErr != nil {
+				return models.InvoiceDetail{}, fmt.Errorf("line %d: validate container: %w", i+1, cErr)
+			}
+			if strings.TrimSpace(ownerShipmentID) != strings.TrimSpace(sh.ID) {
+				return models.InvoiceDetail{}, fmt.Errorf("line %d: container %s does not belong to shipment %s", i+1, cid, sh.ID)
+			}
+			validatedContainers[cid] = true
 		}
 		lineTotal := repositories.RoundDecimals(ln.Quantity*ln.UnitPrice, lineDec)
 		computedSum += lineTotal
@@ -265,10 +283,14 @@ func (s *Service) SaveInvoice(req models.SaveInvoiceRequest) (models.InvoiceDeta
 
 		for _, ln := range req.Lines {
 			lineID := "IL-" + uuid.NewString()[:8]
+			var containerArg any
+			if cid := strings.TrimSpace(ln.ContainerID); cid != "" {
+				containerArg = cid
+			}
 			if _, lErr := tx.Exec(`
-				INSERT INTO invoice_line_items (id, invoice_id, item_id, quantity, unit_price, duty_percent, sws_percent, igst_percent)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				lineID, invoiceID, strings.TrimSpace(ln.ItemID), ln.Quantity, ln.UnitPrice,
+				INSERT INTO invoice_line_items (id, invoice_id, item_id, container_id, quantity, unit_price, duty_percent, sws_percent, igst_percent)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				lineID, invoiceID, strings.TrimSpace(ln.ItemID), containerArg, ln.Quantity, ln.UnitPrice,
 				ln.DutyPercent, ln.SWSPercent, ln.IGSTPercent,
 			); lErr != nil {
 				return lErr

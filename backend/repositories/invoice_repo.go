@@ -123,11 +123,13 @@ func (r *InvoiceRepository) GetDetail(invoiceID string) (models.InvoiceDetail, e
 
 	rows, err := r.db.Query(`
 		SELECT ili.id, ili.invoice_id, ili.item_id,
+		       COALESCE(sc.id,''), COALESCE(sc.container_number,''), COALESCE(sc.container_size_type,''),
 		       COALESCE(i.part_number,''), COALESCE(i.item_description,''), COALESCE(i.unit,''), COALESCE(i.hsn_code,''),
 		       ili.quantity, ili.unit_price, COALESCE(i.unit_price, 0),
 		       COALESCE(ili.duty_percent, 0), COALESCE(ili.sws_percent, 0), COALESCE(ili.igst_percent, 0)
 		FROM invoice_line_items ili
 		LEFT JOIN items i ON i.id = ili.item_id
+		LEFT JOIN shipment_containers sc ON sc.id = ili.container_id AND sc.deleted_at IS NULL
 		WHERE ili.invoice_id = ? AND ili.deleted_at IS NULL
 		ORDER BY ili.id ASC`, sum.ID)
 	if err != nil {
@@ -141,6 +143,7 @@ func (r *InvoiceRepository) GetDetail(invoiceID string) (models.InvoiceDetail, e
 		var ln models.InvoiceLineItem
 		if err := rows.Scan(
 			&ln.ID, &ln.InvoiceID, &ln.ItemID,
+			&ln.ContainerID, &ln.ContainerNumber, &ln.ContainerSizeType,
 			&ln.PartNumber, &ln.ItemDescription, &ln.Unit, &ln.HSNCode,
 			&ln.Quantity, &ln.UnitPrice, &ln.MasterUnitPrice,
 			&ln.DutyPercent, &ln.SWSPercent, &ln.IGSTPercent,
