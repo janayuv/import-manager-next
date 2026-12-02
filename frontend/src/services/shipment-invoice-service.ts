@@ -3,6 +3,7 @@ import * as InvoiceBindings from '../../bindings/github.com/janayuv/import-manag
 import * as WizardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/invoice_wizard/service.js';
 import type {
   CSVImportResult,
+  ContainerItemSummary,
   ContainerMovementAction,
   InvoiceDetail,
   InvoiceLineInput,
@@ -27,6 +28,7 @@ import type {
 
 export type {
   CSVImportResult,
+  ContainerItemSummary,
   ContainerMovementAction,
   InvoiceDetail,
   InvoiceLineInput,

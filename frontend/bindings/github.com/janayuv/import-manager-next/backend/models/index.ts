@@ -69,6 +69,7 @@ export {
     CanaryRollbackThreshold,
     CanaryStatus,
     Company,
+    ContainerItemSummary,
     ContainerMovementAction,
     CreateBackupRequest,
     CreateCompanyInput,

@@ -4438,6 +4438,54 @@ export class Company {
 }
 
 /**
+ * ContainerItemSummary represents an invoice line item assigned to a container.
+ */
+export class ContainerItemSummary {
+    "itemId": string;
+    "partNumber": string;
+    "itemDescription": string;
+    "unit": string;
+    "quantity": number;
+    "invoiceId": string;
+    "invoiceStatus": string;
+
+    /** Creates a new ContainerItemSummary instance. */
+    constructor($$source: Partial<ContainerItemSummary> = {}) {
+        if (!("itemId" in $$source)) {
+            this["itemId"] = "";
+        }
+        if (!("partNumber" in $$source)) {
+            this["partNumber"] = "";
+        }
+        if (!("itemDescription" in $$source)) {
+            this["itemDescription"] = "";
+        }
+        if (!("unit" in $$source)) {
+            this["unit"] = "";
+        }
+        if (!("quantity" in $$source)) {
+            this["quantity"] = 0;
+        }
+        if (!("invoiceId" in $$source)) {
+            this["invoiceId"] = "";
+        }
+        if (!("invoiceStatus" in $$source)) {
+            this["invoiceStatus"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ContainerItemSummary instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ContainerItemSummary {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ContainerItemSummary($$parsedSource as Partial<ContainerItemSummary>);
+    }
+}
+
+/**
  * ContainerMovementAction represents a batch or single operational action:
  * "DIRECT_DELIVER", "MOVE_TO_WAREHOUSE", or "DISPATCH_FROM_WAREHOUSE".
  */
@@ -7125,6 +7173,7 @@ export class InvoiceDetail {
  */
 export class InvoiceLineInput {
     "itemId": string;
+    "containerId"?: string;
     "quantity": number;
     "unitPrice": number;
     "dutyPercent": number;
@@ -7171,6 +7220,9 @@ export class InvoiceLineItem {
     "id": string;
     "invoiceId": string;
     "itemId": string;
+    "containerId"?: string;
+    "containerNumber"?: string;
+    "containerSizeType"?: string;
     "partNumber": string;
     "itemDescription": string;
     "unit": string;
@@ -14012,6 +14064,7 @@ export class ShipmentContainer {
      * billableDays * storageRatePerDay
      */
     "storageCost": number;
+    "items"?: ContainerItemSummary[];
     "createdAt": string;
     "updatedAt": string;
 
@@ -14130,7 +14183,11 @@ export class ShipmentContainer {
      * Creates a new ShipmentContainer instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentContainer {
+        const $$createField37_0 = $$createType190;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("items" in $$parsedSource) {
+            $$parsedSource["items"] = $$createField37_0($$parsedSource["items"]);
+        }
         return new ShipmentContainer($$parsedSource as Partial<ShipmentContainer>);
     }
 }
@@ -14379,6 +14436,7 @@ export class ShipmentInput {
     "status": string;
     "dateOfDelivery": string;
     "containers"?: ShipmentContainerInput[];
+    "syncContainers"?: boolean;
 
     /** Creates a new ShipmentInput instance. */
     constructor($$source: Partial<ShipmentInput> = {}) {
@@ -15649,6 +15707,7 @@ export class WarehouseDwellSummary {
     "billableDays": number;
     "storageRatePerDay": number;
     "estimatedCharges": number;
+    "items"?: ContainerItemSummary[];
 
     /** Creates a new WarehouseDwellSummary instance. */
     constructor($$source: Partial<WarehouseDwellSummary> = {}) {
@@ -15705,7 +15764,11 @@ export class WarehouseDwellSummary {
      * Creates a new WarehouseDwellSummary instance from a string or object.
      */
     static createFrom($$source: any = {}): WarehouseDwellSummary {
+        const $$createField17_0 = $$createType190;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("items" in $$parsedSource) {
+            $$parsedSource["items"] = $$createField17_0($$parsedSource["items"]);
+        }
         return new WarehouseDwellSummary($$parsedSource as Partial<WarehouseDwellSummary>);
     }
 }
@@ -16535,3 +16598,5 @@ const $$createType185 = TransitStatusCount.createFrom;
 const $$createType186 = $Create.Array($$createType185);
 const $$createType187 = TransitShipmentItem.createFrom;
 const $$createType188 = $Create.Array($$createType187);
+const $$createType189 = ContainerItemSummary.createFrom;
+const $$createType190 = $Create.Array($$createType189);
