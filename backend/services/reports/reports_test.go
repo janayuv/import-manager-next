@@ -295,3 +295,150 @@ func TestPartPeriodAnalysisEndToEnd(t *testing.T) {
 		t.Errorf("expected 1 shipment with BE in May 2026, got %d", len(resBEDate.Shipments))
 	}
 }
+
+func TestPartPeriodAnalysisSplitContainerAggregation(t *testing.T) {
+	svc, db := setupReportsTest(t)
+
+	_, err := db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-SPL', 'Split Container Suppliers', 'Korea', 'sales@split.kr', 1)`)
+	if err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, supplier_id, is_active, bcd, sws, igst)
+		VALUES ('ITM-SPL', 'SPLIT-PART-01', 'Split Container Steel Coil', 'KG', 'USD', 10.00, '72083900', 'SUP-SPL', 1, '7.5', '10', '18')
+	`)
+	if err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, bl_awb_number, container_number, status, is_frozen)
+		VALUES ('SHP-SPL', 'SUP-SPL', 'INV-SPLIT-01', '2026-06-01', 'Raw Material', 11500.0, 'USD', 'CIF', 'Sea', 'BL-SPL-1', 'CONT-S1, CONT-S2', 'delivered', 0)
+	`)
+	if err != nil {
+		t.Fatalf("insert shipment: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-S1', 'SHP-SPL', 'WHLU001', '40FT'),
+		       ('CONT-S2', 'SHP-SPL', 'WHSU002', '40FT')
+	`)
+	if err != nil {
+		t.Fatalf("insert containers: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO invoices (id, shipment_id, status) VALUES ('INV-SPL', 'SHP-SPL', 'finalized')`)
+	if err != nil {
+		t.Fatalf("insert invoice: %v", err)
+	}
+	// Split the same item across 2 containers (400 @ 10.0 + 600 @ 12.5 => qty=1000, weighted price=11.50, total=11500)
+	// Also include a soft-deleted line that must be ignored.
+	_, err = db.Exec(`
+		INSERT INTO invoice_line_items (id, invoice_id, item_id, container_id, quantity, unit_price, duty_percent, sws_percent, igst_percent, deleted_at)
+		VALUES ('LIN-S1', 'INV-SPL', 'ITM-SPL', 'CONT-S1', 400.0, 10.00, 7.5, 10.0, 18.0, NULL),
+		       ('LIN-S2', 'INV-SPL', 'ITM-SPL', 'CONT-S2', 600.0, 12.50, 7.5, 10.0, 18.0, NULL),
+		       ('LIN-S3-DEL', 'INV-SPL', 'ITM-SPL', 'CONT-S2', 999.0, 99.00, 7.5, 10.0, 18.0, '2026-06-02 00:00:00')
+	`)
+	if err != nil {
+		t.Fatalf("insert line items: %v", err)
+	}
+
+	_, err = db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, challan_number, payment_date)
+		VALUES ('BOE-SPL', 'BE-SPL-1', '2026-06-05', 'INNSA1', 920000.0, 255162.0, 255162.0, 'CH-SPL', '2026-06-06')
+	`)
+	if err != nil {
+		t.Fatalf("insert boe_detail: %v", err)
+	}
+	// Material = 900000, BCD + SWS + Interest = 69000 + 6900 + 4100 = 80000
+	calcJSON := `{
+		"interest": 4100.0,
+		"items": [
+			{
+				"partNumber": "SPLIT-PART-01",
+				"description": "Split Container Steel Coil",
+				"quantity": 1000.0,
+				"unit": "KG",
+				"unitPrice": 11.50,
+				"itemForexValue": 11500.0,
+				"itemValueInr": 900000.0,
+				"assessableValue": 920000.0,
+				"actualBcdRate": 7.5,
+				"bcdValue": 69000.0,
+				"actualSwsRate": 10.0,
+				"swsValue": 6900.0,
+				"actualIgstRate": 18.0,
+				"igstValue": 179262.0
+			}
+		]
+	}`
+	_, err = db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('CALC-SPL', 'SHP-SPL', 'BOE-SPL', 'Split Container Suppliers', 'INV-SPLIT-01', 'Reconciled', '{}', '[]', ?)
+	`, calcJSON)
+	if err != nil {
+		t.Fatalf("insert boe_calc: %v", err)
+	}
+
+	_, err = db.Exec(`INSERT INTO service_providers (id, name, state) VALUES ('SP-SPL', 'Port CHA', 'Maharashtra')`)
+	if err != nil {
+		t.Fatalf("insert sp: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO expense_types (id, name) VALUES ('EXP-SPL-T', 'Freight')`)
+	if err != nil {
+		t.Fatalf("insert exp type: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO expense_invoices (id, shipment_id, service_provider_id, invoice_no, invoice_date, total_amount, total_amount_paise)
+		VALUES ('EI-SPL', 'SHP-SPL', 'SP-SPL', 'EXP-SPL-01', '2026-06-07', 23600.0, 2360000)
+	`)
+	if err != nil {
+		t.Fatalf("insert expense invoice: %v", err)
+	}
+	// Allocated basic expense = 20000 INR
+	_, err = db.Exec(`
+		INSERT INTO expenses (id, expense_invoice_id, shipment_id, service_provider_id, expense_type_id, invoice_no, invoice_date, amount, amount_paise, total_amount_paise)
+		VALUES ('EXP-SPL-1', 'EI-SPL', 'SHP-SPL', 'SP-SPL', 'EXP-SPL-T', 'EXP-SPL-01', '2026-06-07', 20000.0, 2000000, 2360000)
+	`)
+	if err != nil {
+		t.Fatalf("insert expense: %v", err)
+	}
+
+	res, err := svc.GetPartPeriodAnalysis(models.PartPeriodAnalysisRequest{
+		PartNumber: "SPLIT-PART-01",
+		StartDate:  "2026-01-01",
+		EndDate:    "2026-12-31",
+		DateBasis:  "invoice_date",
+	})
+	if err != nil {
+		t.Fatalf("GetPartPeriodAnalysis error: %v", err)
+	}
+
+	if len(res.Shipments) != 1 {
+		t.Fatalf("expected 1 aggregated shipment row for split-container item, got %d", len(res.Shipments))
+	}
+	if res.Shipments[0].Quantity != 1000.0 {
+		t.Errorf("expected aggregated shipment qty 1000.0, got %.2f", res.Shipments[0].Quantity)
+	}
+	if res.Shipments[0].UnitPrice != 11.50 {
+		t.Errorf("expected weighted unit price 11.50, got %.4f", res.Shipments[0].UnitPrice)
+	}
+	if res.Shipments[0].LineTotal != 11500.0 {
+		t.Errorf("expected aggregated line total 11500.0, got %.2f", res.Shipments[0].LineTotal)
+	}
+
+	if len(res.Trends) != 1 {
+		t.Fatalf("expected 1 trend row for split-container shipment, got %d", len(res.Trends))
+	}
+	tr := res.Trends[0]
+	if tr.Quantity != 1000.0 {
+		t.Errorf("expected trend qty 1000.0, got %.2f", tr.Quantity)
+	}
+	if tr.DutyPerUnit != 80.0 {
+		t.Errorf("expected DutyPerUnit 80.00 (80000/1000), got %.2f", tr.DutyPerUnit)
+	}
+	if tr.ExpensePerUnit != 20.0 {
+		t.Errorf("expected ExpensePerUnit 20.00 (20000/1000), got %.2f", tr.ExpensePerUnit)
+	}
+	if tr.LandedCostPerUnit != 1000.0 {
+		t.Errorf("expected LandedCostPerUnit 1000.00 (1000000/1000), got %.2f", tr.LandedCostPerUnit)
+	}
+}

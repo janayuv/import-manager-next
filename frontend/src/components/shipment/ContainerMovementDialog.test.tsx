@@ -368,4 +368,32 @@ describe('ContainerMovementDialog (Staged Split Delivery & Warehouse Tracking)',
       expect(shipmentService.unfreeze).toHaveBeenCalledWith('SHP-001');
     });
   });
+
+  it('mentions stuffed item count in delete confirmation when deleting a stuffed container', async () => {
+    vi.mocked(shipmentService.deleteContainer).mockResolvedValue();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(
+      <ContainerMovementDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={mockShipment}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('MSCU-40-001')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove container MSCU-40-001' }));
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      'Container MSCU-40-001 has 1 stuffed item(s) that will become unassigned. Are you sure you want to remove it?',
+    );
+    await waitFor(() => {
+      expect(shipmentService.deleteContainer).toHaveBeenCalledWith('C-1');
+    });
+
+    confirmSpy.mockRestore();
+  });
 });

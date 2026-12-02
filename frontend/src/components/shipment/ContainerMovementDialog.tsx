@@ -219,7 +219,12 @@ export function ContainerMovementDialog({
   };
 
   const handleDeleteContainer = async (c: ShipmentContainer) => {
-    if (!confirm(`Are you sure you want to remove container ${c.containerNumber}?`)) return;
+    const stuffedCount = (c.items ?? []).length;
+    const msg =
+      stuffedCount > 0
+        ? `Container ${c.containerNumber} has ${stuffedCount} stuffed item(s) that will become unassigned. Are you sure you want to remove it?`
+        : `Are you sure you want to remove container ${c.containerNumber}?`;
+    if (!confirm(msg)) return;
     try {
       await shipmentService.deleteContainer(c.id);
       toast.success(`Container ${c.containerNumber} removed`);
@@ -822,6 +827,8 @@ export function ContainerMovementDialog({
                             size="sm"
                             variant="ghost"
                             className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive"
+                            aria-label={`Remove container ${c.containerNumber}`}
+                            title="Remove container"
                             onClick={() => void handleDeleteContainer(c)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />

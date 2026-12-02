@@ -83,6 +83,9 @@ function ContainerSelectField({
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={UNASSIGNED_CONTAINER}>Unassigned</SelectItem>
+          {Boolean(value) && !containers.some((c) => c.id === value) && (
+            <SelectItem value={value}>Unknown container ({value})</SelectItem>
+          )}
           {containers.map((c) => (
             <SelectItem key={c.id} value={c.id}>
               {c.containerNumber} ({c.containerSizeType})

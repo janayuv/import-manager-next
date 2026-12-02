@@ -690,6 +690,103 @@ describe('Stage 5 Shipments & Invoice Wizard UI', () => {
     confirmSpy.mockRestore();
   });
 
+  it('disables container controls and Save Shipment while containersLoading, and clears fallback rows when getDetail returns empty containers', async () => {
+    const mockShipment = {
+      id: 'SHP-202',
+      supplierId: 'Sup-001',
+      supplierName: 'CNF Co LTD',
+      invoiceNumber: 'INV-EDIT-02',
+      invoiceDate: '2026-11-02',
+      goodsCategory: 'General',
+      invoiceValue: 15000,
+      invoiceCurrency: 'USD',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      blAwbNumber: '',
+      blAwbDate: '',
+      vesselName: '',
+      containerNumber: 'STALE-CONT-1',
+      grossWeightKg: 0,
+      etd: '',
+      eta: '',
+      status: 'in-transit',
+      dateOfDelivery: '',
+      isFrozen: false,
+      createdAt: '',
+    };
+
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [mockShipment],
+      totalCount: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(supplierService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'Sup-001',
+          supplierName: 'CNF Co LTD',
+          shortName: 'CNF',
+          country: 'South Korea',
+          email: '',
+          phone: '',
+          beneficiaryName: '',
+          bankName: '',
+          branch: '',
+          bankAddress: '',
+          accountNo: '',
+          swiftCode: '',
+          iban: '',
+          isActive: true,
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    let resolveDetail!: (val: Awaited<ReturnType<typeof shipmentService.getDetail>>) => void;
+    vi.mocked(shipmentService.getDetail).mockReturnValue(
+      new Promise((res) => {
+        resolveDetail = res;
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Edit SHP-202' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit SHP-202' }));
+
+    // While containersLoading is true, inputs, remove button, and Save Shipment must be disabled
+    expect(screen.getByLabelText('Container Number 1')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove container 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save Shipment' })).toBeDisabled();
+
+    // Resolve getDetail with empty containers -> fallback STALE-CONT-1 must be cleared
+    resolveDetail({
+      shipment: mockShipment,
+      invoices: [],
+      boes: [],
+      expenses: [],
+      containers: [],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Save Shipment' })).not.toBeDisabled();
+      expect(screen.queryByLabelText('Container Number 1')).not.toBeInTheDocument();
+    });
+  });
+
   it('renders stuffed items in Shipment Detail containers table', async () => {
     const mockShipment = {
       id: 'SHP-301',

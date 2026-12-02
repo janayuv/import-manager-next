@@ -638,9 +638,19 @@ export function InvoiceWizardPage() {
           <CardContent className="space-y-4">
             <div className="grid gap-4 md:grid-cols-3">
               <div className="space-y-1">
-                <Label>Target Shipment *</Label>
-                <Select value={selectedShipmentId} onValueChange={setSelectedShipmentId}>
-                  <SelectTrigger>
+                <Label htmlFor="wizard-target-shipment">Target Shipment *</Label>
+                <Select
+                  value={selectedShipmentId}
+                  onValueChange={(nextShipmentId) => {
+                    if (nextShipmentId !== selectedShipmentId) {
+                      setLines((prev) =>
+                        prev.map((l) => (l.containerId ? { ...l, containerId: '' } : l)),
+                      );
+                    }
+                    setSelectedShipmentId(nextShipmentId);
+                  }}
+                >
+                  <SelectTrigger id="wizard-target-shipment" aria-label="Target Shipment">
                     <SelectValue placeholder={shipments.length === 0 ? 'No pending shipments eligible for invoicing' : 'Choose active shipment'} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1106,6 +1116,11 @@ export function InvoiceWizardPage() {
                 &quot;Supplier items only&quot; to pick from all items or add parts in Item Master.
               </p>
             )}
+            {selectedShipmentId && containers.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                No containers registered for this shipment yet — lines will be saved as Unassigned, or add containers in Shipments.
+              </p>
+            )}
 
             <div className="rounded-md border border-border/70 bg-muted/40 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
               <div className="text-muted-foreground">
@@ -1165,6 +1180,12 @@ export function InvoiceWizardPage() {
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value={UNASSIGNED_CONTAINER}>Unassigned</SelectItem>
+                              {ln.containerId &&
+                                !containers.some((c) => c.id === ln.containerId) && (
+                                  <SelectItem value={ln.containerId}>
+                                    Unknown container ({ln.containerId})
+                                  </SelectItem>
+                                )}
                               {containers.map((c) => (
                                 <SelectItem key={c.id} value={c.id}>
                                   {c.containerNumber} ({c.containerSizeType})

@@ -636,4 +636,272 @@ describe('Invoice Container Assignment UI', () => {
       );
     });
   });
+
+  it('clears stale line containerId when switching target shipment and shows helper note when shipment has no containers', async () => {
+    vi.mocked(invoiceService.listActiveShipments).mockResolvedValue([
+      {
+        id: 'SHP-A',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-A',
+        invoiceDate: '2026-11-10',
+        goodsCategory: 'Auto Parts',
+        invoiceValue: 100,
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        shipmentMode: 'Sea',
+        shipmentType: 'FCL',
+        blAwbNumber: '',
+        blAwbDate: '',
+        vesselName: '',
+        containerNumber: 'CONT-A-NUM',
+        grossWeightKg: 0,
+        etd: '',
+        eta: '',
+        status: 'docs-rcvd',
+        dateOfDelivery: '',
+        isFrozen: false,
+        createdAt: '',
+      },
+      {
+        id: 'SHP-B',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-B',
+        invoiceDate: '2026-11-11',
+        goodsCategory: 'Auto Parts',
+        invoiceValue: 100,
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        shipmentMode: 'Sea',
+        shipmentType: 'FCL',
+        blAwbNumber: '',
+        blAwbDate: '',
+        vesselName: '',
+        containerNumber: '',
+        grossWeightKg: 0,
+        etd: '',
+        eta: '',
+        status: 'docs-rcvd',
+        dateOfDelivery: '',
+        isFrozen: false,
+        createdAt: '',
+      },
+    ]);
+
+    vi.mocked(shipmentService.listContainers).mockImplementation(async (shipmentId: string) => {
+      if (shipmentId === 'SHP-A') {
+        return [
+          makeContainer({
+            id: 'CONT-A',
+            shipmentId: 'SHP-A',
+            containerNumber: 'CONT-A-NUM',
+            containerSizeType: '40FT',
+          }),
+        ];
+      }
+      return [];
+    });
+
+    vi.mocked(itemService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'ITM-001',
+          partNumber: '53297471',
+          itemDescription: 'Steel Coil',
+          unit: 'PCS',
+          currency: 'USD',
+          unitPrice: 100,
+          hsnCode: '85371000',
+          supplierId: 'SUP-1',
+          supplierName: 'Acme Corp',
+          isActive: true,
+          countryOfOrigin: 'Korea',
+          bcd: '7.5',
+          sws: '10',
+          igst: '18',
+          technicalWriteUp: '',
+          category: '',
+          endUse: '',
+          netWeightKg: 1,
+          purchaseUom: 'PCS',
+          grossWeightPerUomKg: 1,
+          photoPath: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    vi.mocked(invoiceWizardService.saveInvoice).mockResolvedValue({
+      invoice: {
+        id: 'INV-SAVED',
+        shipmentId: 'SHP-B',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-B',
+        invoiceDate: '2026-11-11',
+        currency: 'USD',
+        shipmentInvoiceValue: 100,
+        computedTotal: 100,
+        lineCount: 1,
+        status: 'Finalized',
+        lineTotalDecimals: 2,
+        invoiceTotalDecimals: 2,
+        shipmentFrozen: false,
+      },
+      lines: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <InvoiceWizardPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(shipmentService.listContainers).toHaveBeenCalledWith('SHP-A');
+    });
+
+    // Go to Step 2 and add a line assigned to CONT-A
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Line Items/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add Line/i }));
+
+    fireEvent.click(screen.getByRole('combobox', { name: /Container for line 1/i }));
+    fireEvent.click(await screen.findByRole('option', { name: 'CONT-A-NUM (40FT)' }));
+    expect(screen.getByRole('combobox', { name: /Container for line 1/i })).toHaveTextContent(
+      'CONT-A-NUM (40FT)',
+    );
+
+    // Return to Step 1 and switch to SHP-B (which has no containers)
+    fireEvent.click(screen.getByRole('button', { name: /1\. Shipment & Precision/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Target Shipment/i }));
+    fireEvent.click(await screen.findByRole('option', { name: /INV-B/i }));
+
+    await waitFor(() => {
+      expect(shipmentService.listContainers).toHaveBeenCalledWith('SHP-B');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Line Items/i }));
+
+    // Stale containerId was cleared to Unassigned and empty-container helper note is visible
+    expect(screen.getByRole('combobox', { name: /Container for line 1/i })).toHaveTextContent('Unassigned');
+    expect(
+      screen.getByText(/No containers registered for this shipment yet/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Review & Save/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Finalize Invoice/i }));
+
+    await waitFor(() => {
+      expect(invoiceWizardService.saveInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-B',
+          lines: [
+            expect.objectContaining({
+              itemId: 'ITM-001',
+              containerId: '',
+            }),
+          ],
+        }),
+      );
+    });
+  });
+
+  it('renders readable fallback label for unmatched containerId in InvoiceWizardPage and InvoicesPage', async () => {
+    const mockDetail = {
+      invoice: {
+        id: 'INV-UNK',
+        shipmentId: 'SHP-UNK',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-ACME-UNK',
+        invoiceDate: '2026-11-12',
+        currency: 'USD',
+        shipmentInvoiceValue: 100,
+        computedTotal: 100,
+        lineCount: 1,
+        status: 'Draft',
+        lineTotalDecimals: 2,
+        invoiceTotalDecimals: 2,
+        shipmentFrozen: false,
+      },
+      lines: [
+        {
+          id: 'IL-UNK',
+          invoiceId: 'INV-UNK',
+          itemId: 'ITM-1',
+          containerId: 'CONT-MISSING',
+          containerNumber: '',
+          containerSizeType: '',
+          partNumber: 'PART-UNK',
+          itemDescription: 'Unknown Container Item',
+          unit: 'PCS',
+          hsnCode: '8501',
+          quantity: 1,
+          unitPrice: 100,
+          masterUnitPrice: 100,
+          lineTotal: 100,
+          dutyPercent: 7.5,
+          swsPercent: 10,
+          igstPercent: 18,
+          priceDiverged: false,
+        },
+      ],
+    };
+
+    vi.mocked(invoiceService.listActiveShipments).mockResolvedValue([]);
+    vi.mocked(invoiceService.list).mockResolvedValue([mockDetail.invoice]);
+    vi.mocked(invoiceService.getDetail).mockResolvedValue(mockDetail);
+    vi.mocked(shipmentService.listContainers).mockResolvedValue([
+      makeContainer({
+        id: 'CONT-REAL',
+        shipmentId: 'SHP-UNK',
+        containerNumber: 'REAL1234567',
+        containerSizeType: '40FT',
+      }),
+    ]);
+
+    // 1. InvoiceWizardPage editing ?id=INV-UNK preserves and labels unknown containerId
+    const wizardRender = render(
+      <MemoryRouter initialEntries={['/invoice-wizard?id=INV-UNK']}>
+        <AuthProvider>
+          <InvoiceWizardPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /Container for line 1 \(PART-UNK\)/i })).toHaveTextContent(
+        'Unknown container (CONT-MISSING)',
+      );
+    });
+
+    wizardRender.unmount();
+
+    // 2. InvoicesPage ContainerSelectField labels unknown containerId
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <InvoicesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('INV-UNK')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTitle('View Details'));
+    const editLineBtn = await screen.findByTitle('Edit line item');
+    fireEvent.click(editLineBtn);
+
+    const dialog = await screen.findByRole('dialog', { name: /Edit Line Item: PART-UNK/i });
+    expect(within(dialog).getByRole('combobox', { name: /Container/i })).toHaveTextContent(
+      'Unknown container (CONT-MISSING)',
+    );
+  });
 });

@@ -285,11 +285,11 @@ func (s *Service) queryPartShipments(
 			COALESCE(s.status, 'docs-rcvd'),
 			COALESCE(s.date_of_delivery, ''),
 			s.is_frozen,
-			ili.quantity,
+			SUM(ili.quantity) AS quantity,
 			COALESCE(itm.unit, 'PCS'),
-			ili.unit_price,
+			CASE WHEN SUM(ili.quantity) > 0 THEN SUM(ili.quantity * ili.unit_price) / SUM(ili.quantity) ELSE MAX(ili.unit_price) END AS unit_price,
 			COALESCE(s.invoice_currency, 'USD'),
-			(ili.quantity * ili.unit_price) AS line_total,
+			SUM(ili.quantity * ili.unit_price) AS line_total,
 			COALESCE(itm.unit_price, 0.0) AS master_price
 		FROM invoice_line_items ili
 		JOIN invoices inv ON inv.id = ili.invoice_id
@@ -297,6 +297,7 @@ func (s *Service) queryPartShipments(
 		JOIN items itm ON itm.id = ili.item_id
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
 		WHERE %s
+		GROUP BY s.id, inv.id, ili.item_id
 		ORDER BY s.invoice_date DESC, s.id DESC`, where)
 
 	rows, err := s.db.Query(q, args...)

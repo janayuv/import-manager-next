@@ -514,18 +514,16 @@ export function ShipmentsPage() {
       void shipmentService
         .getDetail(sh.id)
         .then((d) => {
-          if (seq !== editDetailSeqRef.current) return;
-          const existing = d?.containers ?? [];
-          if (existing.length > 0) {
-            setContainerRows(
-              existing.map((c) => ({
-                id: c.id,
-                containerNumber: c.containerNumber,
-                containerSizeType: c.containerSizeType || '40FT',
-                itemsCount: c.items?.length ?? 0,
-              })),
-            );
-          }
+          if (seq !== editDetailSeqRef.current || !d) return;
+          const existing = d.containers ?? [];
+          setContainerRows(
+            existing.map((c) => ({
+              id: c.id,
+              containerNumber: c.containerNumber,
+              containerSizeType: c.containerSizeType || '40FT',
+              itemsCount: c.items?.length ?? 0,
+            })),
+          );
         })
         .catch(() => {
           // Keep fallback rows parsed from sh.containerNumber
@@ -1287,6 +1285,7 @@ export function ShipmentsPage() {
                       type="button"
                       size="sm"
                       variant="outline"
+                      disabled={containersLoading}
                       onClick={() =>
                         setContainerRows((prev) => [
                           ...prev,
@@ -1326,6 +1325,7 @@ export function ShipmentsPage() {
                                 aria-label={`Container Number ${idx + 1}`}
                                 placeholder="e.g. WHLU5837201"
                                 className="h-8 font-mono text-xs"
+                                disabled={containersLoading}
                                 value={row.containerNumber}
                                 onChange={(e) => {
                                   const next = e.target.value;
@@ -1341,6 +1341,7 @@ export function ShipmentsPage() {
                               </Label>
                               <Select
                                 value={sizeVal}
+                                disabled={containersLoading}
                                 onValueChange={(v) => {
                                   setContainerRows((prev) =>
                                     prev.map((item, i) => (i === idx ? { ...item, containerSizeType: v } : item)),
@@ -1374,6 +1375,7 @@ export function ShipmentsPage() {
                                 size="sm"
                                 variant="ghost"
                                 className="h-8 w-8 p-0"
+                                disabled={containersLoading}
                                 aria-label={`Remove container ${idx + 1}`}
                                 onClick={() => handleRemoveContainerRow(idx)}
                               >
@@ -1427,7 +1429,7 @@ export function ShipmentsPage() {
                   <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={form.formState.isSubmitting}>
+                  <Button type="submit" disabled={form.formState.isSubmitting || containersLoading}>
                     {form.formState.isSubmitting ? 'Saving...' : editing ? 'Save Shipment' : 'Create Shipment'}
                   </Button>
                 </div>
