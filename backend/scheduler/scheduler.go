@@ -15,17 +15,30 @@ type BackupRunner interface {
 	CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupRecord, error)
 }
 
+// RecycleRunner abstracts automatic soft-delete retention cleanup when opted in.
+type RecycleRunner interface {
+	RunScheduledRetentionPurge(ctx context.Context) error
+}
+
 // Scheduler manages periodic background operations (daily exception/incident ticks & scheduled backups) cleanly under RestoreControl.
 type Scheduler struct {
-	workflowSvc  *workflow.Service
-	backupRunner BackupRunner
-	restoreCtrl  *connection.RestoreControl
-	interval     time.Duration
+	workflowSvc   *workflow.Service
+	backupRunner  BackupRunner
+	recycleRunner RecycleRunner
+	restoreCtrl   *connection.RestoreControl
+	interval      time.Duration
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	running bool
+}
+
+// SetRecycleRunner attaches an optional Recycle Bin retention runner to the scheduler.
+func (s *Scheduler) SetRecycleRunner(r RecycleRunner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recycleRunner = r
 }
 
 // New constructs a Scheduler with a default 5-minute tick interval when interval <= 0.
@@ -84,6 +97,14 @@ func (s *Scheduler) RunOnce() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		_, _ = s.backupRunner.CheckAndRunDueSchedules(ctx)
+	}
+	s.mu.Lock()
+	rr := s.recycleRunner
+	s.mu.Unlock()
+	if rr != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = rr.RunScheduledRetentionPurge(ctx)
 	}
 }
 

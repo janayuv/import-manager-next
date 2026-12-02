@@ -197,6 +197,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	cbicRatesSvc := cbic_rates.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	workflowSvc := workflow.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl, cfg.Paths.ExportsDir, cfg.Paths.LogsDir, cfg.AppVersion)
 	sched := scheduler.New(workflowSvc, backupSvc, restoreCtrl, 5*time.Minute)
+	sched.SetRecycleRunner(recycle_bin.NewRetentionRunner(recycleSvc))
 	if !cfg.RecoveryMode {
 		sched.Start()
 	}

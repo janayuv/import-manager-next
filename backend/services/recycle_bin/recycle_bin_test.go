@@ -1,12 +1,15 @@
 package recycle_bin_test
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/recycle_bin"
 )
 
 func setupRecycleEnv(t *testing.T) *bootstrap.Runtime {
@@ -97,5 +100,257 @@ func TestRecycleBinMissingParentAndDependencyPurgeGuards(t *testing.T) {
 
 	if _, err := rt.RecycleBin.GetDeletedRecords("users; DROP TABLE suppliers;--", "", 1, 50); err == nil {
 		t.Fatal("expected invalid table rejection")
+	}
+}
+
+func TestInspectAndCascadeRestoreWithParents(t *testing.T) {
+	rt := setupRecycleEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Cascade Vendor",
+		Country:      "Japan",
+		Email:        "cascade@vendor.jp",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	shp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CASC-1",
+		InvoiceDate:     "2026-10-05",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    12000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		ShipmentMode:    "SEA",
+		ShipmentType:    "FCL",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+	item, err := rt.Items.Create(models.ItemInput{
+		PartNumber:      "CASC-PN-1",
+		ItemDescription: "Precision Gear",
+		Unit:            "PCS",
+		Currency:        "USD",
+		UnitPrice:       100,
+		HSNCode:         "848310",
+		SupplierID:      sup.ID,
+		IsActive:        true,
+	})
+	if err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+	draft, err := rt.InvoiceWizard.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID:           shp.ID,
+		Finalize:             false,
+		LineTotalDecimals:    2,
+		InvoiceTotalDecimals: 2,
+		Lines:                []models.InvoiceLineInput{{ItemID: item.ID, Quantity: 2, UnitPrice: 100}},
+	})
+	if err != nil {
+		t.Fatalf("save invoice: %v", err)
+	}
+	invID := draft.Invoice.ID
+
+	// Soft-delete invoice, shipment, and supplier
+	for _, stmt := range []struct {
+		q  string
+		id string
+	}{
+		{`UPDATE invoices SET deleted_at = '2026-10-10T10:00:00Z', deleted_by = 'admin' WHERE id = ?`, invID},
+		{`UPDATE shipments SET deleted_at = '2026-10-10T10:00:00Z', deleted_by = 'admin' WHERE id = ?`, shp.ID},
+		{`UPDATE suppliers SET deleted_at = '2026-10-10T10:00:00Z', deleted_by = 'admin' WHERE id = ?`, sup.ID},
+	} {
+		if _, err := rt.DB.DB().Exec(stmt.q, stmt.id); err != nil {
+			t.Fatalf("soft-delete failed: %v", err)
+		}
+	}
+
+	inspected, err := rt.RecycleBin.InspectDeletedRecord("invoices", invID)
+	if err != nil {
+		t.Fatalf("InspectDeletedRecord failed: %v", err)
+	}
+	if inspected.CanRestoreDirect || !inspected.CanRestoreWithParents {
+		t.Fatalf("expected CanRestoreDirect=false & CanRestoreWithParents=true, got %+v", inspected)
+	}
+	if len(inspected.ParentChain) != 2 {
+		t.Fatalf("expected 2 ancestor nodes (shipment + supplier), got %d: %+v", len(inspected.ParentChain), inspected.ParentChain)
+	}
+	if len(inspected.Fields) == 0 {
+		t.Fatal("expected persisted fields in inspector")
+	}
+
+	res, err := rt.RecycleBin.RestoreWithParents("invoices", []string{invID})
+	if err != nil || res.Blocked || res.ProcessedCount != 3 {
+		t.Fatalf("RestoreWithParents failed: %+v err=%v", res, err)
+	}
+
+	cnt, err := rt.RecycleBin.GetRecycleBinDeletedCount()
+	if err != nil || cnt != 0 {
+		t.Fatalf("expected 0 remaining deleted records after cascade restore, got %d err=%v", cnt, err)
+	}
+}
+
+func TestCascadePurgeAndUniqueConflictDetection(t *testing.T) {
+	rt := setupRecycleEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Unique Purge Vendor",
+		Country:      "Germany",
+		Email:        "unique@purge.de",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	shp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-PRG-1",
+		InvoiceDate:     "2026-10-12",
+		GoodsCategory:   "Valves",
+		InvoiceValue:    3000,
+		InvoiceCurrency: "EUR",
+		Incoterm:        "EXW",
+		ShipmentMode:    "AIR",
+		ShipmentType:    "STANDARD",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	// Soft-delete supplier only while shipment is still active -> cascade purge MUST block
+	if _, err := rt.DB.DB().Exec(`UPDATE suppliers SET deleted_at = '2026-10-15T10:00:00Z', deleted_by = 'admin' WHERE id = ?`, sup.ID); err != nil {
+		t.Fatalf("soft-delete supplier: %v", err)
+	}
+
+	// Create another active supplier with the same name -> restore must detect unique_conflict
+	if _, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Unique Purge Vendor",
+		Country:      "Germany",
+		Email:        "new@purge.de",
+		IsActive:     true,
+	}); err != nil {
+		t.Fatalf("create conflicting supplier: %v", err)
+	}
+	conflictRes, err := rt.RecycleBin.RestoreDeletedRecords("suppliers", []string{sup.ID})
+	if err != nil {
+		t.Fatalf("RestoreDeletedRecords failed: %v", err)
+	}
+	if !conflictRes.Blocked || conflictRes.ErrorCode != "unique_conflict" || len(conflictRes.Conflicts) == 0 {
+		t.Fatalf("expected unique_conflict blocker, got %+v", conflictRes)
+	}
+
+	blockedCascade, err := rt.RecycleBin.PurgeWithDeletedChildren("suppliers", []string{sup.ID})
+	if err != nil {
+		t.Fatalf("PurgeWithDeletedChildren failed: %v", err)
+	}
+	if !blockedCascade.Blocked || blockedCascade.ErrorCode != "DEPENDENCY" {
+		t.Fatalf("expected DEPENDENCY blocker while active shipment exists, got %+v", blockedCascade)
+	}
+
+	// Soft-delete the shipment, then cascade purge should delete both shipment and supplier
+	if _, err := rt.DB.DB().Exec(`UPDATE shipments SET deleted_at = '2026-10-15T10:00:00Z', deleted_by = 'admin' WHERE id = ?`, shp.ID); err != nil {
+		t.Fatalf("soft-delete shipment: %v", err)
+	}
+	inspected, err := rt.RecycleBin.InspectDeletedRecord("suppliers", sup.ID)
+	if err != nil {
+		t.Fatalf("inspect supplier: %v", err)
+	}
+	if inspected.CanPurgeDirect || !inspected.CanPurgeCascade || inspected.SoftDeletedChildCount != 1 {
+		t.Fatalf("expected CanPurgeCascade=true with 1 soft-deleted child, got %+v", inspected)
+	}
+
+	okCascade, err := rt.RecycleBin.PurgeWithDeletedChildren("suppliers", []string{sup.ID})
+	if err != nil || okCascade.Blocked || okCascade.ProcessedCount != 2 {
+		t.Fatalf("expected cascade purge of 2 records, got %+v err=%v", okCascade, err)
+	}
+}
+
+func TestRetentionPolicyOverviewBatchAndMultiPassExpiry(t *testing.T) {
+	rt := setupRecycleEnv(t)
+
+	if _, err := rt.RecycleBin.SaveRetentionPolicy(0, false); err == nil {
+		t.Fatal("expected error for retentionDays=0")
+	}
+	pol, err := rt.RecycleBin.SaveRetentionPolicy(15, true)
+	if err != nil {
+		t.Fatalf("SaveRetentionPolicy failed: %v", err)
+	}
+	if pol.RetentionDays != 15 || !pol.AutoPurgeEnabled {
+		t.Fatalf("unexpected retention policy: %+v", pol)
+	}
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Aged Vendor", Country: "US", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	shp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-AGE-1", InvoiceDate: "2026-01-01",
+		GoodsCategory: "Parts", InvoiceValue: 500, InvoiceCurrency: "USD",
+		Incoterm: "FOB", ShipmentMode: "AIR", ShipmentType: "STANDARD",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+	et, err := rt.Expenses.CreateExpenseType(models.ExpenseTypeInput{Name: "Port Handling", DefaultIGSTRateBP: 1800, IsActive: true})
+	if err != nil {
+		t.Fatalf("create expense type: %v", err)
+	}
+
+	oldDate := time.Now().UTC().AddDate(0, 0, -40).Format("2006-01-02 15:04:05")
+	recentDate := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+
+	if _, err := rt.DB.DB().Exec(`UPDATE suppliers SET deleted_at = ?, deleted_by = 'alice' WHERE id = ?`, oldDate, sup.ID); err != nil {
+		t.Fatalf("soft-delete supplier: %v", err)
+	}
+	if _, err := rt.DB.DB().Exec(`UPDATE shipments SET deleted_at = ?, deleted_by = 'alice' WHERE id = ?`, oldDate, shp.ID); err != nil {
+		t.Fatalf("soft-delete shipment: %v", err)
+	}
+	if _, err := rt.DB.DB().Exec(`UPDATE expense_types SET deleted_at = ?, deleted_by = 'bob' WHERE id = ?`, recentDate, et.ID); err != nil {
+		t.Fatalf("soft-delete expense_type: %v", err)
+	}
+
+	ov, err := rt.RecycleBin.GetOverview()
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if ov.TotalDeleted != 3 || ov.ExpiredCount != 2 || ov.TablesAffected != 3 {
+		t.Fatalf("unexpected overview: %+v", ov)
+	}
+
+	filtered, err := rt.RecycleBin.QueryDeletedRecords(models.RecycleBinQueryRequest{
+		TableName: "all",
+		DeletedBy: "alice",
+		AgeFilter: "expired",
+		SortBy:    "deleted_at_asc",
+		Page:      1,
+		PageSize:  25,
+	})
+	if err != nil || filtered.Total != 2 {
+		t.Fatalf("expected 2 filtered expired alice records, got total=%d err=%v", filtered.Total, err)
+	}
+
+	// Cross-table batch restore + batch purge on recent expense_type & aged supplier
+	// First run scheduled retention runner -> should purge the 2 expired records (leaf-first multi-pass!)
+	runner := recycle_bin.NewRetentionRunner(rt.RecycleBin)
+	if err := runner.RunScheduledRetentionPurge(context.Background()); err != nil {
+		t.Fatalf("RunScheduledRetentionPurge failed: %v", err)
+	}
+	cnt, err := rt.RecycleBin.GetRecycleBinDeletedCount()
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 remaining non-expired record after retention purge, got %d err=%v", cnt, err)
+	}
+
+	// Cross-table batch restore for the remaining expense type
+	batchRes, err := rt.RecycleBin.RestoreBatch([]models.RecycleBinItemRef{{TableName: "expense_types", RecordID: et.ID}}, false)
+	if err != nil || batchRes.ProcessedCount != 1 || batchRes.BlockedCount != 0 {
+		t.Fatalf("RestoreBatch failed: %+v err=%v", batchRes, err)
+	}
+
+	hist, err := rt.RecycleBin.GetRecycleBinHistory(20)
+	if err != nil || len(hist) < 2 {
+		t.Fatalf("expected audit history entries, got %d err=%v", len(hist), err)
 	}
 }

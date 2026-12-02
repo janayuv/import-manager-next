@@ -27,6 +27,15 @@ export function GetDeletedRecords(tableName: string, search: string, page: numbe
 }
 
 /**
+ * GetOverview returns aggregate deleted metrics, expiry counts, distinct actors, and retention policy.
+ */
+export function GetOverview(): $CancellablePromise<models$0.RecycleBinOverview> {
+    return $Call.ByID(1053317182).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GetRecycleBinDeletedCount returns the exact aggregate soft-deleted row count across all 11 tables.
  */
 export function GetRecycleBinDeletedCount(): $CancellablePromise<number> {
@@ -34,11 +43,38 @@ export function GetRecycleBinDeletedCount(): $CancellablePromise<number> {
 }
 
 /**
+ * GetRecycleBinHistory returns recent restore, purge, and retention cleanup audit entries.
+ */
+export function GetRecycleBinHistory(limit: number): $CancellablePromise<models$0.RecycleBinAuditEntry[]> {
+    return $Call.ByID(2439941761, limit).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * GetRetentionPolicy returns the configured retention days, auto-purge toggle, and last purge timestamp.
+ */
+export function GetRetentionPolicy(): $CancellablePromise<models$0.RecycleBinRetentionPolicy> {
+    return $Call.ByID(553476719).then(($result: any) => {
+        return $$createType4($result);
+    });
+}
+
+/**
  * GetSoftDeleteTables returns the fixed 11 allowlisted tables tracked in the Recycle Bin.
  */
 export function GetSoftDeleteTables(): $CancellablePromise<string[]> {
     return $Call.ByID(2175983851).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType5($result);
+    });
+}
+
+/**
+ * InspectDeletedRecord returns complete field values, parent integrity chain, child dependency breakdown, and conflict diagnostics.
+ */
+export function InspectDeletedRecord(tableName: string, recordID: string): $CancellablePromise<models$0.RecycleBinInspectResult> {
+    return $Call.ByID(3678122427, tableName, recordID).then(($result: any) => {
+        return $$createType6($result);
     });
 }
 
@@ -47,7 +83,16 @@ export function GetSoftDeleteTables(): $CancellablePromise<string[]> {
  */
 export function PermanentlyDeleteRecords(tableName: string, recordIDs: string[]): $CancellablePromise<models$0.RecycleBinActionResult> {
     return $Call.ByID(4101053707, tableName, recordIDs).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType7($result);
+    });
+}
+
+/**
+ * PurgeBatch permanently deletes a mixed-table selection grouped cleanly by table (leaf-first).
+ */
+export function PurgeBatch(items: models$0.RecycleBinItemRef[], cascadeChildren: boolean): $CancellablePromise<models$0.RecycleBinBatchResult> {
+    return $Call.ByID(739829094, items, cascadeChildren).then(($result: any) => {
+        return $$createType8($result);
     });
 }
 
@@ -56,7 +101,35 @@ export function PermanentlyDeleteRecords(tableName: string, recordIDs: string[])
  */
 export function PurgeExpiredRecords(retentionDays: number): $CancellablePromise<models$0.RecycleBinActionResult> {
     return $Call.ByID(3515862587, retentionDays).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType7($result);
+    });
+}
+
+/**
+ * PurgeWithDeletedChildren permanently deletes soft-deleted target records along with any soft-deleted descendants
+ * in bottom-up order, while still blocking whenever any active or non-soft-deletable child record exists.
+ */
+export function PurgeWithDeletedChildren(tableName: string, recordIDs: string[]): $CancellablePromise<models$0.RecycleBinActionResult> {
+    return $Call.ByID(667811768, tableName, recordIDs).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
+ * QueryDeletedRecords lists soft-deleted rows with table, actor, age-window, search, and sort filters.
+ */
+export function QueryDeletedRecords(req: models$0.RecycleBinQueryRequest): $CancellablePromise<models$0.RecycleBinListResponse> {
+    return $Call.ByID(1348227524, req).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * RestoreBatch restores a mixed-table selection grouped cleanly by table.
+ */
+export function RestoreBatch(items: models$0.RecycleBinItemRef[], includeParents: boolean): $CancellablePromise<models$0.RecycleBinBatchResult> {
+    return $Call.ByID(3318153785, items, includeParents).then(($result: any) => {
+        return $$createType8($result);
     });
 }
 
@@ -65,7 +138,25 @@ export function PurgeExpiredRecords(retentionDays: number): $CancellablePromise<
  */
 export function RestoreDeletedRecords(tableName: string, recordIDs: string[]): $CancellablePromise<models$0.RecycleBinActionResult> {
     return $Call.ByID(3009892210, tableName, recordIDs).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType7($result);
+    });
+}
+
+/**
+ * RestoreWithParents atomically restores soft-deleted ancestor records top-down before restoring target records.
+ */
+export function RestoreWithParents(tableName: string, recordIDs: string[]): $CancellablePromise<models$0.RecycleBinActionResult> {
+    return $Call.ByID(969239524, tableName, recordIDs).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
+ * SaveRetentionPolicy validates and persists retention settings in app_settings.
+ */
+export function SaveRetentionPolicy(retentionDays: number, autoPurgeEnabled: boolean): $CancellablePromise<models$0.RecycleBinRetentionPolicy> {
+    return $Call.ByID(244727898, retentionDays, autoPurgeEnabled).then(($result: any) => {
+        return $$createType4($result);
     });
 }
 
@@ -78,5 +169,11 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
 
 // Private type creation functions
 const $$createType0 = models$0.RecycleBinListResponse.createFrom;
-const $$createType1 = $Create.Array($Create.Any);
-const $$createType2 = models$0.RecycleBinActionResult.createFrom;
+const $$createType1 = models$0.RecycleBinOverview.createFrom;
+const $$createType2 = models$0.RecycleBinAuditEntry.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = models$0.RecycleBinRetentionPolicy.createFrom;
+const $$createType5 = $Create.Array($Create.Any);
+const $$createType6 = models$0.RecycleBinInspectResult.createFrom;
+const $$createType7 = models$0.RecycleBinActionResult.createFrom;
+const $$createType8 = models$0.RecycleBinBatchResult.createFrom;

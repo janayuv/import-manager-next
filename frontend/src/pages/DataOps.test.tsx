@@ -121,8 +121,57 @@ const mockGetDeletedRecords = vi.fn().mockResolvedValue({
       summary: '2026-09-01 · USD',
       deletedAt: '2026-11-01T12:00:00Z',
       deletedBy: 'admin',
+      ageDays: 10,
+      isExpired: false,
     },
   ],
+});
+const mockRecycleOverview = vi.fn().mockResolvedValue({
+  totalDeleted: 1,
+  tablesAffected: 1,
+  expiredCount: 0,
+  expiringSoonCount: 0,
+  oldestDeletedAt: '2026-11-01T12:00:00Z',
+  newestDeletedAt: '2026-11-01T12:00:00Z',
+  perTableCounts: { shipments: 1 },
+  actors: ['admin'],
+  policy: { retentionDays: 30, autoPurgeEnabled: false },
+});
+const mockInspectRecord = vi.fn().mockResolvedValue({
+  record: {
+    tableName: 'shipments',
+    recordId: 'shp-del-1',
+    label: 'INV-OLD-1 (AIR)',
+    summary: '2026-09-01 · USD',
+    deletedAt: '2026-11-01T12:00:00Z',
+    deletedBy: 'admin',
+    ageDays: 10,
+    isExpired: false,
+  },
+  fields: [
+    { name: 'id', value: 'shp-del-1', isNull: false },
+    { name: 'invoice_number', value: 'INV-OLD-1', isNull: false },
+  ],
+  parentChain: [
+    {
+      tableName: 'suppliers',
+      recordId: 'sup-99',
+      foreignKey: 'supplier_id',
+      childTable: 'shipments',
+      label: 'Apex Supplier',
+      status: 'soft_deleted',
+      depth: 1,
+    },
+  ],
+  dependencies: [],
+  childRefs: [],
+  conflicts: [],
+  canRestoreDirect: false,
+  canRestoreWithParents: true,
+  canPurgeDirect: true,
+  canPurgeCascade: false,
+  softDeletedChildCount: 0,
+  activeChildCount: 0,
 });
 const mockRestoreRecords = vi.fn().mockResolvedValue({
   action: 'restore',
@@ -134,6 +183,37 @@ const mockRestoreRecords = vi.fn().mockResolvedValue({
   message: 'Cannot restore record(s) because referenced parent records are missing or deleted.',
   missingParents: [{ tableName: 'suppliers', parentIds: ['sup-99'] }],
 });
+const mockRestoreWithParents = vi.fn().mockResolvedValue({
+  action: 'restore_cascade',
+  tableName: 'shipments',
+  processedCount: 2,
+  skippedCount: 0,
+  blocked: false,
+  message: 'Restored 2 record(s) including parent chain for shipments.',
+});
+const mockPurgeRecords = vi.fn().mockResolvedValue({
+  action: 'purge',
+  tableName: 'shipments',
+  processedCount: 1,
+  skippedCount: 0,
+  blocked: false,
+  message: 'Permanently deleted 1 record(s) from shipments.',
+});
+const mockSaveRetentionPolicy = vi.fn().mockResolvedValue({
+  retentionDays: 45,
+  autoPurgeEnabled: true,
+});
+const mockRecycleHistory = vi.fn().mockResolvedValue([
+  {
+    id: 1,
+    tableName: 'shipments',
+    rowId: 'shp-del-1',
+    action: 'CASCADE_RESTORE',
+    userId: 'admin',
+    afterJson: '{"totalRestored":2}',
+    createdAt: '2026-11-29T10:00:00Z',
+  },
+]);
 
 vi.mock('@/services/data-ops-service', () => ({
   databaseAdminService: {
@@ -180,10 +260,20 @@ vi.mock('@/services/data-ops-service', () => ({
   },
   recycleBinService: {
     getSoftDeleteTables: () => mockGetSoftTables(),
+    getOverview: () => mockRecycleOverview(),
     getDeletedRecords: (...args: unknown[]) => mockGetDeletedRecords(...args),
+    queryDeletedRecords: (...args: unknown[]) => mockGetDeletedRecords(...args),
+    inspectRecord: (...args: unknown[]) => mockInspectRecord(...args),
     restoreRecords: (...args: unknown[]) => mockRestoreRecords(...args),
-    permanentlyDeleteRecords: vi.fn(),
+    restoreWithParents: (...args: unknown[]) => mockRestoreWithParents(...args),
+    restoreBatch: vi.fn(),
+    permanentlyDeleteRecords: (...args: unknown[]) => mockPurgeRecords(...args),
+    purgeWithDeletedChildren: vi.fn(),
+    purgeBatch: vi.fn(),
     purgeExpired: vi.fn(),
+    getRetentionPolicy: vi.fn(),
+    saveRetentionPolicy: (...args: unknown[]) => mockSaveRetentionPolicy(...args),
+    getHistory: (...args: unknown[]) => mockRecycleHistory(...args),
   },
   mobileSyncService: {
     getServerInfo: vi.fn().mockResolvedValue({
@@ -235,7 +325,7 @@ describe('Stage 9 Data Ops Pages', () => {
     });
   });
 
-  it('renders Recycle Bin and displays missing_parent blocker with copyable parent IDs', async () => {
+  it('renders Recycle Bin and displays missing_parent blocker with copyable parent IDs and cascade restore', async () => {
     render(
       <MemoryRouter>
         <RecycleBinPage />
@@ -250,6 +340,64 @@ describe('Stage 9 Data Ops Pages', () => {
     await waitFor(() => {
       expect(screen.getByText(/Operation Blocked \(Missing Parent Records\)/i)).toBeInTheDocument();
       expect(screen.getByText('sup-99')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Restore with Parents/i }));
+    await waitFor(() => {
+      expect(mockRestoreWithParents).toHaveBeenCalledWith('shipments', ['shp-del-1']);
+    });
+  });
+
+  it('supports record inspection, purge confirmation dialog, retention policy, and audit history', async () => {
+    render(
+      <MemoryRouter>
+        <RecycleBinPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('INV-OLD-1 (AIR)')).toBeInTheDocument();
+    });
+
+    // Open Record Inspector
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect shp-del-1' }));
+    await waitFor(() => {
+      expect(screen.getByText('Soft-Deleted Record Inspector')).toBeInTheDocument();
+      expect(screen.getByText(/Apex Supplier/i)).toBeInTheDocument();
+      expect(screen.getByText('invoice_number')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]!);
+
+    // Open Purge Confirmation (does NOT immediately delete)
+    fireEvent.click(screen.getByRole('button', { name: 'Purge' }));
+    await waitFor(() => {
+      expect(screen.getByText('Confirm Permanent Deletion')).toBeInTheDocument();
+    });
+    expect(mockPurgeRecords).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Permanent Purge' }));
+    await waitFor(() => {
+      expect(mockPurgeRecords).toHaveBeenCalledWith('shipments', ['shp-del-1']);
+    });
+
+    // Open Retention Policy Dialog & Save
+    fireEvent.click(screen.getByRole('button', { name: /Retention Policy/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Recycle Bin Retention Policy')).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText('Retention Period (Days)'), { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Policy' }));
+    await waitFor(() => {
+      expect(mockSaveRetentionPolicy).toHaveBeenCalledWith(45, true);
+    });
+
+    // Switch to Recovery & Purge Log tab
+    const histTab = screen.getByRole('tab', { name: /Recovery & Purge Log/i });
+    fireEvent.mouseDown(histTab, { button: 0 });
+    fireEvent.click(histTab);
+    await waitFor(() => {
+      expect(screen.getByText('CASCADE_RESTORE')).toBeInTheDocument();
     });
   });
 

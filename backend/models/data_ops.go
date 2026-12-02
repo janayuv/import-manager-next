@@ -142,7 +142,132 @@ type RecycleBinRecord struct {
 	Summary    string         `json:"summary"`
 	DeletedAt  string         `json:"deletedAt"`
 	DeletedBy  string         `json:"deletedBy"`
+	AgeDays    int            `json:"ageDays"`
+	IsExpired  bool           `json:"isExpired"`
 	RawFields  map[string]any `json:"rawFields,omitempty"`
+}
+
+// RecycleBinQueryRequest configures filtered, sorted, and paginated Recycle Bin exploration.
+type RecycleBinQueryRequest struct {
+	TableName string `json:"tableName"`
+	Search    string `json:"search"`
+	DeletedBy string `json:"deletedBy"`
+	AgeFilter string `json:"ageFilter"` // all | last_24h | last_7d | expiring_soon | expired
+	SortBy    string `json:"sortBy"`    // deleted_at_desc | deleted_at_asc | table_asc | label_asc
+	Page      int    `json:"page"`
+	PageSize  int    `json:"pageSize"`
+}
+
+// RecycleBinRetentionPolicy configures default retention cleanup and optional auto-purge behavior.
+type RecycleBinRetentionPolicy struct {
+	RetentionDays    int    `json:"retentionDays"`
+	AutoPurgeEnabled bool   `json:"autoPurgeEnabled"`
+	LastPurgeAt      string `json:"lastPurgeAt,omitempty"`
+}
+
+// RecycleBinOverview summarizes aggregate counts, expiry pressure, actors, and active retention policy.
+type RecycleBinOverview struct {
+	TotalDeleted      int64                     `json:"totalDeleted"`
+	TablesAffected    int                       `json:"tablesAffected"`
+	ExpiredCount      int64                     `json:"expiredCount"`
+	ExpiringSoonCount int64                     `json:"expiringSoonCount"`
+	OldestDeletedAt   string                    `json:"oldestDeletedAt,omitempty"`
+	NewestDeletedAt   string                    `json:"newestDeletedAt,omitempty"`
+	PerTableCounts    map[string]int64          `json:"perTableCounts"`
+	Actors            []string                  `json:"actors"`
+	Policy            RecycleBinRetentionPolicy `json:"policy"`
+}
+
+// RecycleBinField represents one column/value pair in the record inspector.
+type RecycleBinField struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	IsNull bool   `json:"isNull"`
+}
+
+// RecycleBinParentNode describes one ancestor record in the restore integrity chain.
+type RecycleBinParentNode struct {
+	TableName   string `json:"tableName"`
+	RecordID    string `json:"recordId"`
+	ForeignKey  string `json:"foreignKey"`
+	ChildTable  string `json:"childTable"`
+	Label       string `json:"label"`
+	Status      string `json:"status"` // active | soft_deleted | missing
+	Depth       int    `json:"depth"`
+}
+
+// RecycleBinChildRef summarizes a child record linked to a soft-deleted record.
+type RecycleBinChildRef struct {
+	TableName     string `json:"tableName"`
+	RecordID      string `json:"recordId"`
+	ForeignKey    string `json:"foreignKey"`
+	Label         string `json:"label"`
+	IsSoftDeleted bool   `json:"isSoftDeleted"`
+}
+
+// RecycleBinConflict describes an active record occupying a unique key required for restore.
+type RecycleBinConflict struct {
+	TableName          string `json:"tableName"`
+	RecordID           string `json:"recordId"`
+	Constraint         string `json:"constraint"`
+	ConflictingID      string `json:"conflictingId"`
+	ConflictingSummary string `json:"conflictingSummary"`
+}
+
+// RecycleBinInspectResult provides full-row fields, dependency graphs, and action readiness for one record.
+type RecycleBinInspectResult struct {
+	Record                RecycleBinRecord       `json:"record"`
+	Fields                []RecycleBinField      `json:"fields"`
+	ParentChain           []RecycleBinParentNode `json:"parentChain"`
+	Dependencies          []DependencyCount      `json:"dependencies"`
+	ChildRefs             []RecycleBinChildRef   `json:"childRefs"`
+	Conflicts             []RecycleBinConflict   `json:"conflicts"`
+	CanRestoreDirect      bool                   `json:"canRestoreDirect"`
+	CanRestoreWithParents bool                   `json:"canRestoreWithParents"`
+	CanPurgeDirect        bool                   `json:"canPurgeDirect"`
+	CanPurgeCascade       bool                   `json:"canPurgeCascade"`
+	SoftDeletedChildCount int64                  `json:"softDeletedChildCount"`
+	ActiveChildCount      int64                  `json:"activeChildCount"`
+}
+
+// RecycleBinItemRef identifies a single record across any allowlisted table for cross-table batch operations.
+type RecycleBinItemRef struct {
+	TableName string `json:"tableName"`
+	RecordID  string `json:"recordId"`
+}
+
+// RecycleBinBatchItemOutcome reports the per-table or per-item result within a cross-table batch action.
+type RecycleBinBatchItemOutcome struct {
+	TableName      string               `json:"tableName"`
+	RecordIDs      []string             `json:"recordIds"`
+	ProcessedCount int                  `json:"processedCount"`
+	Blocked        bool                 `json:"blocked"`
+	ErrorCode      string               `json:"errorCode,omitempty"`
+	Message        string               `json:"message"`
+	MissingParents []MissingParentGroup `json:"missingParents,omitempty"`
+	Dependencies   []DependencyCount    `json:"dependencies,omitempty"`
+	Conflicts      []RecycleBinConflict `json:"conflicts,omitempty"`
+}
+
+// RecycleBinBatchResult summarizes a cross-table restore or purge batch operation.
+type RecycleBinBatchResult struct {
+	Action         string                       `json:"action"` // restore_batch | purge_batch
+	RequestedCount int                          `json:"requestedCount"`
+	ProcessedCount int                          `json:"processedCount"`
+	BlockedCount   int                          `json:"blockedCount"`
+	Message        string                       `json:"message"`
+	Outcomes       []RecycleBinBatchItemOutcome `json:"outcomes"`
+}
+
+// RecycleBinAuditEntry represents a Recycle Bin restore, purge, or retention event from audit_logs.
+type RecycleBinAuditEntry struct {
+	ID        int64  `json:"id"`
+	TableName string `json:"tableName"`
+	RowID     string `json:"rowId"`
+	Action    string `json:"action"`
+	UserID    string `json:"userId"`
+	AfterJSON string `json:"afterJson"`
+	CreatedAt string `json:"createdAt"`
 }
 
 // RecycleBinListResponse returns paginated soft-deleted records and aggregate reconciliation counts.
@@ -167,15 +292,16 @@ type MissingParentGroup struct {
 
 // RecycleBinActionResult returns structured counts or dependency/missing_parent blockers.
 type RecycleBinActionResult struct {
-	Action           string               `json:"action"` // restore | purge | purge_expired
+	Action           string               `json:"action"` // restore | restore_cascade | purge | purge_cascade | purge_expired
 	TableName        string               `json:"tableName"`
 	ProcessedCount   int                  `json:"processedCount"`
 	SkippedCount     int                  `json:"skippedCount"`
 	Blocked          bool                 `json:"blocked"`
-	ErrorCode        string               `json:"errorCode,omitempty"` // missing_parent | DEPENDENCY
+	ErrorCode        string               `json:"errorCode,omitempty"` // missing_parent | DEPENDENCY | unique_conflict
 	Message          string               `json:"message"`
 	MissingParents   []MissingParentGroup `json:"missingParents,omitempty"`
 	Dependencies     []DependencyCount    `json:"dependencies,omitempty"`
+	Conflicts        []RecycleBinConflict `json:"conflicts,omitempty"`
 }
 
 // DependencyCount identifies child table references pointing to a candidate record or set.

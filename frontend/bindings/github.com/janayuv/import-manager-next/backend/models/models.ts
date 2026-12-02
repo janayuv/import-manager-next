@@ -10774,7 +10774,7 @@ export class RecordErrorInput {
  */
 export class RecycleBinActionResult {
     /**
-     * restore | purge | purge_expired
+     * restore | restore_cascade | purge | purge_cascade | purge_expired
      */
     "action": string;
     "tableName": string;
@@ -10783,12 +10783,13 @@ export class RecycleBinActionResult {
     "blocked": boolean;
 
     /**
-     * missing_parent | DEPENDENCY
+     * missing_parent | DEPENDENCY | unique_conflict
      */
     "errorCode"?: string;
     "message": string;
     "missingParents"?: MissingParentGroup[];
     "dependencies"?: DependencyCount[];
+    "conflicts"?: RecycleBinConflict[];
 
     /** Creates a new RecycleBinActionResult instance. */
     constructor($$source: Partial<RecycleBinActionResult> = {}) {
@@ -10820,6 +10821,7 @@ export class RecycleBinActionResult {
     static createFrom($$source: any = {}): RecycleBinActionResult {
         const $$createField7_0 = $$createType134;
         const $$createField8_0 = $$createType36;
+        const $$createField9_0 = $$createType136;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("missingParents" in $$parsedSource) {
             $$parsedSource["missingParents"] = $$createField7_0($$parsedSource["missingParents"]);
@@ -10827,7 +10829,401 @@ export class RecycleBinActionResult {
         if ("dependencies" in $$parsedSource) {
             $$parsedSource["dependencies"] = $$createField8_0($$parsedSource["dependencies"]);
         }
+        if ("conflicts" in $$parsedSource) {
+            $$parsedSource["conflicts"] = $$createField9_0($$parsedSource["conflicts"]);
+        }
         return new RecycleBinActionResult($$parsedSource as Partial<RecycleBinActionResult>);
+    }
+}
+
+/**
+ * RecycleBinAuditEntry represents a Recycle Bin restore, purge, or retention event from audit_logs.
+ */
+export class RecycleBinAuditEntry {
+    "id": number;
+    "tableName": string;
+    "rowId": string;
+    "action": string;
+    "userId": string;
+    "afterJson": string;
+    "createdAt": string;
+
+    /** Creates a new RecycleBinAuditEntry instance. */
+    constructor($$source: Partial<RecycleBinAuditEntry> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = 0;
+        }
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("rowId" in $$source)) {
+            this["rowId"] = "";
+        }
+        if (!("action" in $$source)) {
+            this["action"] = "";
+        }
+        if (!("userId" in $$source)) {
+            this["userId"] = "";
+        }
+        if (!("afterJson" in $$source)) {
+            this["afterJson"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinAuditEntry instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinAuditEntry {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinAuditEntry($$parsedSource as Partial<RecycleBinAuditEntry>);
+    }
+}
+
+/**
+ * RecycleBinBatchItemOutcome reports the per-table or per-item result within a cross-table batch action.
+ */
+export class RecycleBinBatchItemOutcome {
+    "tableName": string;
+    "recordIds": string[];
+    "processedCount": number;
+    "blocked": boolean;
+    "errorCode"?: string;
+    "message": string;
+    "missingParents"?: MissingParentGroup[];
+    "dependencies"?: DependencyCount[];
+    "conflicts"?: RecycleBinConflict[];
+
+    /** Creates a new RecycleBinBatchItemOutcome instance. */
+    constructor($$source: Partial<RecycleBinBatchItemOutcome> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("recordIds" in $$source)) {
+            this["recordIds"] = [];
+        }
+        if (!("processedCount" in $$source)) {
+            this["processedCount"] = 0;
+        }
+        if (!("blocked" in $$source)) {
+            this["blocked"] = false;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinBatchItemOutcome instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinBatchItemOutcome {
+        const $$createField1_0 = $$createType3;
+        const $$createField6_0 = $$createType134;
+        const $$createField7_0 = $$createType36;
+        const $$createField8_0 = $$createType136;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("recordIds" in $$parsedSource) {
+            $$parsedSource["recordIds"] = $$createField1_0($$parsedSource["recordIds"]);
+        }
+        if ("missingParents" in $$parsedSource) {
+            $$parsedSource["missingParents"] = $$createField6_0($$parsedSource["missingParents"]);
+        }
+        if ("dependencies" in $$parsedSource) {
+            $$parsedSource["dependencies"] = $$createField7_0($$parsedSource["dependencies"]);
+        }
+        if ("conflicts" in $$parsedSource) {
+            $$parsedSource["conflicts"] = $$createField8_0($$parsedSource["conflicts"]);
+        }
+        return new RecycleBinBatchItemOutcome($$parsedSource as Partial<RecycleBinBatchItemOutcome>);
+    }
+}
+
+/**
+ * RecycleBinBatchResult summarizes a cross-table restore or purge batch operation.
+ */
+export class RecycleBinBatchResult {
+    /**
+     * restore_batch | purge_batch
+     */
+    "action": string;
+    "requestedCount": number;
+    "processedCount": number;
+    "blockedCount": number;
+    "message": string;
+    "outcomes": RecycleBinBatchItemOutcome[];
+
+    /** Creates a new RecycleBinBatchResult instance. */
+    constructor($$source: Partial<RecycleBinBatchResult> = {}) {
+        if (!("action" in $$source)) {
+            this["action"] = "";
+        }
+        if (!("requestedCount" in $$source)) {
+            this["requestedCount"] = 0;
+        }
+        if (!("processedCount" in $$source)) {
+            this["processedCount"] = 0;
+        }
+        if (!("blockedCount" in $$source)) {
+            this["blockedCount"] = 0;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+        if (!("outcomes" in $$source)) {
+            this["outcomes"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinBatchResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinBatchResult {
+        const $$createField5_0 = $$createType138;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("outcomes" in $$parsedSource) {
+            $$parsedSource["outcomes"] = $$createField5_0($$parsedSource["outcomes"]);
+        }
+        return new RecycleBinBatchResult($$parsedSource as Partial<RecycleBinBatchResult>);
+    }
+}
+
+/**
+ * RecycleBinChildRef summarizes a child record linked to a soft-deleted record.
+ */
+export class RecycleBinChildRef {
+    "tableName": string;
+    "recordId": string;
+    "foreignKey": string;
+    "label": string;
+    "isSoftDeleted": boolean;
+
+    /** Creates a new RecycleBinChildRef instance. */
+    constructor($$source: Partial<RecycleBinChildRef> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("recordId" in $$source)) {
+            this["recordId"] = "";
+        }
+        if (!("foreignKey" in $$source)) {
+            this["foreignKey"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("isSoftDeleted" in $$source)) {
+            this["isSoftDeleted"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinChildRef instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinChildRef {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinChildRef($$parsedSource as Partial<RecycleBinChildRef>);
+    }
+}
+
+/**
+ * RecycleBinConflict describes an active record occupying a unique key required for restore.
+ */
+export class RecycleBinConflict {
+    "tableName": string;
+    "recordId": string;
+    "constraint": string;
+    "conflictingId": string;
+    "conflictingSummary": string;
+
+    /** Creates a new RecycleBinConflict instance. */
+    constructor($$source: Partial<RecycleBinConflict> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("recordId" in $$source)) {
+            this["recordId"] = "";
+        }
+        if (!("constraint" in $$source)) {
+            this["constraint"] = "";
+        }
+        if (!("conflictingId" in $$source)) {
+            this["conflictingId"] = "";
+        }
+        if (!("conflictingSummary" in $$source)) {
+            this["conflictingSummary"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinConflict instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinConflict {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinConflict($$parsedSource as Partial<RecycleBinConflict>);
+    }
+}
+
+/**
+ * RecycleBinField represents one column/value pair in the record inspector.
+ */
+export class RecycleBinField {
+    "name": string;
+    "value": string;
+    "isNull": boolean;
+
+    /** Creates a new RecycleBinField instance. */
+    constructor($$source: Partial<RecycleBinField> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("value" in $$source)) {
+            this["value"] = "";
+        }
+        if (!("isNull" in $$source)) {
+            this["isNull"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinField instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinField {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinField($$parsedSource as Partial<RecycleBinField>);
+    }
+}
+
+/**
+ * RecycleBinInspectResult provides full-row fields, dependency graphs, and action readiness for one record.
+ */
+export class RecycleBinInspectResult {
+    "record": RecycleBinRecord;
+    "fields": RecycleBinField[];
+    "parentChain": RecycleBinParentNode[];
+    "dependencies": DependencyCount[];
+    "childRefs": RecycleBinChildRef[];
+    "conflicts": RecycleBinConflict[];
+    "canRestoreDirect": boolean;
+    "canRestoreWithParents": boolean;
+    "canPurgeDirect": boolean;
+    "canPurgeCascade": boolean;
+    "softDeletedChildCount": number;
+    "activeChildCount": number;
+
+    /** Creates a new RecycleBinInspectResult instance. */
+    constructor($$source: Partial<RecycleBinInspectResult> = {}) {
+        if (!("record" in $$source)) {
+            this["record"] = (new RecycleBinRecord());
+        }
+        if (!("fields" in $$source)) {
+            this["fields"] = [];
+        }
+        if (!("parentChain" in $$source)) {
+            this["parentChain"] = [];
+        }
+        if (!("dependencies" in $$source)) {
+            this["dependencies"] = [];
+        }
+        if (!("childRefs" in $$source)) {
+            this["childRefs"] = [];
+        }
+        if (!("conflicts" in $$source)) {
+            this["conflicts"] = [];
+        }
+        if (!("canRestoreDirect" in $$source)) {
+            this["canRestoreDirect"] = false;
+        }
+        if (!("canRestoreWithParents" in $$source)) {
+            this["canRestoreWithParents"] = false;
+        }
+        if (!("canPurgeDirect" in $$source)) {
+            this["canPurgeDirect"] = false;
+        }
+        if (!("canPurgeCascade" in $$source)) {
+            this["canPurgeCascade"] = false;
+        }
+        if (!("softDeletedChildCount" in $$source)) {
+            this["softDeletedChildCount"] = 0;
+        }
+        if (!("activeChildCount" in $$source)) {
+            this["activeChildCount"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinInspectResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinInspectResult {
+        const $$createField0_0 = $$createType139;
+        const $$createField1_0 = $$createType141;
+        const $$createField2_0 = $$createType143;
+        const $$createField3_0 = $$createType36;
+        const $$createField4_0 = $$createType145;
+        const $$createField5_0 = $$createType136;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("record" in $$parsedSource) {
+            $$parsedSource["record"] = $$createField0_0($$parsedSource["record"]);
+        }
+        if ("fields" in $$parsedSource) {
+            $$parsedSource["fields"] = $$createField1_0($$parsedSource["fields"]);
+        }
+        if ("parentChain" in $$parsedSource) {
+            $$parsedSource["parentChain"] = $$createField2_0($$parsedSource["parentChain"]);
+        }
+        if ("dependencies" in $$parsedSource) {
+            $$parsedSource["dependencies"] = $$createField3_0($$parsedSource["dependencies"]);
+        }
+        if ("childRefs" in $$parsedSource) {
+            $$parsedSource["childRefs"] = $$createField4_0($$parsedSource["childRefs"]);
+        }
+        if ("conflicts" in $$parsedSource) {
+            $$parsedSource["conflicts"] = $$createField5_0($$parsedSource["conflicts"]);
+        }
+        return new RecycleBinInspectResult($$parsedSource as Partial<RecycleBinInspectResult>);
+    }
+}
+
+/**
+ * RecycleBinItemRef identifies a single record across any allowlisted table for cross-table batch operations.
+ */
+export class RecycleBinItemRef {
+    "tableName": string;
+    "recordId": string;
+
+    /** Creates a new RecycleBinItemRef instance. */
+    constructor($$source: Partial<RecycleBinItemRef> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("recordId" in $$source)) {
+            this["recordId"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinItemRef instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinItemRef {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinItemRef($$parsedSource as Partial<RecycleBinItemRef>);
     }
 }
 
@@ -10887,7 +11283,7 @@ export class RecycleBinListResponse {
      */
     static createFrom($$source: any = {}): RecycleBinListResponse {
         const $$createField8_0 = $$createType66;
-        const $$createField9_0 = $$createType136;
+        const $$createField9_0 = $$createType146;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("perTableCounts" in $$parsedSource) {
             $$parsedSource["perTableCounts"] = $$createField8_0($$parsedSource["perTableCounts"]);
@@ -10896,6 +11292,176 @@ export class RecycleBinListResponse {
             $$parsedSource["rows"] = $$createField9_0($$parsedSource["rows"]);
         }
         return new RecycleBinListResponse($$parsedSource as Partial<RecycleBinListResponse>);
+    }
+}
+
+/**
+ * RecycleBinOverview summarizes aggregate counts, expiry pressure, actors, and active retention policy.
+ */
+export class RecycleBinOverview {
+    "totalDeleted": number;
+    "tablesAffected": number;
+    "expiredCount": number;
+    "expiringSoonCount": number;
+    "oldestDeletedAt"?: string;
+    "newestDeletedAt"?: string;
+    "perTableCounts": { [_ in string]?: number };
+    "actors": string[];
+    "policy": RecycleBinRetentionPolicy;
+
+    /** Creates a new RecycleBinOverview instance. */
+    constructor($$source: Partial<RecycleBinOverview> = {}) {
+        if (!("totalDeleted" in $$source)) {
+            this["totalDeleted"] = 0;
+        }
+        if (!("tablesAffected" in $$source)) {
+            this["tablesAffected"] = 0;
+        }
+        if (!("expiredCount" in $$source)) {
+            this["expiredCount"] = 0;
+        }
+        if (!("expiringSoonCount" in $$source)) {
+            this["expiringSoonCount"] = 0;
+        }
+        if (!("perTableCounts" in $$source)) {
+            this["perTableCounts"] = {};
+        }
+        if (!("actors" in $$source)) {
+            this["actors"] = [];
+        }
+        if (!("policy" in $$source)) {
+            this["policy"] = (new RecycleBinRetentionPolicy());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinOverview instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinOverview {
+        const $$createField6_0 = $$createType66;
+        const $$createField7_0 = $$createType3;
+        const $$createField8_0 = $$createType147;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("perTableCounts" in $$parsedSource) {
+            $$parsedSource["perTableCounts"] = $$createField6_0($$parsedSource["perTableCounts"]);
+        }
+        if ("actors" in $$parsedSource) {
+            $$parsedSource["actors"] = $$createField7_0($$parsedSource["actors"]);
+        }
+        if ("policy" in $$parsedSource) {
+            $$parsedSource["policy"] = $$createField8_0($$parsedSource["policy"]);
+        }
+        return new RecycleBinOverview($$parsedSource as Partial<RecycleBinOverview>);
+    }
+}
+
+/**
+ * RecycleBinParentNode describes one ancestor record in the restore integrity chain.
+ */
+export class RecycleBinParentNode {
+    "tableName": string;
+    "recordId": string;
+    "foreignKey": string;
+    "childTable": string;
+    "label": string;
+
+    /**
+     * active | soft_deleted | missing
+     */
+    "status": string;
+    "depth": number;
+
+    /** Creates a new RecycleBinParentNode instance. */
+    constructor($$source: Partial<RecycleBinParentNode> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("recordId" in $$source)) {
+            this["recordId"] = "";
+        }
+        if (!("foreignKey" in $$source)) {
+            this["foreignKey"] = "";
+        }
+        if (!("childTable" in $$source)) {
+            this["childTable"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("depth" in $$source)) {
+            this["depth"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinParentNode instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinParentNode {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinParentNode($$parsedSource as Partial<RecycleBinParentNode>);
+    }
+}
+
+/**
+ * RecycleBinQueryRequest configures filtered, sorted, and paginated Recycle Bin exploration.
+ */
+export class RecycleBinQueryRequest {
+    "tableName": string;
+    "search": string;
+    "deletedBy": string;
+
+    /**
+     * all | last_24h | last_7d | expiring_soon | expired
+     */
+    "ageFilter": string;
+
+    /**
+     * deleted_at_desc | deleted_at_asc | table_asc | label_asc
+     */
+    "sortBy": string;
+    "page": number;
+    "pageSize": number;
+
+    /** Creates a new RecycleBinQueryRequest instance. */
+    constructor($$source: Partial<RecycleBinQueryRequest> = {}) {
+        if (!("tableName" in $$source)) {
+            this["tableName"] = "";
+        }
+        if (!("search" in $$source)) {
+            this["search"] = "";
+        }
+        if (!("deletedBy" in $$source)) {
+            this["deletedBy"] = "";
+        }
+        if (!("ageFilter" in $$source)) {
+            this["ageFilter"] = "";
+        }
+        if (!("sortBy" in $$source)) {
+            this["sortBy"] = "";
+        }
+        if (!("page" in $$source)) {
+            this["page"] = 0;
+        }
+        if (!("pageSize" in $$source)) {
+            this["pageSize"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinQueryRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinQueryRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinQueryRequest($$parsedSource as Partial<RecycleBinQueryRequest>);
     }
 }
 
@@ -10909,6 +11475,8 @@ export class RecycleBinRecord {
     "summary": string;
     "deletedAt": string;
     "deletedBy": string;
+    "ageDays": number;
+    "isExpired": boolean;
     "rawFields"?: { [_ in string]?: any };
 
     /** Creates a new RecycleBinRecord instance. */
@@ -10931,6 +11499,12 @@ export class RecycleBinRecord {
         if (!("deletedBy" in $$source)) {
             this["deletedBy"] = "";
         }
+        if (!("ageDays" in $$source)) {
+            this["ageDays"] = 0;
+        }
+        if (!("isExpired" in $$source)) {
+            this["isExpired"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -10939,12 +11513,41 @@ export class RecycleBinRecord {
      * Creates a new RecycleBinRecord instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinRecord {
-        const $$createField6_0 = $$createType33;
+        const $$createField8_0 = $$createType33;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("rawFields" in $$parsedSource) {
-            $$parsedSource["rawFields"] = $$createField6_0($$parsedSource["rawFields"]);
+            $$parsedSource["rawFields"] = $$createField8_0($$parsedSource["rawFields"]);
         }
         return new RecycleBinRecord($$parsedSource as Partial<RecycleBinRecord>);
+    }
+}
+
+/**
+ * RecycleBinRetentionPolicy configures default retention cleanup and optional auto-purge behavior.
+ */
+export class RecycleBinRetentionPolicy {
+    "retentionDays": number;
+    "autoPurgeEnabled": boolean;
+    "lastPurgeAt"?: string;
+
+    /** Creates a new RecycleBinRetentionPolicy instance. */
+    constructor($$source: Partial<RecycleBinRetentionPolicy> = {}) {
+        if (!("retentionDays" in $$source)) {
+            this["retentionDays"] = 0;
+        }
+        if (!("autoPurgeEnabled" in $$source)) {
+            this["autoPurgeEnabled"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RecycleBinRetentionPolicy instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RecycleBinRetentionPolicy {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RecycleBinRetentionPolicy($$parsedSource as Partial<RecycleBinRetentionPolicy>);
     }
 }
 
@@ -11395,7 +11998,7 @@ export class RoDTEPBOEDebitSummary {
      */
     static createFrom($$source: any = {}): RoDTEPBOEDebitSummary {
         const $$createField12_0 = $$createType30;
-        const $$createField13_0 = $$createType138;
+        const $$createField13_0 = $$createType149;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allocations" in $$parsedSource) {
             $$parsedSource["allocations"] = $$createField12_0($$parsedSource["allocations"]);
@@ -12287,8 +12890,8 @@ export class RuleDryRunResult {
      * Creates a new RuleDryRunResult instance from a string or object.
      */
     static createFrom($$source: any = {}): RuleDryRunResult {
-        const $$createField14_0 = $$createType139;
-        const $$createField15_0 = $$createType141;
+        const $$createField14_0 = $$createType150;
+        const $$createField15_0 = $$createType152;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("risk" in $$parsedSource) {
             $$parsedSource["risk"] = $$createField14_0($$parsedSource["risk"]);
@@ -12412,12 +13015,12 @@ export class RuleVersionComparison {
      * Creates a new RuleVersionComparison instance from a string or object.
      */
     static createFrom($$source: any = {}): RuleVersionComparison {
-        const $$createField1_0 = $$createType142;
-        const $$createField2_0 = $$createType142;
+        const $$createField1_0 = $$createType153;
+        const $$createField2_0 = $$createType153;
         const $$createField3_0 = $$createType3;
-        const $$createField4_0 = $$createType144;
+        const $$createField4_0 = $$createType155;
         const $$createField5_0 = $$createType3;
-        const $$createField9_0 = $$createType145;
+        const $$createField9_0 = $$createType156;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("base" in $$parsedSource) {
             $$parsedSource["base"] = $$createField1_0($$parsedSource["base"]);
@@ -12738,7 +13341,7 @@ export class SaveInvoiceRequest {
      * Creates a new SaveInvoiceRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): SaveInvoiceRequest {
-        const $$createField6_0 = $$createType147;
+        const $$createField6_0 = $$createType158;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField6_0($$parsedSource["lines"]);
@@ -12813,7 +13416,7 @@ export class SaveWizardBLAWBRequest {
      * Creates a new SaveWizardBLAWBRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): SaveWizardBLAWBRequest {
-        const $$createField17_0 = $$createType149;
+        const $$createField17_0 = $$createType160;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("containers" in $$parsedSource) {
             $$parsedSource["containers"] = $$createField17_0($$parsedSource["containers"]);
@@ -13709,10 +14312,10 @@ export class ShipmentDetail {
      */
     static createFrom($$source: any = {}): ShipmentDetail {
         const $$createField0_0 = $$createType16;
-        const $$createField1_0 = $$createType150;
-        const $$createField2_0 = $$createType152;
-        const $$createField3_0 = $$createType154;
-        const $$createField4_0 = $$createType156;
+        const $$createField1_0 = $$createType161;
+        const $$createField2_0 = $$createType163;
+        const $$createField3_0 = $$createType165;
+        const $$createField4_0 = $$createType167;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("shipment" in $$parsedSource) {
             $$parsedSource["shipment"] = $$createField0_0($$parsedSource["shipment"]);
@@ -13841,7 +14444,7 @@ export class ShipmentInput {
      * Creates a new ShipmentInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentInput {
-        const $$createField38_0 = $$createType149;
+        const $$createField38_0 = $$createType160;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("containers" in $$parsedSource) {
             $$parsedSource["containers"] = $$createField38_0($$parsedSource["containers"]);
@@ -13970,7 +14573,7 @@ export class ShipmentPage {
      * Creates a new ShipmentPage instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentPage {
-        const $$createField0_0 = $$createType157;
+        const $$createField0_0 = $$createType168;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -14149,15 +14752,15 @@ export class ShipmentWizardState {
      */
     static createFrom($$source: any = {}): ShipmentWizardState {
         const $$createField1_0 = $$createType16;
-        const $$createField8_0 = $$createType159;
+        const $$createField8_0 = $$createType170;
         const $$createField9_0 = $$createType85;
-        const $$createField10_0 = $$createType161;
-        const $$createField11_0 = $$createType163;
-        const $$createField14_0 = $$createType165;
+        const $$createField10_0 = $$createType172;
+        const $$createField11_0 = $$createType174;
+        const $$createField14_0 = $$createType176;
         const $$createField15_0 = $$createType20;
-        const $$createField16_0 = $$createType156;
-        const $$createField17_0 = $$createType167;
-        const $$createField19_0 = $$createType168;
+        const $$createField16_0 = $$createType167;
+        const $$createField17_0 = $$createType178;
+        const $$createField19_0 = $$createType179;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("shipment" in $$parsedSource) {
             $$parsedSource["shipment"] = $$createField1_0($$parsedSource["shipment"]);
@@ -14460,7 +15063,7 @@ export class SupplierHistorySummary {
      * Creates a new SupplierHistorySummary instance from a string or object.
      */
     static createFrom($$source: any = {}): SupplierHistorySummary {
-        const $$createField4_0 = $$createType170;
+        const $$createField4_0 = $$createType181;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("recentRecords" in $$parsedSource) {
             $$parsedSource["recentRecords"] = $$createField4_0($$parsedSource["recentRecords"]);
@@ -14573,7 +15176,7 @@ export class SupplierPage {
      * Creates a new SupplierPage instance from a string or object.
      */
     static createFrom($$source: any = {}): SupplierPage {
-        const $$createField0_0 = $$createType172;
+        const $$createField0_0 = $$createType183;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -14768,9 +15371,9 @@ export class TransitShipmentReport {
      * Creates a new TransitShipmentReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TransitShipmentReport {
-        const $$createField0_0 = $$createType173;
-        const $$createField1_0 = $$createType175;
-        const $$createField2_0 = $$createType177;
+        const $$createField0_0 = $$createType184;
+        const $$createField1_0 = $$createType186;
+        const $$createField2_0 = $$createType188;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("summary" in $$parsedSource) {
             $$parsedSource["summary"] = $$createField0_0($$parsedSource["summary"]);
@@ -15878,46 +16481,57 @@ const $$createType131 = PurchaseOrder.createFrom;
 const $$createType132 = $Create.Array($$createType131);
 const $$createType133 = MissingParentGroup.createFrom;
 const $$createType134 = $Create.Array($$createType133);
-const $$createType135 = RecycleBinRecord.createFrom;
+const $$createType135 = RecycleBinConflict.createFrom;
 const $$createType136 = $Create.Array($$createType135);
-const $$createType137 = RoDTEPDebitLedger.createFrom;
+const $$createType137 = RecycleBinBatchItemOutcome.createFrom;
 const $$createType138 = $Create.Array($$createType137);
-const $$createType139 = RuleRiskAssessment.createFrom;
-const $$createType140 = RuleDryRunMatch.createFrom;
+const $$createType139 = RecycleBinRecord.createFrom;
+const $$createType140 = RecycleBinField.createFrom;
 const $$createType141 = $Create.Array($$createType140);
-const $$createType142 = RuleVersionSummary.createFrom;
-const $$createType143 = RuleVersionFieldDiff.createFrom;
-const $$createType144 = $Create.Array($$createType143);
-const $$createType145 = DryRunComparisonDelta.createFrom;
-const $$createType146 = InvoiceLineInput.createFrom;
-const $$createType147 = $Create.Array($$createType146);
-const $$createType148 = ShipmentContainerInput.createFrom;
+const $$createType142 = RecycleBinParentNode.createFrom;
+const $$createType143 = $Create.Array($$createType142);
+const $$createType144 = RecycleBinChildRef.createFrom;
+const $$createType145 = $Create.Array($$createType144);
+const $$createType146 = $Create.Array($$createType139);
+const $$createType147 = RecycleBinRetentionPolicy.createFrom;
+const $$createType148 = RoDTEPDebitLedger.createFrom;
 const $$createType149 = $Create.Array($$createType148);
-const $$createType150 = $Create.Array($$createType86);
-const $$createType151 = ShipmentLinkedBOE.createFrom;
+const $$createType150 = RuleRiskAssessment.createFrom;
+const $$createType151 = RuleDryRunMatch.createFrom;
 const $$createType152 = $Create.Array($$createType151);
-const $$createType153 = ShipmentLinkedExpense.createFrom;
-const $$createType154 = $Create.Array($$createType153);
-const $$createType155 = ShipmentContainer.createFrom;
-const $$createType156 = $Create.Array($$createType155);
-const $$createType157 = $Create.Array($$createType16);
-const $$createType158 = WizardMilestoneSummary.createFrom;
-const $$createType159 = $Create.Array($$createType158);
-const $$createType160 = WizardInvoiceRef.createFrom;
-const $$createType161 = $Create.Array($$createType160);
-const $$createType162 = WizardPaymentRef.createFrom;
+const $$createType153 = RuleVersionSummary.createFrom;
+const $$createType154 = RuleVersionFieldDiff.createFrom;
+const $$createType155 = $Create.Array($$createType154);
+const $$createType156 = DryRunComparisonDelta.createFrom;
+const $$createType157 = InvoiceLineInput.createFrom;
+const $$createType158 = $Create.Array($$createType157);
+const $$createType159 = ShipmentContainerInput.createFrom;
+const $$createType160 = $Create.Array($$createType159);
+const $$createType161 = $Create.Array($$createType86);
+const $$createType162 = ShipmentLinkedBOE.createFrom;
 const $$createType163 = $Create.Array($$createType162);
-const $$createType164 = WizardBOERef.createFrom;
-const $$createType165 = $Create.Nullable($$createType164);
-const $$createType166 = WizardExpenseRef.createFrom;
+const $$createType164 = ShipmentLinkedExpense.createFrom;
+const $$createType165 = $Create.Array($$createType164);
+const $$createType166 = ShipmentContainer.createFrom;
 const $$createType167 = $Create.Array($$createType166);
-const $$createType168 = FreezeReadinessReport.createFrom;
-const $$createType169 = SupplierHistoryItem.createFrom;
+const $$createType168 = $Create.Array($$createType16);
+const $$createType169 = WizardMilestoneSummary.createFrom;
 const $$createType170 = $Create.Array($$createType169);
-const $$createType171 = Supplier.createFrom;
+const $$createType171 = WizardInvoiceRef.createFrom;
 const $$createType172 = $Create.Array($$createType171);
-const $$createType173 = TransitShipmentSummary.createFrom;
-const $$createType174 = TransitStatusCount.createFrom;
-const $$createType175 = $Create.Array($$createType174);
-const $$createType176 = TransitShipmentItem.createFrom;
-const $$createType177 = $Create.Array($$createType176);
+const $$createType173 = WizardPaymentRef.createFrom;
+const $$createType174 = $Create.Array($$createType173);
+const $$createType175 = WizardBOERef.createFrom;
+const $$createType176 = $Create.Nullable($$createType175);
+const $$createType177 = WizardExpenseRef.createFrom;
+const $$createType178 = $Create.Array($$createType177);
+const $$createType179 = FreezeReadinessReport.createFrom;
+const $$createType180 = SupplierHistoryItem.createFrom;
+const $$createType181 = $Create.Array($$createType180);
+const $$createType182 = Supplier.createFrom;
+const $$createType183 = $Create.Array($$createType182);
+const $$createType184 = TransitShipmentSummary.createFrom;
+const $$createType185 = TransitStatusCount.createFrom;
+const $$createType186 = $Create.Array($$createType185);
+const $$createType187 = TransitShipmentItem.createFrom;
+const $$createType188 = $Create.Array($$createType187);

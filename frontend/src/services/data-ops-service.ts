@@ -25,8 +25,20 @@ import type {
   LegacyMigrationRequest,
   MissingParentGroup,
   RecycleBinActionResult,
+  RecycleBinAuditEntry,
+  RecycleBinBatchItemOutcome,
+  RecycleBinBatchResult,
+  RecycleBinChildRef,
+  RecycleBinConflict,
+  RecycleBinField,
+  RecycleBinInspectResult,
+  RecycleBinItemRef,
   RecycleBinListResponse,
+  RecycleBinOverview,
+  RecycleBinParentNode,
+  RecycleBinQueryRequest,
   RecycleBinRecord,
+  RecycleBinRetentionPolicy,
   RestoreBackupRequest,
   RestoreVerificationSummary,
   SaveBackupScheduleInput,
@@ -54,8 +66,20 @@ export type {
   LegacyMigrationRequest,
   MissingParentGroup,
   RecycleBinActionResult,
+  RecycleBinAuditEntry,
+  RecycleBinBatchItemOutcome,
+  RecycleBinBatchResult,
+  RecycleBinChildRef,
+  RecycleBinConflict,
+  RecycleBinField,
+  RecycleBinInspectResult,
+  RecycleBinItemRef,
   RecycleBinListResponse,
+  RecycleBinOverview,
+  RecycleBinParentNode,
+  RecycleBinQueryRequest,
   RecycleBinRecord,
+  RecycleBinRetentionPolicy,
   RestoreBackupRequest,
   RestoreVerificationSummary,
   SaveBackupScheduleInput,
@@ -157,17 +181,47 @@ export const recycleBinService = {
   getDeletedCount(): Promise<number> {
     return RecycleBindings.GetRecycleBinDeletedCount();
   },
+  getOverview(): Promise<RecycleBinOverview> {
+    return RecycleBindings.GetOverview();
+  },
   getDeletedRecords(tableName: string, search: string, page: number, pageSize: number): Promise<RecycleBinListResponse> {
     return RecycleBindings.GetDeletedRecords(tableName, search, page, pageSize);
+  },
+  queryDeletedRecords(req: RecycleBinQueryRequest): Promise<RecycleBinListResponse> {
+    return RecycleBindings.QueryDeletedRecords(req);
+  },
+  inspectRecord(tableName: string, recordID: string): Promise<RecycleBinInspectResult> {
+    return RecycleBindings.InspectDeletedRecord(tableName, recordID);
   },
   restoreRecords(tableName: string, recordIDs: string[]): Promise<RecycleBinActionResult> {
     return RecycleBindings.RestoreDeletedRecords(tableName, recordIDs);
   },
+  restoreWithParents(tableName: string, recordIDs: string[]): Promise<RecycleBinActionResult> {
+    return RecycleBindings.RestoreWithParents(tableName, recordIDs);
+  },
+  restoreBatch(items: RecycleBinItemRef[], includeParents: boolean): Promise<RecycleBinBatchResult> {
+    return RecycleBindings.RestoreBatch(items, includeParents);
+  },
   permanentlyDeleteRecords(tableName: string, recordIDs: string[]): Promise<RecycleBinActionResult> {
     return RecycleBindings.PermanentlyDeleteRecords(tableName, recordIDs);
   },
+  purgeWithDeletedChildren(tableName: string, recordIDs: string[]): Promise<RecycleBinActionResult> {
+    return RecycleBindings.PurgeWithDeletedChildren(tableName, recordIDs);
+  },
+  purgeBatch(items: RecycleBinItemRef[], cascadeChildren: boolean): Promise<RecycleBinBatchResult> {
+    return RecycleBindings.PurgeBatch(items, cascadeChildren);
+  },
   purgeExpired(retentionDays: number): Promise<RecycleBinActionResult> {
     return RecycleBindings.PurgeExpiredRecords(retentionDays);
+  },
+  getRetentionPolicy(): Promise<RecycleBinRetentionPolicy> {
+    return RecycleBindings.GetRetentionPolicy();
+  },
+  saveRetentionPolicy(retentionDays: number, autoPurgeEnabled: boolean): Promise<RecycleBinRetentionPolicy> {
+    return RecycleBindings.SaveRetentionPolicy(retentionDays, autoPurgeEnabled);
+  },
+  getHistory(limit = 50): Promise<RecycleBinAuditEntry[]> {
+    return RecycleBindings.GetRecycleBinHistory(limit);
   },
 };
 
