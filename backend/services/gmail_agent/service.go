@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
+	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -32,6 +33,7 @@ type Service struct {
 	security    *security.Service
 	audit       *audit.Service
 	secrets     crypto.SecretStore
+	restoreCtrl *connection.RestoreControl
 	companyID   string
 	dbKey       string
 	httpClient  *http.Client
@@ -41,9 +43,11 @@ type Service struct {
 	RedirectURI string
 
 	mu           sync.Mutex
+	syncMu       sync.Mutex
 	pendingState string
 	oauthSrv     *http.Server
 	oauthLn      net.Listener
+	eventEmitter func(name string, data any)
 }
 
 // NewService creates a per-company Gmail AI Agent service.
@@ -89,6 +93,36 @@ func (s *Service) SetDB(db *sql.DB, companyID string) {
 	}
 	s.companyID = cid
 	s.pendingState = ""
+}
+
+// SetRestoreControl attaches the process-wide RestoreControl barrier for sync and scheduled polling guards.
+func (s *Service) SetRestoreControl(rc *connection.RestoreControl) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restoreCtrl = rc
+}
+
+// SetEventEmitter attaches an optional callback for emitting Wails UI events (e.g. gmail:prep_needed).
+func (s *Service) SetEventEmitter(fn func(name string, data any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eventEmitter = fn
+}
+
+func (s *Service) emitEvent(name string, data any) {
+	s.mu.Lock()
+	fn := s.eventEmitter
+	s.mu.Unlock()
+	if fn != nil {
+		fn(name, data)
+	}
+}
+
+func (s *Service) isRestoring() bool {
+	s.mu.Lock()
+	rc := s.restoreCtrl
+	s.mu.Unlock()
+	return rc != nil && rc.IsRestoring()
 }
 
 func (s *Service) activeDB() *sql.DB {

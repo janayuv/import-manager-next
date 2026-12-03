@@ -20,11 +20,17 @@ type RecycleRunner interface {
 	RunScheduledRetentionPurge(ctx context.Context) error
 }
 
+// GmailSyncRunner abstracts periodic Gmail AI Agent inbox polling.
+type GmailSyncRunner interface {
+	RunScheduledSync(ctx context.Context) error
+}
+
 // Scheduler manages periodic background operations (daily exception/incident ticks & scheduled backups) cleanly under RestoreControl.
 type Scheduler struct {
 	workflowSvc   *workflow.Service
 	backupRunner  BackupRunner
 	recycleRunner RecycleRunner
+	gmailRunner   GmailSyncRunner
 	restoreCtrl   *connection.RestoreControl
 	interval      time.Duration
 
@@ -39,6 +45,13 @@ func (s *Scheduler) SetRecycleRunner(r RecycleRunner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recycleRunner = r
+}
+
+// SetGmailRunner attaches an optional Gmail AI Agent sync runner to the scheduler.
+func (s *Scheduler) SetGmailRunner(r GmailSyncRunner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gmailRunner = r
 }
 
 // New constructs a Scheduler with a default 5-minute tick interval when interval <= 0.
@@ -105,6 +118,14 @@ func (s *Scheduler) RunOnce() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_ = rr.RunScheduledRetentionPurge(ctx)
+	}
+	s.mu.Lock()
+	gr := s.gmailRunner
+	s.mu.Unlock()
+	if gr != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		_ = gr.RunScheduledSync(ctx)
+		cancel()
 	}
 }
 

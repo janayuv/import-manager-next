@@ -1,8 +1,10 @@
 package gmail_agent_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -542,5 +544,451 @@ func TestOAuthLoopbackAbortsOnMidFlightCompanySwitch(t *testing.T) {
 	stB, err := env.svc.GetOAuthStatus()
 	if err != nil || stB.Connected || stB.TokenStatus != "disconnected" {
 		t.Fatalf("expected comp_b disconnected, got %+v err=%v", stB, err)
+	}
+}
+
+func b64url(data []byte) string {
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func seedConnectedGmailAccount(t *testing.T, env *testEnv, srv *httptest.Server) {
+	t.Helper()
+	env.svc.AuthBaseURL = srv.URL + "/auth"
+	env.svc.TokenURL = srv.URL + "/token"
+	env.svc.APIBaseURL = srv.URL
+	env.svc.RedirectURI = freeLocalCallbackURI(t)
+
+	if err := env.svc.SaveClientConfig(models.GmailOAuthClientInput{
+		ClientID:     "gmail-sync-client",
+		ClientSecret: "gmail-sync-secret",
+	}); err != nil {
+		t.Fatalf("SaveClientConfig failed: %v", err)
+	}
+	if _, err := env.svc.CompleteOAuthCode("sync-auth-code", ""); err != nil {
+		t.Fatalf("CompleteOAuthCode failed: %v", err)
+	}
+}
+
+func TestSyncAndParseForwardedEmail(t *testing.T) {
+	env := setupGmailEnv(t)
+
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	csvBytes := []byte("part_no,qty,price\nPART-100,10,25.50\n")
+	xlsBytes := []byte("legacy-binary-xls")
+
+	var mu sync.Mutex
+	var lastListQuery string
+	listCalls := 0
+	getMsgCalls := map[string]int{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "sync-access-token",
+				"refresh_token": "sync-refresh-token",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "dedicated-inbox@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			listCalls++
+			lastListQuery = r.URL.Query().Get("q")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{
+					{"id": "msg-fwd-pdf", "threadId": "thr-1"},
+					{"id": "msg-csv-only", "threadId": "thr-2"},
+					{"id": "msg-unauthorized", "threadId": "thr-3"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-fwd-pdf":
+			getMsgCalls["msg-fwd-pdf"]++
+			fwdBody := "Please process this pre-alert.\n\n---------- Forwarded message ---------\nFrom: Maersk Exports <alerts@maersk-partner.com>\nDate: Thu, Dec 3, 2026 at 9:15 AM\nSubject: Pre-Alert BL MAEU998877\n\nAttached commercial invoice PDF and legacy sheet."
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           "msg-fwd-pdf",
+				"threadId":     "thr-1",
+				"snippet":      "Please process this pre-alert.",
+				"internalDate": "1796289300000",
+				"payload": map[string]any{
+					"mimeType": "multipart/mixed",
+					"headers": []map[string]string{
+						{"name": "From", "value": "Ops Manager <main.user@company.com>"},
+						{"name": "Subject", "value": "Fwd: Pre-Alert BL MAEU998877"},
+						{"name": "Date", "value": "Thu, 03 Dec 2026 09:20:00 +0530"},
+					},
+					"parts": []map[string]any{
+						{
+							"mimeType": "multipart/alternative",
+							"parts": []map[string]any{
+								{
+									"mimeType": "text/plain",
+									"body":     map[string]any{"data": b64url([]byte(fwdBody))},
+								},
+								{
+									"mimeType": "text/html",
+									"body":     map[string]any{"data": b64url([]byte("<p>Ignored HTML fallback</p>"))},
+								},
+							},
+						},
+						{
+							"filename": "Invoice_MAEU998877.pdf",
+							"mimeType": "application/pdf",
+							"body": map[string]any{
+								"attachmentId": "att-pdf-1",
+								"size":         len(pdfBytes),
+							},
+						},
+						{
+							"filename": "old_schedule.xls",
+							"mimeType": "application/vnd.ms-excel",
+							"body": map[string]any{
+								"attachmentId": "att-xls-1",
+								"size":         len(xlsBytes),
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-fwd-pdf/attachments/att-pdf-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"size": len(pdfBytes),
+				"data": b64url(pdfBytes),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-fwd-pdf/attachments/att-xls-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"size": len(xlsBytes),
+				"data": b64url(xlsBytes),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-csv-only":
+			getMsgCalls["msg-csv-only"]++
+			htmlOnly := "<div>---------- Forwarded message ---------</div><div>From: Forwarder Desk &lt;desk@forwarder.in&gt;</div><div><br></div><div>See CSV packing list attached.</div>"
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":           "msg-csv-only",
+				"threadId":     "thr-2",
+				"snippet":      "See CSV packing list attached.",
+				"internalDate": "1796290000000",
+				"payload": map[string]any{
+					"mimeType": "multipart/mixed",
+					"headers": []map[string]string{
+						{"name": "From", "value": "main.user@company.com"},
+						{"name": "Subject", "value": "Fwd: Packing List CSV"},
+					},
+					"parts": []map[string]any{
+						{
+							"mimeType": "text/html",
+							"body":     map[string]any{"data": b64url([]byte(htmlOnly))},
+						},
+						{
+							"filename": "packing_list.csv",
+							"mimeType": "text/csv",
+							"body":     map[string]any{"data": b64url(csvBytes), "size": len(csvBytes)},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-unauthorized":
+			getMsgCalls["msg-unauthorized"]++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-unauthorized",
+				"threadId": "thr-3",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "Spammer <promo@untrusted.org>"},
+						{"name": "Subject", "value": "Unrelated Spam"},
+					},
+					"body": map[string]any{"data": b64url([]byte("Buy now"))},
+				},
+			})
+		default:
+			http.Error(w, "unexpected route: "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	seedConnectedGmailAccount(t, env, srv)
+
+	if _, err := env.svc.SaveConfig(models.SaveGmailAgentConfigInput{
+		Enabled:                true,
+		ReuseDriveOAuthClient:  true,
+		AllowedSenders:         []string{"main.user@company.com"},
+		PollingIntervalMinutes: 15,
+		LookbackDays:           7,
+	}); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	var eventsMu sync.Mutex
+	emittedEvents := make(map[string]int)
+	env.svc.SetEventEmitter(func(name string, _ any) {
+		eventsMu.Lock()
+		emittedEvents[name]++
+		eventsMu.Unlock()
+	})
+
+	// Viewer cannot trigger SyncNow (requires PermDataWrite).
+	switchSessionRole(t, env, "viewer")
+	if _, err := env.svc.SyncNow(); err == nil {
+		t.Fatalf("expected viewer SyncNow to be denied")
+	}
+
+	// Operator can trigger SyncNow and read staged attachments.
+	switchSessionRole(t, env, "operator")
+	res, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow failed: %v", err)
+	}
+	if res.FetchedCount != 3 || res.NewEmailsCount != 2 || res.SkippedCount != 1 || res.PendingPrepCount != 1 || res.PendingAICount != 1 || res.ErrorCount != 0 {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+	if !strings.Contains(lastListQuery, "after:") || !strings.Contains(lastListQuery, "from:(main.user@company.com)") {
+		t.Fatalf("expected Gmail query with after: and from:(main.user@company.com), got %q", lastListQuery)
+	}
+
+	eventsMu.Lock()
+	prepEvents := emittedEvents["gmail:prep_needed"]
+	syncEvents := emittedEvents["gmail:sync_updated"]
+	eventsMu.Unlock()
+	if prepEvents != 1 || syncEvents != 1 {
+		t.Fatalf("expected gmail:prep_needed and gmail:sync_updated events, got prep=%d sync=%d", prepEvents, syncEvents)
+	}
+
+	// Verify msg-fwd-pdf DB row and forwarded_from extraction.
+	var emailID, fromHdr, fwdFrom, bodyText, procStatus string
+	err = env.db.QueryRow(`
+		SELECT id, from_header, forwarded_from, body_text, processing_status
+		FROM gmail_agent_emails WHERE gmail_message_id = 'msg-fwd-pdf'`).
+		Scan(&emailID, &fromHdr, &fwdFrom, &bodyText, &procStatus)
+	if err != nil {
+		t.Fatalf("query msg-fwd-pdf failed: %v", err)
+	}
+	if fromHdr != "Ops Manager <main.user@company.com>" {
+		t.Fatalf("unexpected from_header: %q", fromHdr)
+	}
+	if fwdFrom != "Maersk Exports <alerts@maersk-partner.com>" {
+		t.Fatalf("unexpected forwarded_from: %q", fwdFrom)
+	}
+	if procStatus != "PENDING_PREP" {
+		t.Fatalf("expected PENDING_PREP for email with PDF, got %q", procStatus)
+	}
+	if !strings.Contains(bodyText, "Attached commercial invoice PDF") {
+		t.Fatalf("unexpected body_text: %q", bodyText)
+	}
+
+	// Verify msg-csv-only (HTML-only + CSV) -> PENDING_AI & HTML stripped forwarded_from.
+	var csvEmailID, csvFwdFrom, csvBody, csvProcStatus string
+	err = env.db.QueryRow(`
+		SELECT id, forwarded_from, body_text, processing_status
+		FROM gmail_agent_emails WHERE gmail_message_id = 'msg-csv-only'`).
+		Scan(&csvEmailID, &csvFwdFrom, &csvBody, &csvProcStatus)
+	if err != nil {
+		t.Fatalf("query msg-csv-only failed: %v", err)
+	}
+	if csvFwdFrom != "Forwarder Desk <desk@forwarder.in>" {
+		t.Fatalf("unexpected HTML forwarded_from: %q", csvFwdFrom)
+	}
+	if csvProcStatus != "PENDING_AI" {
+		t.Fatalf("expected PENDING_AI when zero PENDING attachments, got %q", csvProcStatus)
+	}
+	if strings.Contains(csvBody, "<div>") || !strings.Contains(csvBody, "See CSV packing list attached.") {
+		t.Fatalf("expected stripped HTML body, got %q", csvBody)
+	}
+
+	// Verify unauthorized sender was NOT persisted.
+	var unauthCount int
+	_ = env.db.QueryRow(`SELECT COUNT(*) FROM gmail_agent_emails WHERE gmail_message_id = 'msg-unauthorized'`).Scan(&unauthCount)
+	if unauthCount != 0 {
+		t.Fatalf("expected unauthorized sender email to be skipped, got %d rows", unauthCount)
+	}
+
+	// Verify encrypted attachment blob in SQLite is not plaintext, and GetAttachmentPayload decrypts accurately.
+	var pdfAttID, pdfPrepStatus string
+	var encBlob []byte
+	err = env.db.QueryRow(`
+		SELECT id, prep_status, encrypted_payload
+		FROM gmail_agent_attachments
+		WHERE email_id = ? AND filename = 'Invoice_MAEU998877.pdf'`, emailID).
+		Scan(&pdfAttID, &pdfPrepStatus, &encBlob)
+	if err != nil {
+		t.Fatalf("query PDF attachment failed: %v", err)
+	}
+	if pdfPrepStatus != "PENDING" {
+		t.Fatalf("expected PDF prep_status=PENDING, got %q", pdfPrepStatus)
+	}
+	if bytes.Contains(encBlob, []byte("%PDF-1.4")) {
+		t.Fatalf("expected encrypted_payload not to contain plaintext PDF header")
+	}
+
+	// Verify .xls marked UNSUPPORTED without encrypted payload.
+	var xlsStatus, xlsErr string
+	var xlsBlob []byte
+	err = env.db.QueryRow(`
+		SELECT prep_status, prep_error, encrypted_payload
+		FROM gmail_agent_attachments
+		WHERE email_id = ? AND filename = 'old_schedule.xls'`, emailID).
+		Scan(&xlsStatus, &xlsErr, &xlsBlob)
+	if err != nil {
+		t.Fatalf("query XLS attachment failed: %v", err)
+	}
+	if xlsStatus != "UNSUPPORTED" || xlsErr == "" || len(xlsBlob) != 0 {
+		t.Fatalf("expected XLS UNSUPPORTED with error and no payload, got status=%q err=%q blobLen=%d", xlsStatus, xlsErr, len(xlsBlob))
+	}
+
+	// Verify CSV attachment is READY with extracted_text.
+	var csvStatus, csvText string
+	err = env.db.QueryRow(`
+		SELECT prep_status, extracted_text
+		FROM gmail_agent_attachments
+		WHERE email_id = ? AND filename = 'packing_list.csv'`, csvEmailID).
+		Scan(&csvStatus, &csvText)
+	if err != nil {
+		t.Fatalf("query CSV attachment failed: %v", err)
+	}
+	if csvStatus != "READY" || !strings.Contains(csvText, "PART-100,10,25.50") {
+		t.Fatalf("expected CSV READY with extracted text, got status=%q text=%q", csvStatus, csvText)
+	}
+
+	// Verify ListPendingAttachmentPreps returns only PENDING attachments.
+	pending, err := env.svc.ListPendingAttachmentPreps()
+	if err != nil {
+		t.Fatalf("ListPendingAttachmentPreps failed: %v", err)
+	}
+	if len(pending) != 1 || pending[0].ID != pdfAttID || pending[0].Filename != "Invoice_MAEU998877.pdf" {
+		t.Fatalf("expected 1 pending attachment (%s), got %+v", pdfAttID, pending)
+	}
+
+	// Verify GetAttachmentPayload decrypts PDF bytes identically.
+	payload, err := env.svc.GetAttachmentPayload(pdfAttID)
+	if err != nil {
+		t.Fatalf("GetAttachmentPayload failed: %v", err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload.Base64Data)
+	if err != nil {
+		t.Fatalf("decode Base64Data failed: %v", err)
+	}
+	if !bytes.Equal(decoded, pdfBytes) {
+		t.Fatalf("decrypted payload mismatch: got %q want %q", decoded, pdfBytes)
+	}
+
+	// Second sync must deduplicate msg-fwd-pdf and msg-csv-only without re-fetching their full bodies.
+	mu.Lock()
+	prevPdfCalls := getMsgCalls["msg-fwd-pdf"]
+	prevCsvCalls := getMsgCalls["msg-csv-only"]
+	mu.Unlock()
+
+	res2, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("second SyncNow failed: %v", err)
+	}
+	if res2.NewEmailsCount != 0 || res2.SkippedCount != 3 {
+		t.Fatalf("expected 0 new and 3 skipped on second sync, got %+v", res2)
+	}
+	mu.Lock()
+	if getMsgCalls["msg-fwd-pdf"] != prevPdfCalls || getMsgCalls["msg-csv-only"] != prevCsvCalls {
+		mu.Unlock()
+		t.Fatalf("expected already-ingested messages not to be re-fetched via messages.get")
+	}
+	mu.Unlock()
+}
+
+func TestRunScheduledSync_RespectsInterval(t *testing.T) {
+	env := setupGmailEnv(t)
+
+	var mu sync.Mutex
+	listCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "sched-access-token",
+				"refresh_token": "sched-refresh-token",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "sched@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			listCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"resultSizeEstimate": 0})
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	seedConnectedGmailAccount(t, env, srv)
+
+	rc := connection.NewRestoreControl()
+	env.svc.SetRestoreControl(rc)
+
+	// 1. Manual Only (pollingIntervalMinutes = 0) -> must skip.
+	if _, err := env.svc.SaveConfig(models.SaveGmailAgentConfigInput{
+		Enabled:                true,
+		ReuseDriveOAuthClient:  true,
+		PollingIntervalMinutes: 0,
+		LookbackDays:           7,
+	}); err != nil {
+		t.Fatalf("SaveConfig manual-only failed: %v", err)
+	}
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync manual-only returned error: %v", err)
+	}
+	if listCalls != 0 {
+		t.Fatalf("expected 0 list calls when pollingIntervalMinutes=0, got %d", listCalls)
+	}
+
+	// 2. Enable 15m interval with empty lastSyncAt -> must run immediately.
+	if _, err := env.svc.SaveConfig(models.SaveGmailAgentConfigInput{
+		Enabled:                true,
+		ReuseDriveOAuthClient:  true,
+		PollingIntervalMinutes: 15,
+		LookbackDays:           7,
+	}); err != nil {
+		t.Fatalf("SaveConfig 15m failed: %v", err)
+	}
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync initial due run failed: %v", err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("expected 1 list call on initial due sync, got %d", listCalls)
+	}
+
+	// 3. Immediate re-invocation within 15m -> must skip.
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync within interval returned error: %v", err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("expected still 1 list call within 15m interval, got %d", listCalls)
+	}
+
+	// 4. Backdate lastSyncAt past 15m, lock RestoreControl -> must skip.
+	staleTS := time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339)
+	if _, err := env.db.Exec(`
+		UPDATE app_settings
+		SET value = json_set(value, '$.lastSyncAt', ?)
+		WHERE key = 'gmail_agent_config'`, staleTS); err != nil {
+		t.Fatalf("backdate lastSyncAt failed: %v", err)
+	}
+	rc.SetRestoring(true, "restore test")
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync under restore lock failed: %v", err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("expected still 1 list call while RestoreControl is locked, got %d", listCalls)
+	}
+
+	// 5. Unlock RestoreControl -> due sync runs.
+	rc.SetRestoring(false, "")
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync after restore unlock failed: %v", err)
+	}
+	if listCalls != 2 {
+		t.Fatalf("expected 2 list calls after restore unlock and elapsed interval, got %d", listCalls)
 	}
 }
