@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -27,10 +27,35 @@ vi.mock('@wailsio/runtime', async (importOriginal) => {
 
 vi.mock('@/services/gmail-agent-service', () => ({
   gmailAgentService: {
+    getOAuthStatus: vi.fn(),
+    saveClientConfig: vi.fn(),
+    startOAuthFlow: vi.fn(),
+    completeOAuthCode: vi.fn(),
+    testConnection: vi.fn(),
+    disconnect: vi.fn(),
+    getConfig: vi.fn(),
+    saveConfig: vi.fn(),
+    syncNow: vi.fn(),
     listPendingAttachmentPreps: vi.fn(),
     getAttachmentPayload: vi.fn(),
     submitPreparedEmail: vi.fn(),
+    processPendingAIEmails: vi.fn(),
+    listProposals: vi.fn(),
+    getProposalDetail: vi.fn(),
     getPendingCount: vi.fn(),
+    recheckMasters: vi.fn(),
+    approveProposal: vi.fn(),
+    rejectProposal: vi.fn(),
+    ignoreProposal: vi.fn(),
+  },
+}));
+
+vi.mock('@/services/master-service', () => ({
+  supplierService: {
+    list: vi.fn(),
+  },
+  optionsService: {
+    listAll: vi.fn(),
   },
 }));
 
@@ -71,6 +96,7 @@ vi.mock('@/services/security-service', () => ({
 
 vi.mock('@/services/app-service', () => ({
   trimMemory: vi.fn().mockResolvedValue(undefined),
+  openExternalURL: vi.fn().mockResolvedValue(undefined),
   getAppStatusInfo: vi.fn().mockResolvedValue({
     appVersion: '2.9.1',
     dbPath: '',
@@ -91,9 +117,16 @@ vi.mock('@/services/company-service', () => ({
 import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { GmailAgentPage } from '@/pages/GmailAgentPage';
 import { extractTextFromPdf } from '@/lib/cbic-parser';
 import { compressImageFileToDataUrl, renderPdfPagesToDataUrls } from '@/lib/document-ai';
-import { gmailAgentService } from '@/services/gmail-agent-service';
+import { openExternalURL } from '@/services/app-service';
+import {
+  gmailAgentService,
+  type GmailProposalDetail,
+  type GmailProposalSummary,
+} from '@/services/gmail-agent-service';
+import { optionsService, supplierService } from '@/services/master-service';
 import { securityService } from '@/services/security-service';
 
 function emitWailsEvent(eventName: string, data?: unknown) {
@@ -466,5 +499,628 @@ describe('GmailAgentBridge & Navigation', () => {
       ],
       [],
     );
+  });
+});
+
+function makeSummary(overrides: Partial<GmailProposalSummary> = {}): GmailProposalSummary {
+  return {
+    id: 'PRP-101',
+    emailId: 'EML-101',
+    gmailMessageId: 'gm-101',
+    subject: 'Fwd: Commercial Invoice INV-2026-099 & BL',
+    fromHeader: 'ops@mycompany.com',
+    forwardedFrom: 'logistics@acme-supplier.com',
+    receivedAt: '2026-12-03T08:00:00Z',
+    proposalAction: 'CREATE_SHIPMENT',
+    docCategory: 'COMMERCIAL_INVOICE',
+    approvalStatus: 'PENDING_REVIEW',
+    matchedShipmentId: '',
+    matchReason: '',
+    resolvedSupplierId: 'SUP-001',
+    resolvedSupplierName: 'Acme Logistics Pvt Ltd',
+    extractedSupplier: 'Acme Logistics Pvt Ltd',
+    invoiceNumber: 'INV-2026-099',
+    blAwbNumber: 'BL-998877',
+    hasMissingMasters: false,
+    blockedReason: '',
+    attachmentCount: 1,
+    modelUsed: 'google/gemini-2.5-flash',
+    createdAt: '2026-12-03T08:05:00Z',
+    updatedAt: '2026-12-03T08:05:00Z',
+    ...overrides,
+  };
+}
+
+function makeDetail(overrides: Partial<GmailProposalDetail> = {}): GmailProposalDetail {
+  const summary = overrides.summary ?? makeSummary();
+  return {
+    summary,
+    snippet: 'Please find attached commercial invoice INV-2026-099',
+    bodyText: 'Dear Team,\nPlease process invoice INV-2026-099 and BL BL-998877.',
+    processingStatus: 'PROCESSED',
+    errorMessage: '',
+    extracted: {
+      docCategory: summary.docCategory,
+      supplierName: summary.extractedSupplier || 'Acme Logistics Pvt Ltd',
+      goodsCategory: 'Electronics',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      status: 'in-transit',
+      invoiceNumber: summary.invoiceNumber || 'INV-2026-099',
+      invoiceDate: '2026-12-01',
+      currency: 'USD',
+      totalValue: 2500,
+      blAwbNumber: summary.blAwbNumber || 'BL-998877',
+      blAwbDate: '2026-12-02',
+      vesselName: 'MSC AURORA',
+      forwarderName: 'DHL Global',
+      chaName: 'Apex CHA',
+      doNumber: '',
+      doReleaseDate: '',
+      doStatus: 'PENDING',
+      etd: '2026-12-02',
+      eta: '2026-12-20',
+      revisedEta: '',
+      actualEtd: '2026-12-02',
+      actualEta: '',
+      grossWeightKg: 1200,
+      containers: [{ containerNumber: 'MSCU1234567', containerSizeType: '40FT' }],
+      lines: [
+        {
+          partNumber: 'PN-100',
+          description: 'Microcontroller IC',
+          unit: 'PCS',
+          quantity: 100,
+          unitPrice: 25,
+          containerNumber: 'MSCU1234567',
+          itemId: 'ITM-001',
+          masterItemDescription: 'Microcontroller IC (Master)',
+          masterUnit: 'PCS',
+          hsnCode: '85423100',
+          dutyPercent: 7.5,
+          swsPercent: 10,
+          igstPercent: 18,
+          masterUnitPrice: 25,
+          priceDiverged: false,
+          matched: true,
+        },
+      ],
+      notes: '',
+      confidence: 'HIGH',
+    },
+    diff: {
+      matchedShipmentId: '',
+      matchedInvoiceNumber: '',
+      matchedBlAwbNumber: '',
+      matchedSupplierId: '',
+      matchedSupplierName: '',
+      fields: [],
+      addContainers: [],
+      invoiceAction: 'ADD_INVOICE',
+      invoiceAlreadyExists: false,
+      existingInvoiceId: '',
+      existingInvoiceStatus: '',
+      blockedReason: '',
+    },
+    missingMasters: {
+      hasMissing: false,
+      invoiceNumber: summary.invoiceNumber || 'INV-2026-099',
+      missingSupplier: false,
+      missingSupplierName: '',
+      missingParts: [],
+      message: '',
+    },
+    attachments: [
+      {
+        id: 'ATT-101',
+        emailId: summary.emailId,
+        filename: 'invoice.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 24576,
+        extractedText: 'Invoice INV-2026-099',
+        prepStatus: 'READY',
+        hasPayload: true,
+        createdAt: '2026-12-03T08:01:00Z',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    eventListeners.clear();
+    localStorage.clear();
+
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+    });
+    vi.mocked(securityService.getMySession).mockResolvedValue({
+      sessionId: 's1',
+      userId: 'u1',
+      username: 'manager',
+      role: 'manager',
+      permissions: ['data.read', 'data.write', 'backup.settings'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+
+    vi.mocked(gmailAgentService.getOAuthStatus).mockResolvedValue({
+      connected: true,
+      hasClientConfig: true,
+      usingDriveClient: true,
+      accountEmail: 'imports@company.com',
+      tokenExpiry: '2026-12-03T14:00:00Z',
+      tokenStatus: 'valid',
+    });
+    vi.mocked(gmailAgentService.getConfig).mockResolvedValue({
+      enabled: true,
+      reuseDriveOAuthClient: true,
+      allowedSenders: ['ops@company.com'],
+      pollingIntervalMinutes: 15,
+      lookbackDays: 7,
+      lastSyncAt: '2026-12-03T09:00:00Z',
+      lastSyncStatus: 'SUCCESS',
+      lastSyncError: '',
+      lastSyncNewCount: 2,
+    });
+    vi.mocked(gmailAgentService.getPendingCount).mockResolvedValue({
+      pendingReview: 1,
+      needsMasterData: 0,
+      needsActionTotal: 1,
+      pendingPrepEmails: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      ignoredCount: 0,
+    });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(makeDetail());
+    vi.mocked(gmailAgentService.recheckMasters).mockResolvedValue(makeDetail());
+    vi.mocked(gmailAgentService.approveProposal).mockResolvedValue(
+      makeDetail({ summary: makeSummary({ approvalStatus: 'APPROVED' }) }),
+    );
+    vi.mocked(gmailAgentService.rejectProposal).mockResolvedValue(
+      makeDetail({ summary: makeSummary({ approvalStatus: 'REJECTED' }) }),
+    );
+    vi.mocked(gmailAgentService.ignoreProposal).mockResolvedValue(
+      makeDetail({ summary: makeSummary({ approvalStatus: 'IGNORED' }) }),
+    );
+    vi.mocked(gmailAgentService.saveConfig).mockImplementation(async (input) => ({
+      ...input,
+      lastSyncAt: '2026-12-03T09:00:00Z',
+      lastSyncStatus: 'SUCCESS',
+      lastSyncError: '',
+      lastSyncNewCount: 2,
+    }));
+    vi.mocked(gmailAgentService.saveClientConfig).mockResolvedValue(undefined);
+    vi.mocked(gmailAgentService.startOAuthFlow).mockResolvedValue('https://accounts.google.com/o/oauth2/v2/auth?state=st1');
+    vi.mocked(gmailAgentService.testConnection).mockResolvedValue({
+      connected: true,
+      hasClientConfig: true,
+      usingDriveClient: true,
+      accountEmail: 'imports@company.com',
+      tokenStatus: 'valid',
+    });
+    vi.mocked(gmailAgentService.disconnect).mockResolvedValue(undefined);
+    vi.mocked(gmailAgentService.syncNow).mockResolvedValue({
+      fetchedCount: 1,
+      newEmailsCount: 1,
+      skippedCount: 0,
+      pendingPrepCount: 0,
+      pendingAiCount: 0,
+      processedCount: 1,
+      errorCount: 0,
+      syncedAt: '2026-12-03T10:00:00Z',
+      errors: [],
+    });
+
+    vi.mocked(supplierService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SUP-001',
+          supplierName: 'Acme Logistics Pvt Ltd',
+          shortName: 'ACME',
+          country: 'China',
+          email: '',
+          phone: '',
+          beneficiaryName: '',
+          bankName: '',
+          branch: '',
+          bankAddress: '',
+          accountNo: '',
+          iban: '',
+          swiftCode: '',
+          isActive: true,
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(optionsService.listAll).mockResolvedValue({});
+  });
+
+  function renderPage() {
+    return render(
+      <MemoryRouter>
+        <AuthProvider>
+          <GmailAgentPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it('renders Missing Master Alert with missing Supplier & Part Number for Invoice No, disables Verify & Approve, and enables after Recheck Masters', async () => {
+    const missingSummary = makeSummary({
+      id: 'PRP-MISS-1',
+      approvalStatus: 'NEEDS_MASTER_DATA',
+      resolvedSupplierId: '',
+      resolvedSupplierName: '',
+      extractedSupplier: 'Unregistered Vendor Ltd',
+      invoiceNumber: 'INV-2026-777',
+      hasMissingMasters: true,
+    });
+    const missingDetail = makeDetail({
+      summary: missingSummary,
+      extracted: {
+        ...makeDetail().extracted,
+        supplierName: 'Unregistered Vendor Ltd',
+        invoiceNumber: 'INV-2026-777',
+        lines: [
+          {
+            partNumber: 'PN-999',
+            description: 'Special Sensor',
+            unit: 'PCS',
+            quantity: 10,
+            unitPrice: 45,
+            itemId: '',
+            hsnCode: '',
+            matched: false,
+          },
+        ],
+      },
+      missingMasters: {
+        hasMissing: true,
+        invoiceNumber: 'INV-2026-777',
+        missingSupplier: true,
+        missingSupplierName: 'Unregistered Vendor Ltd',
+        missingParts: [
+          {
+            partNumber: 'PN-999',
+            description: 'Special Sensor',
+            invoiceNumber: 'INV-2026-777',
+          },
+        ],
+        message: 'Create missing masters before approving INV-2026-777',
+      },
+    });
+
+    const clearedSummary = makeSummary({
+      id: 'PRP-MISS-1',
+      approvalStatus: 'PENDING_REVIEW',
+      resolvedSupplierId: 'SUP-001',
+      resolvedSupplierName: 'Acme Logistics Pvt Ltd',
+      extractedSupplier: 'Unregistered Vendor Ltd',
+      invoiceNumber: 'INV-2026-777',
+      hasMissingMasters: false,
+    });
+    const clearedDetail = makeDetail({
+      summary: clearedSummary,
+      extracted: {
+        ...makeDetail().extracted,
+        invoiceNumber: 'INV-2026-777',
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals)
+      .mockResolvedValueOnce([missingSummary])
+      .mockResolvedValue([clearedSummary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValueOnce(missingDetail);
+    vi.mocked(gmailAgentService.recheckMasters).mockResolvedValueOnce(clearedDetail);
+
+    renderPage();
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(/Missing Master Data/i)).toBeInTheDocument();
+    expect(within(alert).getByText(/Unregistered Vendor Ltd/)).toBeInTheDocument();
+    expect(within(alert).getByText(/PN-999/)).toBeInTheDocument();
+    expect(within(alert).getByText(/INV-2026-777/)).toBeInTheDocument();
+
+    const suppliersLink = within(alert).getByRole('link', { name: /Suppliers/i });
+    expect(suppliersLink).toHaveAttribute('href', '/suppliers');
+    const itemsLink = within(alert).getByRole('link', { name: /Item Master/i });
+    expect(itemsLink).toHaveAttribute('href', '/items');
+
+    const approveBtn = screen.getByRole('button', { name: /Verify & Approve/i });
+    expect(approveBtn).toBeDisabled();
+
+    fireEvent.click(within(alert).getByRole('button', { name: /Recheck Masters/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.recheckMasters).toHaveBeenCalledWith('PRP-MISS-1');
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Missing Master Data/i)).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Verify & Approve/i })).toBeEnabled();
+  });
+
+  it('displays Item Master HSN with "From Item Master — Invoice HSN ignored" notice and Draft invoice indicator', async () => {
+    const summary = makeSummary({ id: 'PRP-HSN-1' });
+    const detail = makeDetail({ summary });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(detail);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/From Item Master — Invoice HSN ignored/i).length).toBeGreaterThan(0);
+    });
+    expect(screen.getByText('85423100')).toBeInTheDocument();
+    expect(screen.getByText(/saves as Draft/i)).toBeInTheDocument();
+  });
+
+  it('renders diff checkboxes on UPDATE_SHIPMENT proposal and submits selected fields plus Draft invoice flag to approveProposal', async () => {
+    const updateSummary = makeSummary({
+      id: 'PRP-UPD-1',
+      proposalAction: 'UPDATE_SHIPMENT',
+      docCategory: 'BL_DETAILS',
+      matchedShipmentId: 'SHP-042',
+      matchReason: 'Matched by Invoice Number INV-2026-099',
+    });
+    const updateDetail = makeDetail({
+      summary: updateSummary,
+      diff: {
+        matchedShipmentId: 'SHP-042',
+        matchedInvoiceNumber: 'INV-2026-099',
+        matchedBlAwbNumber: 'OLD-BL-1',
+        matchedSupplierId: 'SUP-001',
+        matchedSupplierName: 'Acme Logistics Pvt Ltd',
+        fields: [
+          {
+            field: 'vesselName',
+            label: 'Vessel Name',
+            oldValue: 'MV OLD',
+            newValue: 'MSC AURORA',
+            selected: true,
+          },
+          {
+            field: 'revisedEta',
+            label: 'Revised ETA',
+            oldValue: '2026-12-15',
+            newValue: '2026-12-22',
+            selected: true,
+          },
+        ],
+        addContainers: [{ containerNumber: 'MSCU1234567', containerSizeType: '40FT' }],
+        invoiceAction: 'ADD_INVOICE',
+        invoiceAlreadyExists: false,
+        existingInvoiceId: '',
+        existingInvoiceStatus: '',
+        blockedReason: '',
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([updateSummary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(updateDetail);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Matched Shipment: SHP-042/i)).toBeInTheDocument();
+    });
+
+    const vesselCheckbox = screen.getByRole('checkbox', { name: /Vessel Name/i });
+    const etaCheckbox = screen.getByRole('checkbox', { name: /Revised ETA/i });
+    expect(vesselCheckbox).toBeChecked();
+    expect(etaCheckbox).toBeChecked();
+
+    fireEvent.click(etaCheckbox);
+    expect(etaCheckbox).not.toBeChecked();
+
+    const draftCheckbox = screen.getByRole('checkbox', { name: /Create Draft Invoice/i });
+    expect(draftCheckbox).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify & Approve/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.approveProposal).toHaveBeenCalledTimes(1);
+    });
+
+    const submitted = vi.mocked(gmailAgentService.approveProposal).mock.calls[0]?.[0];
+    expect(submitted).toBeDefined();
+    expect(submitted!.proposalId).toBe('PRP-UPD-1');
+    expect(submitted!.selectedDiffFields).toEqual(['vesselName']);
+    expect(submitted!.createDraftInvoice).toBe(true);
+    expect(submitted!.supplierId).toBe('SUP-001');
+  });
+
+  it('restricts OAuth, sender, and polling edits in Settings drawer when user lacks backup.settings', async () => {
+    vi.mocked(securityService.getMySession).mockResolvedValue({
+      sessionId: 's2',
+      userId: 'u2',
+      username: 'operator',
+      role: 'operator',
+      permissions: ['data.read', 'data.write'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Connected: imports@company.com/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Settings/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Manager\+ permission \(backup\.settings\) required/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Reuse Google Drive OAuth Client/i)).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Test Connection/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Disconnect/i })).toBeDisabled();
+    expect(within(dialog).getByPlaceholderText(/Add sender email or @domain\.com/i)).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Save Settings/i })).toBeDisabled();
+  });
+
+  it('allows Manager+ users to manage sender chips, polling settings, and start Gmail OAuth', async () => {
+    vi.mocked(gmailAgentService.getOAuthStatus).mockResolvedValue({
+      connected: false,
+      hasClientConfig: true,
+      usingDriveClient: true,
+      tokenStatus: 'disconnected',
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Not Connected/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Settings/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    const senderInput = within(dialog).getByPlaceholderText(/Add sender email or @domain\.com/i);
+    fireEvent.change(senderInput, { target: { value: '@forwarder.com' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Add$/i }));
+
+    expect(within(dialog).getByRole('button', { name: 'Remove @forwarder.com' })).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Lookback Days/i), { target: { value: '14' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Settings/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.saveConfig).toHaveBeenCalledWith({
+        enabled: true,
+        reuseDriveOAuthClient: true,
+        allowedSenders: ['ops@company.com', '@forwarder.com'],
+        pollingIntervalMinutes: 15,
+        lookbackDays: 14,
+      });
+    });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Connect Gmail/i }));
+    await waitFor(() => {
+      expect(gmailAgentService.startOAuthFlow).toHaveBeenCalledTimes(1);
+      expect(openExternalURL).toHaveBeenCalledWith(
+        'https://accounts.google.com/o/oauth2/v2/auth?state=st1',
+      );
+    });
+  });
+
+  it('displays Frozen / Reconciled BOE warning banner, disables Verify & Approve, and previews UNSUPPORTED .xls attachments', async () => {
+    const blockedSummary = makeSummary({
+      id: 'PRP-FRZ-1',
+      proposalAction: 'UPDATE_SHIPMENT',
+      matchedShipmentId: 'SHP-FROZEN',
+      blockedReason: 'Shipment SHP-FROZEN is frozen or linked to a finalized BOE.',
+    });
+    const blockedDetail = makeDetail({
+      summary: blockedSummary,
+      diff: {
+        matchedShipmentId: 'SHP-FROZEN',
+        matchedInvoiceNumber: 'INV-2026-099',
+        matchedBlAwbNumber: 'BL-998877',
+        matchedSupplierId: 'SUP-001',
+        matchedSupplierName: 'Acme Logistics Pvt Ltd',
+        fields: [],
+        addContainers: [],
+        invoiceAction: 'NONE',
+        invoiceAlreadyExists: true,
+        existingInvoiceId: 'INV-009',
+        existingInvoiceStatus: 'Finalized',
+        blockedReason: 'Shipment SHP-FROZEN is frozen or linked to a finalized BOE.',
+      },
+      attachments: [
+        {
+          id: 'ATT-XLS-1',
+          emailId: 'EML-101',
+          filename: 'legacy_packing.xls',
+          mimeType: 'application/vnd.ms-excel',
+          sizeBytes: 12000,
+          prepStatus: 'UNSUPPORTED',
+          prepError: 'Legacy .xls binary format is unsupported',
+          hasPayload: true,
+          createdAt: '2026-12-03T08:01:00Z',
+        },
+      ],
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([blockedSummary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(blockedDetail);
+    vi.mocked(gmailAgentService.getAttachmentPayload).mockResolvedValue({
+      id: 'ATT-XLS-1',
+      emailId: 'EML-101',
+      filename: 'legacy_packing.xls',
+      mimeType: 'application/vnd.ms-excel',
+      sizeBytes: 12000,
+      base64Data: '',
+      prepStatus: 'UNSUPPORTED',
+      prepError: 'Legacy .xls binary format is unsupported',
+    });
+
+    renderPage();
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(/Shipment Protected/i)).toBeInTheDocument();
+    expect(
+      within(alert).getByText(/Shipment SHP-FROZEN is frozen or linked to a finalized BOE\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Verify & Approve/i })).toBeDisabled();
+
+    const attachmentsTab = screen.getByRole('tab', { name: /Attachments/i });
+    fireEvent.mouseDown(attachmentsTab, { button: 0 });
+    fireEvent.click(attachmentsTab);
+    const previewBtn = await screen.findByRole('button', { name: /Preview/i });
+    fireEvent.click(previewBtn);
+
+    await waitFor(() => {
+      expect(gmailAgentService.getAttachmentPayload).toHaveBeenCalledWith('ATT-XLS-1');
+    });
+    expect(await screen.findByText(/Preview: legacy_packing\.xls/i)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Legacy \.xls binary format is unsupported/i).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('supports Reject with reason and Ignore actions', async () => {
+    const summary = makeSummary({ id: 'PRP-ACT-1' });
+    const detail = makeDetail({ summary });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(detail);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Reject$/i })).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Reject$/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/Optional rejection reason/i), {
+      target: { value: 'Duplicate forwarded email' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Reject/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.rejectProposal).toHaveBeenCalledWith(
+        'PRP-ACT-1',
+        'Duplicate forwarded email',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Ignore$/i }));
+    await waitFor(() => {
+      expect(gmailAgentService.ignoreProposal).toHaveBeenCalledWith('PRP-ACT-1');
+    });
   });
 });
