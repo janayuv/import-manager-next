@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
 	"github.com/janayuv/import-manager-next/backend/database/connection"
@@ -332,9 +335,12 @@ func TestOAuthFlowTokenExchangeRefreshIsolationAndDisconnect(t *testing.T) {
 		t.Fatalf("expected non-empty state in authURL")
 	}
 
-	// Verify state mismatch is rejected.
-	if _, err := env.svc.CompleteOAuthCode("mock-code", "wrong-state"); err == nil {
-		t.Fatalf("expected state mismatch error")
+	// Verify state mismatch and empty state are both rejected when StartOAuthFlow set pendingState.
+	if _, err := env.svc.CompleteOAuthCode("mock-code", ""); err == nil || !strings.Contains(err.Error(), "state mismatch") {
+		t.Fatalf("expected state mismatch error for empty state after StartOAuthFlow, got %v", err)
+	}
+	if _, err := env.svc.CompleteOAuthCode("mock-code", "wrong-state"); err == nil || !strings.Contains(err.Error(), "state mismatch") {
+		t.Fatalf("expected state mismatch error for wrong state, got %v", err)
 	}
 
 	// Complete via loopback HTTP callback!
@@ -435,5 +441,106 @@ func TestOAuthFlowTokenExchangeRefreshIsolationAndDisconnect(t *testing.T) {
 	bodyStr := string(buf[:n])
 	if errResp.StatusCode != http.StatusBadRequest || strings.Contains(bodyStr, "<script>") || !strings.Contains(bodyStr, "&lt;script&gt;") {
 		t.Fatalf("expected escaped HTML error output, got status=%d body=%s", errResp.StatusCode, bodyStr)
+	}
+}
+
+func TestOAuthLoopbackAbortsOnMidFlightCompanySwitch(t *testing.T) {
+	env := setupGmailEnv(t)
+
+	tokenStarted := make(chan struct{})
+	releaseToken := make(chan struct{})
+	var once sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			once.Do(func() { close(tokenStarted) })
+			<-releaseToken
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "comp-a-inflight-access-token",
+				"refresh_token": "comp-a-inflight-refresh-token",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "imports-a@company.com"})
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	env.svc.AuthBaseURL = srv.URL + "/auth"
+	env.svc.TokenURL = srv.URL + "/token"
+	env.svc.APIBaseURL = srv.URL
+	callbackURI := freeLocalCallbackURI(t)
+	env.svc.RedirectURI = callbackURI
+
+	if err := env.svc.SaveClientConfig(models.GmailOAuthClientInput{
+		ClientID:     "gmail-client-a",
+		ClientSecret: "gmail-secret-a",
+	}); err != nil {
+		t.Fatalf("SaveClientConfig failed: %v", err)
+	}
+
+	authURL, err := env.svc.StartOAuthFlow()
+	if err != nil {
+		t.Fatalf("StartOAuthFlow failed: %v", err)
+	}
+	parsedAuth, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("parse authURL: %v", err)
+	}
+	state := parsedAuth.Query().Get("state")
+
+	type callbackResult struct {
+		status int
+		body   string
+		err    error
+	}
+	cbDone := make(chan callbackResult, 1)
+	go func() {
+		resp, reqErr := http.Get(callbackURI + "?code=slow-code&state=" + url.QueryEscape(state))
+		if reqErr != nil {
+			cbDone <- callbackResult{err: reqErr}
+			return
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		cbDone <- callbackResult{status: resp.StatusCode, body: string(raw)}
+	}()
+
+	select {
+	case <-tokenStarted:
+	case <-time.After(5 * time.Second):
+		close(releaseToken)
+		t.Fatalf("timed out waiting for token exchange to start")
+	}
+
+	// Switch active company mid-flight while /token exchange is blocked > 500ms.
+	_, dbB := openCompanyDB(t, "comp_b_race", env.dbKey)
+	env.svc.SetDB(dbB, "comp_b")
+	env.sec.SetDB(dbB)
+
+	close(releaseToken)
+
+	res := <-cbDone
+	if res.err != nil {
+		t.Fatalf("loopback HTTP call failed: %v", res.err)
+	}
+	if res.status != http.StatusBadRequest || !strings.Contains(res.body, "active company changed") {
+		t.Fatalf("expected 400 abort mentioning active company changed, got status=%d body=%s", res.status, res.body)
+	}
+
+	// Neither comp_b nor comp_a may receive tokens from the aborted cross-company exchange.
+	if _, err := env.secrets.GetSecret(crypto.GmailOAuthTokensAccountPrefix + "comp_b"); !errors.Is(err, crypto.ErrSecretNotFound) {
+		t.Fatalf("expected no tokens written to comp_b, got err=%v", err)
+	}
+	if _, err := env.secrets.GetSecret(crypto.GmailOAuthTokensAccountPrefix + "comp_a"); !errors.Is(err, crypto.ErrSecretNotFound) {
+		t.Fatalf("expected no tokens written to comp_a after mid-flight abort, got err=%v", err)
+	}
+	stB, err := env.svc.GetOAuthStatus()
+	if err != nil || stB.Connected || stB.TokenStatus != "disconnected" {
+		t.Fatalf("expected comp_b disconnected, got %+v err=%v", stB, err)
 	}
 }

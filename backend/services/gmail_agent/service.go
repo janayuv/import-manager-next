@@ -141,8 +141,11 @@ func normalizeAllowedSenders(senders []string) []string {
 }
 
 func (s *Service) loadConfigUnlocked() (models.GmailAgentConfig, error) {
+	return loadConfigFromDB(s.activeDB())
+}
+
+func loadConfigFromDB(db *sql.DB) (models.GmailAgentConfig, error) {
 	cfg := defaultConfig()
-	db := s.activeDB()
 	if db == nil {
 		return cfg, nil
 	}

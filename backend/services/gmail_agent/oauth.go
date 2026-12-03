@@ -3,6 +3,7 @@ package gmail_agent
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,12 +41,19 @@ type storedTokens struct {
 	Email        string `json:"email"`
 }
 
-func (s *Service) clientAccountKey() string {
-	return crypto.GmailOAuthClientAccountPrefix + s.activeCompanyID()
+type oauthFlowScope struct {
+	companyID   string
+	db          *sql.DB
+	userID      string
+	redirectURI string
 }
 
-func (s *Service) tokensAccountKey() string {
-	return crypto.GmailOAuthTokensAccountPrefix + s.activeCompanyID()
+func clientAccountKeyFor(companyID string) string {
+	return crypto.GmailOAuthClientAccountPrefix + companyID
+}
+
+func tokensAccountKeyFor(companyID string) string {
+	return crypto.GmailOAuthTokensAccountPrefix + companyID
 }
 
 // SaveClientConfig persists per-company Gmail OAuth2 desktop client credentials in Credential Manager.
@@ -69,11 +77,12 @@ func (s *Service) SaveClientConfig(in models.GmailOAuthClientInput) error {
 	if err != nil {
 		return gmailErr("marshal client config", err)
 	}
-	if err := s.secrets.SetSecret(s.clientAccountKey(), string(raw)); err != nil {
+	companyID := s.activeCompanyID()
+	if err := s.secrets.SetSecret(clientAccountKeyFor(companyID), string(raw)); err != nil {
 		return gmailErr("save client config", err)
 	}
 	if s.audit != nil {
-		_ = s.audit.RecordTableAudit("gmail_agent", "client_config", "UPSERT", sess.UserID, nil, map[string]string{"companyId": s.activeCompanyID(), "configured": "true"}, nil)
+		_ = s.audit.RecordTableAudit("gmail_agent", "client_config", "UPSERT", sess.UserID, nil, map[string]string{"companyId": companyID, "configured": "true"}, nil)
 	}
 	return nil
 }
@@ -83,18 +92,18 @@ func (s *Service) GetOAuthStatus() (models.GmailOAuthStatus, error) {
 	if _, err := s.security.RequireAnyPermission(security.PermDataRead, security.PermBackupSettings); err != nil {
 		return models.GmailOAuthStatus{}, err
 	}
-	return s.getOAuthStatusUnlocked(), nil
+	return s.getOAuthStatusUnlocked(s.activeDB(), s.activeCompanyID()), nil
 }
 
-func (s *Service) getOAuthStatusUnlocked() models.GmailOAuthStatus {
+func (s *Service) getOAuthStatusUnlocked(db *sql.DB, companyID string) models.GmailOAuthStatus {
 	status := models.GmailOAuthStatus{
 		TokenStatus: "disconnected",
 	}
-	if _, usingDrive, err := s.loadClientConfig(); err == nil {
+	if _, usingDrive, err := s.loadClientConfigFor(db, companyID); err == nil {
 		status.HasClientConfig = true
 		status.UsingDriveClient = usingDrive
 	}
-	if tok, err := s.loadTokens(); err == nil && tok.AccessToken != "" {
+	if tok, err := s.loadTokensFor(companyID); err == nil && tok.AccessToken != "" {
 		status.Connected = true
 		status.AccountEmail = tok.Email
 		status.TokenExpiry = tok.Expiry
@@ -126,10 +135,20 @@ func computeTokenStatus(tok storedTokens) string {
 
 // StartOAuthFlow generates the Google OAuth2 consent URL and starts a single-shot loopback listener.
 func (s *Service) StartOAuthFlow() (string, error) {
-	if _, err := s.security.RequirePermission(security.PermBackupSettings); err != nil {
+	sess, err := s.security.RequirePermission(security.PermBackupSettings)
+	if err != nil {
 		return "", err
 	}
-	cfg, _, err := s.loadClientConfig()
+	s.mu.Lock()
+	db := s.db
+	companyID := s.companyID
+	if companyID == "" {
+		companyID = defaultCompanyID
+	}
+	redirectURI := s.RedirectURI
+	s.mu.Unlock()
+
+	cfg, _, err := s.loadClientConfigFor(db, companyID)
 	if err != nil {
 		return "", err
 	}
@@ -143,18 +162,32 @@ func (s *Service) StartOAuthFlow() (string, error) {
 	s.closeActiveOAuthListener()
 
 	s.mu.Lock()
+	curCompanyID := s.companyID
+	if curCompanyID == "" {
+		curCompanyID = defaultCompanyID
+	}
+	if curCompanyID != companyID {
+		s.mu.Unlock()
+		return "", gmailErr("active company changed while starting OAuth flow; please retry", nil)
+	}
 	s.pendingState = state
 	s.mu.Unlock()
 
-	authURL := s.buildAuthorizeURL(cfg.ClientID, s.RedirectURI, state)
+	authURL := s.buildAuthorizeURL(cfg.ClientID, redirectURI, state)
 
-	parsedRedirect, err := url.Parse(s.RedirectURI)
+	parsedRedirect, err := url.Parse(redirectURI)
 	if err == nil && parsedRedirect.Host != "" {
 		ln, listenErr := net.Listen("tcp", parsedRedirect.Host)
 		if listenErr != nil {
 			return "", gmailErr(fmt.Sprintf("OAuth loopback listener could not bind to %s (port may be in use)", parsedRedirect.Host), listenErr)
 		}
-		srv, mux := s.newLoopbackServer(state)
+		flow := oauthFlowScope{
+			companyID:   companyID,
+			db:          db,
+			userID:      sess.UserID,
+			redirectURI: redirectURI,
+		}
+		srv, mux := s.newLoopbackServer(state, flow)
 		s.mu.Lock()
 		s.oauthLn = ln
 		s.oauthSrv = srv
@@ -193,7 +226,7 @@ func (s *Service) buildAuthorizeURL(clientID, redirectURI, state string) string 
 	return s.AuthBaseURL + "?" + q.Encode()
 }
 
-func (s *Service) newLoopbackServer(expectedState string) (*http.Server, *http.ServeMux) {
+func (s *Service) newLoopbackServer(expectedState string, flow oauthFlowScope) (*http.Server, *http.ServeMux) {
 	mux := http.NewServeMux()
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
@@ -219,7 +252,7 @@ func (s *Service) newLoopbackServer(expectedState string) (*http.Server, *http.S
 			http.Error(w, "Invalid OAuth callback state or missing authorization code", http.StatusBadRequest)
 			return
 		}
-		if err := s.exchangeCodeAndPersist(r.Context(), code); err != nil {
+		if err := s.exchangeCodeAndPersist(r.Context(), code, flow); err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Failed</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#ef4444}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>Authorization Incomplete</h2><p>%s</p><p>Please return to Import Manager and try again.</p></div></body></html>`, html.EscapeString(err.Error())))
@@ -230,6 +263,9 @@ func (s *Service) newLoopbackServer(expectedState string) (*http.Server, *http.S
 			s.pendingState = ""
 		}
 		s.mu.Unlock()
+		if s.audit != nil && flow.userID != "" && s.activeCompanyID() == flow.companyID {
+			_ = s.audit.RecordTableAudit("gmail_agent", "oauth", "CONNECT", flow.userID, nil, map[string]string{"companyId": flow.companyID, "connected": "true"}, nil)
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connected to Gmail</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;padding:3rem;text-align:center}h2{color:#22c55e}.box{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:2rem;max-width:520px;margin:2rem auto;line-height:1.6}</style></head><body><div class="box"><h2>✓ Gmail Connected!</h2><p>Your Gmail account has been linked to Import Manager (read-only) for this company.</p><p style="color:#94a3b8">You may close this browser tab and return to Import Manager.</p></div></body></html>`)
 	})
@@ -267,23 +303,36 @@ func (s *Service) CompleteOAuthCode(code, state string) (models.GmailOAuthStatus
 	}
 	s.mu.Lock()
 	expected := s.pendingState
-	if expected != "" && state != "" && state != expected {
+	if expected != "" && state != expected {
 		s.mu.Unlock()
 		return models.GmailOAuthStatus{}, gmailErr("state mismatch during OAuth exchange", nil)
 	}
 	s.pendingState = ""
+	db := s.db
+	companyID := s.companyID
+	if companyID == "" {
+		companyID = defaultCompanyID
+	}
+	redirectURI := s.RedirectURI
 	s.mu.Unlock()
 	s.closeActiveOAuthListener()
 
+	flow := oauthFlowScope{
+		companyID:   companyID,
+		db:          db,
+		userID:      sess.UserID,
+		redirectURI: redirectURI,
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.exchangeCodeAndPersist(ctx, code); err != nil {
+	if err := s.exchangeCodeAndPersist(ctx, code, flow); err != nil {
 		return models.GmailOAuthStatus{}, err
 	}
-	if s.audit != nil {
-		_ = s.audit.RecordTableAudit("gmail_agent", "oauth", "CONNECT", sess.UserID, nil, map[string]string{"companyId": s.activeCompanyID(), "connected": "true"}, nil)
+	if s.audit != nil && s.activeCompanyID() == companyID {
+		_ = s.audit.RecordTableAudit("gmail_agent", "oauth", "CONNECT", sess.UserID, nil, map[string]string{"companyId": companyID, "connected": "true"}, nil)
 	}
-	return s.getOAuthStatusUnlocked(), nil
+	return s.getOAuthStatusUnlocked(db, companyID), nil
 }
 
 // TestConnection verifies token validity (refreshing proactively or on HTTP 401) against Google userinfo.
@@ -293,12 +342,14 @@ func (s *Service) TestConnection() (models.GmailOAuthStatus, error) {
 	if _, err := s.security.RequirePermission(security.PermBackupSettings); err != nil {
 		return models.GmailOAuthStatus{}, err
 	}
-	tok, err := s.ensureValidAccessToken(ctx)
+	db := s.activeDB()
+	companyID := s.activeCompanyID()
+	tok, err := s.ensureValidAccessTokenFor(ctx, db, companyID)
 	if err != nil {
 		return models.GmailOAuthStatus{}, err
 	}
 
-	resp, updatedTok, err := s.doAuthorized(ctx, tok, func(accessToken string) (*http.Request, error) {
+	resp, updatedTok, err := s.doAuthorizedFor(ctx, db, companyID, tok, func(accessToken string) (*http.Request, error) {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, s.APIBaseURL+"/oauth2/v2/userinfo", nil)
 		if reqErr != nil {
 			return nil, gmailErr("build userinfo request", reqErr)
@@ -321,10 +372,10 @@ func (s *Service) TestConnection() (models.GmailOAuthStatus, error) {
 	}
 	if err := json.Unmarshal(body, &info); err == nil && info.Email != "" && info.Email != updatedTok.Email {
 		updatedTok.Email = info.Email
-		_ = s.saveTokens(updatedTok)
+		_ = s.saveTokensForActiveCompany(companyID, updatedTok)
 	}
 
-	st := s.getOAuthStatusUnlocked()
+	st := s.getOAuthStatusUnlocked(db, companyID)
 	st.Message = "Gmail OAuth connection verified"
 	return st, nil
 }
@@ -339,29 +390,38 @@ func (s *Service) Disconnect() error {
 		return gmailErr("credential store unavailable", nil)
 	}
 	s.closeActiveOAuthListener()
-	if err := s.secrets.DeleteSecret(s.tokensAccountKey()); err != nil {
+	companyID := s.activeCompanyID()
+	if err := s.secrets.DeleteSecret(tokensAccountKeyFor(companyID)); err != nil {
 		return gmailErr("disconnect account", err)
 	}
 	if s.audit != nil {
-		_ = s.audit.RecordTableAudit("gmail_agent", "oauth", "DISCONNECT", sess.UserID, nil, map[string]string{"companyId": s.activeCompanyID()}, nil)
+		_ = s.audit.RecordTableAudit("gmail_agent", "oauth", "DISCONNECT", sess.UserID, nil, map[string]string{"companyId": companyID}, nil)
 	}
 	return nil
 }
 
-func (s *Service) exchangeCodeAndPersist(ctx context.Context, code string) error {
+func (s *Service) exchangeCodeAndPersist(ctx context.Context, code string, flow oauthFlowScope) error {
 	if strings.TrimSpace(code) == "" {
 		return gmailErr("authorization code is required", nil)
 	}
-	cfg, _, err := s.loadClientConfig()
+	if s.activeCompanyID() != flow.companyID {
+		return gmailErr("active company changed during OAuth exchange; please retry", nil)
+	}
+	cfg, _, err := s.loadClientConfigFor(flow.db, flow.companyID)
 	if err != nil {
 		return err
+	}
+
+	redirectURI := flow.redirectURI
+	if redirectURI == "" {
+		redirectURI = s.RedirectURI
 	}
 
 	form := url.Values{}
 	form.Set("code", code)
 	form.Set("client_id", cfg.ClientID)
 	form.Set("client_secret", cfg.ClientSecret)
-	form.Set("redirect_uri", s.RedirectURI)
+	form.Set("redirect_uri", redirectURI)
 	form.Set("grant_type", "authorization_code")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.TokenURL, strings.NewReader(form.Encode()))
@@ -404,14 +464,14 @@ func (s *Service) exchangeCodeAndPersist(ctx context.Context, code string) error
 		Expiry:       expiry,
 	}
 	if tok.RefreshToken == "" {
-		if prevTok, prevErr := s.loadTokens(); prevErr == nil && prevTok.RefreshToken != "" {
+		if prevTok, prevErr := s.loadTokensFor(flow.companyID); prevErr == nil && prevTok.RefreshToken != "" {
 			tok.RefreshToken = prevTok.RefreshToken
 		}
 	}
 	if email, err := s.fetchUserEmail(ctx, tok.AccessToken); err == nil {
 		tok.Email = email
 	}
-	return s.saveTokens(tok)
+	return s.saveTokensForActiveCompany(flow.companyID, tok)
 }
 
 func (s *Service) fetchUserEmail(ctx context.Context, accessToken string) (string, error) {
@@ -438,7 +498,11 @@ func (s *Service) fetchUserEmail(ctx context.Context, accessToken string) (strin
 }
 
 func (s *Service) ensureValidAccessToken(ctx context.Context) (storedTokens, error) {
-	tok, err := s.loadTokens()
+	return s.ensureValidAccessTokenFor(ctx, s.activeDB(), s.activeCompanyID())
+}
+
+func (s *Service) ensureValidAccessTokenFor(ctx context.Context, db *sql.DB, companyID string) (storedTokens, error) {
+	tok, err := s.loadTokensFor(companyID)
 	if err != nil {
 		return storedTokens{}, err
 	}
@@ -457,14 +521,17 @@ func (s *Service) ensureValidAccessToken(ctx context.Context) (storedTokens, err
 		}
 		return tok, nil
 	}
-	return s.refreshAccessToken(ctx, tok)
+	return s.refreshAccessTokenFor(ctx, db, companyID, tok)
 }
 
-func (s *Service) refreshAccessToken(ctx context.Context, tok storedTokens) (storedTokens, error) {
+func (s *Service) refreshAccessTokenFor(ctx context.Context, db *sql.DB, companyID string, tok storedTokens) (storedTokens, error) {
 	if tok.RefreshToken == "" {
 		return storedTokens{}, gmailErr("Google session expired or unauthorized and no refresh token is available. Please Disconnect and re-connect", nil)
 	}
-	cfg, _, err := s.loadClientConfig()
+	if s.activeCompanyID() != companyID {
+		return storedTokens{}, gmailErr("active company changed during token refresh; please retry", nil)
+	}
+	cfg, _, err := s.loadClientConfigFor(db, companyID)
 	if err != nil {
 		return storedTokens{}, err
 	}
@@ -507,7 +574,7 @@ func (s *Service) refreshAccessToken(ctx context.Context, tok storedTokens) (sto
 		tok.RefreshToken = parsed.RefreshToken
 	}
 	tok.Expiry = time.Now().UTC().Add(time.Duration(max(parsed.ExpiresIn, 3600)) * time.Second).Format(time.RFC3339)
-	if err := s.saveTokens(tok); err != nil {
+	if err := s.saveTokensForActiveCompany(companyID, tok); err != nil {
 		return storedTokens{}, err
 	}
 	return tok, nil
@@ -515,6 +582,10 @@ func (s *Service) refreshAccessToken(ctx context.Context, tok storedTokens) (sto
 
 // doAuthorized executes an HTTP request and retries once with a refreshed token on HTTP 401.
 func (s *Service) doAuthorized(ctx context.Context, tok storedTokens, makeReq func(accessToken string) (*http.Request, error)) (*http.Response, storedTokens, error) {
+	return s.doAuthorizedFor(ctx, s.activeDB(), s.activeCompanyID(), tok, makeReq)
+}
+
+func (s *Service) doAuthorizedFor(ctx context.Context, db *sql.DB, companyID string, tok storedTokens, makeReq func(accessToken string) (*http.Request, error)) (*http.Response, storedTokens, error) {
 	req, err := makeReq(tok.AccessToken)
 	if err != nil {
 		return nil, tok, err
@@ -525,7 +596,7 @@ func (s *Service) doAuthorized(ctx context.Context, tok storedTokens, makeReq fu
 	}
 	if resp.StatusCode == http.StatusUnauthorized && tok.RefreshToken != "" {
 		_ = resp.Body.Close()
-		refreshed, rErr := s.refreshAccessToken(ctx, tok)
+		refreshed, rErr := s.refreshAccessTokenFor(ctx, db, companyID, tok)
 		if rErr != nil {
 			return nil, tok, rErr
 		}
@@ -542,11 +613,11 @@ func (s *Service) doAuthorized(ctx context.Context, tok storedTokens, makeReq fu
 	return resp, tok, nil
 }
 
-func (s *Service) loadClientConfig() (oauthClientConfig, bool, error) {
+func (s *Service) loadClientConfigFor(db *sql.DB, companyID string) (oauthClientConfig, bool, error) {
 	if s.secrets == nil {
 		return oauthClientConfig{}, false, gmailErr("credential store unavailable", nil)
 	}
-	raw, err := s.secrets.GetSecret(s.clientAccountKey())
+	raw, err := s.secrets.GetSecret(clientAccountKeyFor(companyID))
 	if err == nil {
 		var cfg oauthClientConfig
 		if uErr := json.Unmarshal([]byte(raw), &cfg); uErr != nil {
@@ -559,7 +630,7 @@ func (s *Service) loadClientConfig() (oauthClientConfig, bool, error) {
 		return oauthClientConfig{}, false, gmailErr("read client config", err)
 	}
 
-	appCfg, cfgErr := s.loadConfigUnlocked()
+	appCfg, cfgErr := loadConfigFromDB(db)
 	if cfgErr == nil && appCfg.ReuseDriveOAuthClient {
 		driveRaw, dErr := s.secrets.GetSecret(crypto.GoogleDriveOAuthClientAccount)
 		if dErr == nil {
@@ -578,11 +649,11 @@ func (s *Service) loadClientConfig() (oauthClientConfig, bool, error) {
 	return oauthClientConfig{}, false, gmailErr("Gmail OAuth client credentials not configured", nil)
 }
 
-func (s *Service) loadTokens() (storedTokens, error) {
+func (s *Service) loadTokensFor(companyID string) (storedTokens, error) {
 	if s.secrets == nil {
 		return storedTokens{}, gmailErr("credential store unavailable", nil)
 	}
-	raw, err := s.secrets.GetSecret(s.tokensAccountKey())
+	raw, err := s.secrets.GetSecret(tokensAccountKeyFor(companyID))
 	if err != nil {
 		if errors.Is(err, crypto.ErrSecretNotFound) {
 			return storedTokens{}, gmailErr("Gmail account is not connected", nil)
@@ -596,7 +667,7 @@ func (s *Service) loadTokens() (storedTokens, error) {
 	return tok, nil
 }
 
-func (s *Service) saveTokens(tok storedTokens) error {
+func (s *Service) saveTokensForActiveCompany(expectedCompanyID string, tok storedTokens) error {
 	if s.secrets == nil {
 		return gmailErr("credential store unavailable", nil)
 	}
@@ -604,7 +675,16 @@ func (s *Service) saveTokens(tok storedTokens) error {
 	if err != nil {
 		return gmailErr("encode OAuth tokens", err)
 	}
-	if err := s.secrets.SetSecret(s.tokensAccountKey(), string(raw)); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	curCompanyID := s.companyID
+	if curCompanyID == "" {
+		curCompanyID = defaultCompanyID
+	}
+	if curCompanyID != expectedCompanyID {
+		return gmailErr("active company changed during OAuth exchange; please retry", nil)
+	}
+	if err := s.secrets.SetSecret(tokensAccountKeyFor(expectedCompanyID), string(raw)); err != nil {
 		return gmailErr("persist OAuth tokens", err)
 	}
 	return nil
