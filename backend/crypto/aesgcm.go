@@ -16,6 +16,7 @@ import (
 const (
 	BackupMagicV2      = "IMBK2"
 	BackupMagicV1      = "IMBK1"
+	bytesGCMMagicV1    = "IMGCM1"
 	backupSaltLen      = 16
 	backupNonceLen     = 12
 	backupKeyLen       = 32
@@ -133,4 +134,81 @@ func VerifyFileSidecarSHA256(targetPath string) (string, error) {
 		return actual, fmt.Errorf("backup checksum mismatch: expected=%s actual=%s", expected, actual)
 	}
 	return actual, nil
+}
+
+func deriveAES256Key(keyMaterial []byte) ([]byte, error) {
+	if len(keyMaterial) == 0 {
+		return nil, errors.New("key material is required")
+	}
+	if len(keyMaterial) == backupKeyLen {
+		key := make([]byte, backupKeyLen)
+		copy(key, keyMaterial)
+		return key, nil
+	}
+	sum := sha256.Sum256(keyMaterial)
+	return sum[:], nil
+}
+
+// EncryptBytesAESGCM encrypts arbitrary bytes using AES-256-GCM with a random 12-byte nonce
+// and a versioned header ("IMGCM1"), deriving a 32-byte key from keyMaterial.
+func EncryptBytesAESGCM(plaintext, keyMaterial []byte) ([]byte, error) {
+	key, err := deriveAES256Key(keyMaterial)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("init aes cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("init aes-gcm: %w", err)
+	}
+	nonce := make([]byte, backupNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generate nonce: %w", err)
+	}
+
+	ciphertext := gcm.Seal(nil, nonce, plaintext, []byte(bytesGCMMagicV1))
+	out := make([]byte, 0, len(bytesGCMMagicV1)+backupNonceLen+len(ciphertext))
+	out = append(out, []byte(bytesGCMMagicV1)...)
+	out = append(out, nonce...)
+	out = append(out, ciphertext...)
+	return out, nil
+}
+
+// DecryptBytesAESGCM decrypts a versioned AES-256-GCM blob created by EncryptBytesAESGCM.
+func DecryptBytesAESGCM(blob, keyMaterial []byte) ([]byte, error) {
+	key, err := deriveAES256Key(keyMaterial)
+	if err != nil {
+		return nil, err
+	}
+	headerLen := len(bytesGCMMagicV1)
+	minLen := headerLen + backupNonceLen + 16
+	if len(blob) < minLen {
+		return nil, errors.New("encrypted payload truncated or invalid")
+	}
+	if string(blob[:headerLen]) != bytesGCMMagicV1 {
+		return nil, fmt.Errorf("unsupported encrypted payload header %q", string(blob[:headerLen]))
+	}
+	nonce := blob[headerLen : headerLen+backupNonceLen]
+	ciphertext := blob[headerLen+backupNonceLen:]
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("init aes cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("init aes-gcm: %w", err)
+	}
+
+	plain, err := gcm.Open(nil, nonce, ciphertext, []byte(bytesGCMMagicV1))
+	if err != nil {
+		return nil, errors.New("decryption failed: invalid key or tampered payload")
+	}
+	if plain == nil {
+		plain = []byte{}
+	}
+	return plain, nil
 }
