@@ -78,6 +78,8 @@ export const gmailAgentService = {
   getPendingCount: (): Promise<GmailSyncCounts> => GmailAgentBindings.GetPendingCount(),
   recheckMasters: (proposalId: string): Promise<GmailProposalDetail> =>
     GmailAgentBindings.RecheckMasters(proposalId),
+  recheckMastersWithSupplier: (proposalId: string, supplierId: string): Promise<GmailProposalDetail> =>
+    GmailAgentBindings.RecheckMastersWithSupplier(proposalId, supplierId),
   approveProposal: (input: ApproveGmailProposalInput): Promise<GmailProposalDetail> =>
     GmailAgentBindings.ApproveProposal(input),
   rejectProposal: (proposalId: string, reason: string): Promise<GmailProposalDetail> =>

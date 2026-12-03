@@ -743,7 +743,11 @@ export function GmailAgentPage() {
     if (!detail || !canWrite) return;
     setRechecking(true);
     try {
-      const updated = await gmailAgentService.recheckMasters(detail.summary.id);
+      const selectedSupplierId = (form?.supplierId ?? '').trim();
+      const updated =
+        selectedSupplierId && typeof gmailAgentService.recheckMastersWithSupplier === 'function'
+          ? await gmailAgentService.recheckMastersWithSupplier(detail.summary.id, selectedSupplierId)
+          : await gmailAgentService.recheckMasters(detail.summary.id);
       setDetail(updated);
       setForm(buildInitialForm(updated));
       await Promise.all([loadHeaderAndCounts(), loadProposals(queueFilter, true)]);
@@ -1164,13 +1168,18 @@ export function GmailAgentPage() {
                           references master records not yet present in Supplier Master or Item Master:
                         </p>
                         {detail.missingMasters.missingSupplier && (
-                          <div>
-                            • Missing Supplier:{' '}
-                            <strong className="text-foreground">
-                              {detail.missingMasters.missingSupplierName ||
-                                detail.extracted.supplierName ||
-                                'Unknown Supplier'}
-                            </strong>
+                          <div className="space-y-0.5">
+                            <div>
+                              • Missing Supplier:{' '}
+                              <strong className="text-foreground">
+                                {detail.missingMasters.missingSupplierName ||
+                                  detail.extracted.supplierName ||
+                                  'Unknown Supplier'}
+                              </strong>
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              Select an existing supplier in the Supplier field below and click Recheck Masters, or create it in Suppliers.
+                            </div>
                           </div>
                         )}
                         {detail.missingMasters.missingParts.length > 0 && (

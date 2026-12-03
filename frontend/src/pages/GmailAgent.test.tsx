@@ -44,6 +44,7 @@ vi.mock('@/services/gmail-agent-service', () => ({
     getProposalDetail: vi.fn(),
     getPendingCount: vi.fn(),
     recheckMasters: vi.fn(),
+    recheckMastersWithSupplier: vi.fn(),
     approveProposal: vi.fn(),
     rejectProposal: vi.fn(),
     ignoreProposal: vi.fn(),
@@ -1351,5 +1352,74 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.className).toContain('max-h-[90vh]');
     expect(dialog.className).toContain('overflow-y-auto');
+  });
+
+  it('allows selecting an existing supplier and clicking Recheck Masters to clear Missing Supplier', async () => {
+    const missingSupSummary = makeSummary({
+      id: 'PRP-SUP-PICK',
+      approvalStatus: 'NEEDS_MASTER_DATA',
+      resolvedSupplierId: '',
+      resolvedSupplierName: '',
+      extractedSupplier: 'INZI Controls Co., Ltd.',
+      invoiceNumber: 'INV-INZI-9',
+      hasMissingMasters: true,
+    });
+    const missingSupDetail = makeDetail({
+      summary: missingSupSummary,
+      extracted: {
+        ...makeDetail().extracted,
+        supplierName: 'INZI Controls Co., Ltd.',
+        invoiceNumber: 'INV-INZI-9',
+      },
+      missingMasters: {
+        hasMissing: true,
+        invoiceNumber: 'INV-INZI-9',
+        missingSupplier: true,
+        missingSupplierName: 'INZI Controls Co., Ltd.',
+        missingParts: [],
+        message: "Unavailable / not matched for Invoice INV-INZI-9: Supplier 'INZI Controls Co., Ltd.'",
+      },
+    });
+    const clearedDetail = makeDetail({
+      summary: {
+        ...missingSupSummary,
+        approvalStatus: 'PENDING_REVIEW',
+        resolvedSupplierId: 'SUP-001',
+        resolvedSupplierName: 'Acme Logistics Pvt Ltd',
+        hasMissingMasters: false,
+      },
+      missingMasters: {
+        hasMissing: false,
+        invoiceNumber: 'INV-INZI-9',
+        missingSupplier: false,
+        missingSupplierName: '',
+        missingParts: [],
+        message: '',
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([missingSupSummary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValueOnce(missingSupDetail);
+    vi.mocked(gmailAgentService.recheckMastersWithSupplier).mockResolvedValueOnce(clearedDetail);
+
+    renderPage();
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(/INZI Controls Co\., Ltd\./i)).toBeInTheDocument();
+
+    const supplierTrigger = screen.getByRole('combobox', { name: 'Supplier' });
+    fireEvent.click(supplierTrigger);
+    const option = await screen.findByText(/Acme Logistics Pvt Ltd/i);
+    fireEvent.click(option);
+
+    fireEvent.click(within(alert).getByRole('button', { name: /Recheck Masters/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.recheckMastersWithSupplier).toHaveBeenCalledWith('PRP-SUP-PICK', 'SUP-001');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Verify & Approve/i })).toBeEnabled();
+    });
   });
 });

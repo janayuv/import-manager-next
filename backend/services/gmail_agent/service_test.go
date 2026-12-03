@@ -3081,3 +3081,104 @@ func TestProcessPendingAIEmails_KeepsPendingAIOnTransientGatewayAndTimeoutErrors
 		t.Fatalf("expected PROCESSED after recovery, got %q", finalStatus)
 	}
 }
+
+func TestResolveSupplierMaster_CorporatePunctuationAndNBSPVariants(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-INZI", "INZI Controls Co Ltd")
+	seedTestSupplier(t, env.db, "SUP-INZI-ELEC", "INZI Electronics Co Ltd")
+
+	variants := []string{
+		"INZI Controls Co., Ltd.",
+		"INZI Controls Co.,\u00a0Ltd.",
+		"INZI Controls Co,. Ltd.",
+		"INZI Controls Co.,Ltd.",
+		"M/s. INZI Controls Co., Ltd.",
+		"INZI Controls Co., Ltd. (Korea)",
+		"INZI Controls Ltd.",
+	}
+
+	for i, name := range variants {
+		emailID := fmt.Sprintf("EML-SUP-VAR-%d", i)
+		msgID := fmt.Sprintf("gm-sup-var-%d", i)
+		invNo := fmt.Sprintf("INV-VAR-%d", i)
+		seedTestStagedEmail(t, env.db, emailID, msgID, "Pre-Alert "+invNo, "Body", "PENDING_AI", "", "")
+		extractedSupplier := name
+		env.svc.SetAIExtractor(&mockAIExtractor{
+			handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+				return models.AIExtractedLogisticsResult{
+					DocCategory:   "PRE_ALERT",
+					SupplierName:  extractedSupplier,
+					InvoiceNumber: invNo,
+					InvoiceDate:   "2026-12-03",
+					Currency:      "USD",
+					ModelUsed:     "openrouter/free",
+				}, nil
+			},
+		})
+		if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+			t.Fatalf("variant %q ProcessPendingAIEmails: %v", name, err)
+		}
+		var propID string
+		if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = ?`, emailID).Scan(&propID); err != nil {
+			t.Fatalf("query proposal %q: %v", name, err)
+		}
+		detail, err := env.svc.GetProposalDetail(propID)
+		if err != nil {
+			t.Fatalf("GetProposalDetail(%q): %v", name, err)
+		}
+		if detail.Summary.ResolvedSupplierID != "SUP-INZI" || detail.MissingMasters.MissingSupplier {
+			t.Fatalf("variant %q failed to match SUP-INZI: resolved=%q missing=%+v", name, detail.Summary.ResolvedSupplierID, detail.MissingMasters)
+		}
+	}
+}
+
+func TestRecheckMastersWithSupplier_ResolvesManualSelection(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-INZI", "INZI Controls Co Ltd")
+	seedTestItem(t, env.db, "ITM-INZI-1", "INZI-PART-01", "Control Valve", "PCS", "85365090", 12.5, "7.5", "10", "18")
+	seedTestStagedEmail(t, env.db, "EML-INZI-1", "gm-inzi-1", "Pre-Alert INV-INZI-1", "Body", "PENDING_AI", "", "")
+
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "INZI Alias Trading Intl",
+				InvoiceNumber: "INV-INZI-1",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "INZI-PART-01", Description: "Control Valve", Unit: "PCS", Quantity: 10, UnitPrice: 12.5},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	})
+
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("ProcessPendingAIEmails: %v", err)
+	}
+
+	var propID string
+	if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = 'EML-INZI-1'`).Scan(&propID); err != nil {
+		t.Fatalf("query proposal: %v", err)
+	}
+
+	detail, err := env.svc.GetProposalDetail(propID)
+	if err != nil {
+		t.Fatalf("GetProposalDetail: %v", err)
+	}
+	if !detail.MissingMasters.MissingSupplier || detail.Summary.ApprovalStatus != "NEEDS_MASTER_DATA" {
+		t.Fatalf("expected MissingSupplier & NEEDS_MASTER_DATA initially, got %+v / %s", detail.MissingMasters, detail.Summary.ApprovalStatus)
+	}
+
+	rechecked, err := env.svc.RecheckMastersWithSupplier(propID, "SUP-INZI")
+	if err != nil {
+		t.Fatalf("RecheckMastersWithSupplier: %v", err)
+	}
+	if rechecked.MissingMasters.HasMissing || rechecked.MissingMasters.MissingSupplier {
+		t.Fatalf("expected MissingMasters cleared after manual supplier link, got %+v", rechecked.MissingMasters)
+	}
+	if rechecked.Summary.ResolvedSupplierID != "SUP-INZI" || rechecked.Summary.ApprovalStatus != "PENDING_REVIEW" {
+		t.Fatalf("expected SUP-INZI & PENDING_REVIEW, got %s / %s", rechecked.Summary.ResolvedSupplierID, rechecked.Summary.ApprovalStatus)
+	}
+}

@@ -141,6 +141,16 @@ export function RecheckMasters(proposalID: string): $CancellablePromise<models$0
 }
 
 /**
+ * RecheckMastersWithSupplier links an operator-selected active Supplier Master (when non-empty) and re-validates
+ * Supplier and Item Master lookups for a staged proposal.
+ */
+export function RecheckMastersWithSupplier(proposalID: string, supplierID: string): $CancellablePromise<models$0.GmailProposalDetail> {
+    return $Call.ByID(199282712, proposalID, supplierID).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * RejectProposal marks a staged proposal as REJECTED, clears encrypted attachment payloads, and records an audit entry.
  */
 export function RejectProposal(proposalID: string, reason: string): $CancellablePromise<models$0.GmailProposalDetail> {

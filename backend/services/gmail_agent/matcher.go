@@ -43,9 +43,39 @@ const (
 )
 
 var (
-	reNonAlnum       = regexp.MustCompile(`[^A-Z0-9]+`)
-	reSupplierSuffix = regexp.MustCompile(`(?i)\b(?:co\.?,?\s*ltd\.?|private\s+limited|pvt\.?\s*ltd\.?|limited|ltd\.?|inc\.?|corp\.?|corporation|llc|llp|gmbh|s\.?a\.?|b\.?v\.?|k\.?k\.?|ag|plc|pte\.?\s*ltd\.?)\b`)
-	reMultiWS        = regexp.MustCompile(`\s+`)
+	reNonAlnum = regexp.MustCompile(`[^A-Z0-9]+`)
+	reMultiWS  = regexp.MustCompile(`\s+`)
+
+	supplierCorpTokens = map[string]bool{
+		"ltd":          true,
+		"limited":      true,
+		"inc":          true,
+		"incorporated": true,
+		"corp":         true,
+		"corporation":  true,
+		"llc":          true,
+		"llp":          true,
+		"gmbh":         true,
+		"plc":          true,
+		"co":           true,
+		"company":      true,
+		"pvt":          true,
+		"pte":          true,
+		"private":      true,
+		"sdn":          true,
+		"bhd":          true,
+		"sa":           true,
+		"bv":           true,
+		"kk":           true,
+		"ag":           true,
+		"nv":           true,
+		"oy":           true,
+		"ab":           true,
+		"as":           true,
+		"spa":          true,
+		"srl":          true,
+		"pte.":         true,
+	}
 )
 
 type matchedShipmentRecord struct {
@@ -346,6 +376,16 @@ func ensureExistingProposalProcessed(ctx context.Context, db *sql.DB, emailID st
 // RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
 // fields from item_master and transitioning NEEDS_MASTER_DATA -> PENDING_REVIEW once all masters exist.
 func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail, error) {
+	return s.recheckMastersInternal(proposalID, "")
+}
+
+// RecheckMastersWithSupplier links an operator-selected active Supplier Master (when non-empty) and re-validates
+// Supplier and Item Master lookups for a staged proposal.
+func (s *Service) RecheckMastersWithSupplier(proposalID, supplierID string) (models.GmailProposalDetail, error) {
+	return s.recheckMastersInternal(proposalID, supplierID)
+}
+
+func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string) (models.GmailProposalDetail, error) {
 	sess, err := s.security.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return models.GmailProposalDetail{}, err
@@ -389,6 +429,20 @@ func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail,
 		return models.GmailProposalDetail{}, gmailErr("approved proposals cannot be rechecked", nil)
 	}
 
+	effectivePreferredSupplierID := strings.TrimSpace(preferredSupplierID)
+	if effectivePreferredSupplierID != "" {
+		validID, _, vErr := resolveSupplierMaster(ctx, db, "", effectivePreferredSupplierID)
+		if vErr != nil {
+			return models.GmailProposalDetail{}, gmailErr("validate selected supplier", vErr)
+		}
+		if validID == "" {
+			return models.GmailProposalDetail{}, gmailErr("selected supplier was not found or is inactive", nil)
+		}
+		effectivePreferredSupplierID = validID
+	} else {
+		effectivePreferredSupplierID = strings.TrimSpace(resolvedSupplierID.String)
+	}
+
 	var extracted models.GmailExtractedPayload
 	if strings.TrimSpace(extractedRaw) != "" {
 		if uErr := json.Unmarshal([]byte(extractedRaw), &extracted); uErr != nil {
@@ -397,7 +451,7 @@ func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail,
 	}
 	extracted.DocCategory = normalizeDocCategory(extracted.DocCategory, docCategory)
 
-	preSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, strings.TrimSpace(resolvedSupplierID.String))
+	preSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, effectivePreferredSupplierID)
 	if err != nil {
 		return models.GmailProposalDetail{}, gmailErr("resolve supplier during recheck", err)
 	}
@@ -433,7 +487,7 @@ func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail,
 		}
 	}
 
-	resolvedSupID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, strings.TrimSpace(resolvedSupplierID.String), matched)
+	resolvedSupID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, effectivePreferredSupplierID, matched)
 	if err != nil {
 		return models.GmailProposalDetail{}, gmailErr("validate proposal masters", err)
 	}
@@ -1633,7 +1687,7 @@ func resolveSupplierMaster(ctx context.Context, db *sql.DB, extractedName, prefe
 		}
 	}
 
-	// Pass 2: normalized company-name match (ignoring corporate suffixes & punctuation)
+	// Pass 2: normalized company-name match (ignoring corporate suffixes, punctuation & Unicode spaces)
 	targetNorm := normalizeSupplierName(raw)
 	if targetNorm == "" {
 		return "", "", nil
@@ -1648,20 +1702,104 @@ func resolveSupplierMaster(ctx context.Context, db *sql.DB, extractedName, prefe
 	if len(normMatches) == 1 {
 		return normMatches[0].ID, normMatches[0].Name, nil
 	}
+	if len(normMatches) > 1 {
+		return "", "", nil
+	}
+
+	// Pass 3: unique core-token prefix match (e.g., "INZI Controls Co., Ltd. (Korea)" vs "INZI Controls Co Ltd")
+	targetCore := coreSupplierTokens(raw)
+	if len(targetCore) >= 2 {
+		var prefixMatches []supplierMasterMatch
+		for _, s := range all {
+			if tokenPrefixMatch(targetCore, coreSupplierTokens(s.Name)) ||
+				(strings.TrimSpace(s.ShortName) != "" && tokenPrefixMatch(targetCore, coreSupplierTokens(s.ShortName))) {
+				prefixMatches = append(prefixMatches, s)
+			}
+		}
+		if len(prefixMatches) == 1 {
+			return prefixMatches[0].ID, prefixMatches[0].Name, nil
+		}
+	}
 	return "", "", nil
 }
 
-func normalizeSupplierName(raw string) string {
-	cleaned := reSupplierSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), " ")
-	var b strings.Builder
-	for _, r := range cleaned {
+func tokenizeSupplierAlnum(raw string) []string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return nil
+	}
+	var tokens []string
+	var cur strings.Builder
+	for _, r := range lower {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte(' ')
+			cur.WriteRune(r)
+		} else if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
 		}
 	}
-	return strings.TrimSpace(reMultiWS.ReplaceAllString(b.String(), " "))
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	// Strip common leading honorific prefixes ("M/s", "M/s.", "Ms", "Messrs").
+	if len(tokens) >= 3 && tokens[0] == "m" && tokens[1] == "s" {
+		tokens = tokens[2:]
+	} else if len(tokens) >= 2 && (tokens[0] == "ms" || tokens[0] == "messrs") {
+		tokens = tokens[1:]
+	}
+	return tokens
+}
+
+func normalizeSupplierName(raw string) string {
+	tokens := tokenizeSupplierAlnum(raw)
+	if len(tokens) == 0 {
+		return ""
+	}
+	// Strip trailing corporate suffix words iteratively (e.g. "co ltd", "pvt ltd", "co., ltd.").
+	for len(tokens) > 1 {
+		last := tokens[len(tokens)-1]
+		if !supplierCorpTokens[last] {
+			break
+		}
+		tokens = tokens[:len(tokens)-1]
+		if len(tokens) > 1 && tokens[len(tokens)-1] == "and" && (last == "co" || last == "company") {
+			tokens = tokens[:len(tokens)-1]
+		}
+	}
+	return strings.Join(tokens, " ")
+}
+
+func coreSupplierTokens(raw string) []string {
+	tokens := tokenizeSupplierAlnum(raw)
+	if len(tokens) == 0 {
+		return nil
+	}
+	core := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if !supplierCorpTokens[tok] {
+			core = append(core, tok)
+		}
+	}
+	if len(core) == 0 {
+		return tokens
+	}
+	return core
+}
+
+func tokenPrefixMatch(a, b []string) bool {
+	if len(a) < 2 || len(b) < 2 {
+		return false
+	}
+	shorter, longer := a, b
+	if len(b) < len(a) {
+		shorter, longer = b, a
+	}
+	for i := range shorter {
+		if shorter[i] != longer[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func lookupActiveItemByPartNumber(ctx context.Context, db *sql.DB, partNumber string) (itemMasterMatch, bool, error) {
