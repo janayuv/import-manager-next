@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { Events } from '@wailsio/runtime';
 import { trimMemory } from '@/services/app-service';
+import { gmailAgentService } from '@/services/gmail-agent-service';
+import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
 import {
   Activity,
   AlertTriangle,
@@ -24,6 +27,7 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
+  Mail,
   Menu,
   PackageSearch,
   PanelLeftClose,
@@ -64,6 +68,7 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   permission?: string;
+  badgeKey?: 'gmailPending';
 }
 
 interface NavGroup {
@@ -78,6 +83,13 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard },
       { to: '/suppliers', label: 'Suppliers', icon: Users },
       { to: '/shipments', label: 'Shipments', icon: Ship },
+      {
+        to: '/gmail-agent',
+        label: 'Email AI Inbox',
+        icon: Mail,
+        permission: 'data.read',
+        badgeKey: 'gmailPending',
+      },
       { to: '/shipment-wizard', label: 'Shipment Wizard', icon: ListChecks, permission: 'data.read' },
       { to: '/transit-shipments', label: 'Transit Tracker', icon: Compass },
       { to: '/invoices', label: 'Invoices', icon: FileText },
@@ -161,6 +173,8 @@ export function AppShell() {
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<DocumentPreviewFile | null>(null);
+  const [gmailPendingCount, setGmailPendingCount] = React.useState(0);
+  const canReadGmail = hasPermission('data.read');
 
   const toggleSidebar = React.useCallback((hidden: boolean) => {
     setSidebarHidden(hidden);
@@ -228,6 +242,50 @@ export function AppShell() {
     };
   }, []);
 
+  React.useEffect(() => {
+    if (!canReadGmail) {
+      setGmailPendingCount(0);
+      return;
+    }
+
+    let active = true;
+    const refreshPendingCount = async () => {
+      try {
+        const counts = await gmailAgentService.getPendingCount();
+        if (active) {
+          setGmailPendingCount(counts?.needsActionTotal ?? 0);
+        }
+      } catch {
+        // Ignore transient badge fetch errors (e.g. before company DB mount).
+      }
+    };
+
+    void refreshPendingCount();
+
+    let unlistenProposals: (() => void) | undefined;
+    let unlistenSync: (() => void) | undefined;
+    try {
+      unlistenProposals = Events.On('gmail:proposals_updated', () => {
+        void refreshPendingCount();
+      });
+      unlistenSync = Events.On('gmail:sync_updated', () => {
+        void refreshPendingCount();
+      });
+    } catch {
+      // Ignore if Wails event runtime is unavailable.
+    }
+
+    return () => {
+      active = false;
+      try {
+        unlistenProposals?.();
+        unlistenSync?.();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+  }, [canReadGmail]);
+
   const renderNavGroups = (collapsed: boolean, onNavigate?: () => void) =>
     NAV_GROUPS.map((group, groupIdx) => {
       const visibleItems = group.items.filter(
@@ -264,6 +322,15 @@ export function AppShell() {
               >
                 <Icon className="h-4 w-4 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
                 {!collapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && item.badgeKey === 'gmailPending' && gmailPendingCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
+                    aria-label={`${gmailPendingCount} pending email proposals`}
+                  >
+                    {gmailPendingCount}
+                  </Badge>
+                )}
               </NavLink>
             );
           })}
@@ -273,6 +340,7 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
+      <GmailAgentBridge />
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 flex md:hidden" role="dialog" aria-modal="true" aria-label="Mobile navigation">
           <div

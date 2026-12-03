@@ -12,6 +12,7 @@ import { LoginPage } from '@/pages/LoginPage';
 import { RequirePermission } from '@/pages/ModuleStagePage';
 const SuppliersPage = lazy(() => import('@/pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
 const ShipmentsPage = lazy(() => import('@/pages/ShipmentsPage').then((m) => ({ default: m.ShipmentsPage })));
+const GmailAgentPage = lazy(() => import('@/pages/GmailAgentPage').then((m) => ({ default: m.GmailAgentPage })));
 const ShipmentWizardPage = lazy(() => import('@/pages/ShipmentWizardPage').then((m) => ({ default: m.ShipmentWizardPage })));
 const TransitShipmentsPage = lazy(() => import('@/pages/TransitShipmentsPage').then((m) => ({ default: m.TransitShipmentsPage })));
 const InvoicesPage = lazy(() => import('@/pages/InvoicesPage').then((m) => ({ default: m.InvoicesPage })));
@@ -75,6 +76,14 @@ function AuthenticatedRoutes() {
 
           <Route path="suppliers" element={<SuppliersPage />} />
           <Route path="shipments" element={<ShipmentsPage />} />
+          <Route
+            path="gmail-agent"
+            element={
+              <RequirePermission permission="data.read">
+                <GmailAgentPage />
+              </RequirePermission>
+            }
+          />
           <Route
             path="shipment-wizard"
             element={
