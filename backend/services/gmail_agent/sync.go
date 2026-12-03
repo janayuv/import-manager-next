@@ -306,9 +306,7 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 			break
 		}
 		if s.isRestoring() {
-			res.ErrorCount++
-			res.Errors = append(res.Errors, connection.ErrRestoreInProgress.Error())
-			break
+			return res, connection.ErrRestoreInProgress
 		}
 		if s.activeCompanyID() != companyID {
 			return res, gmailErr("active company changed during Gmail sync", nil)
@@ -347,6 +345,9 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 			continue
 		}
 
+		if s.isRestoring() {
+			return res, connection.ErrRestoreInProgress
+		}
 		if s.activeCompanyID() != companyID {
 			return res, gmailErr("active company changed during Gmail sync", nil)
 		}
@@ -362,6 +363,10 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 		} else {
 			res.PendingAICount++
 		}
+	}
+
+	if s.isRestoring() {
+		return res, connection.ErrRestoreInProgress
 	}
 
 	syncStatus := syncStatusSuccess
@@ -400,7 +405,7 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 }
 
 func (s *Service) saveSyncMetadataForCompany(db *sql.DB, expectedCompanyID, syncedAt, status, errMsg string, newCount int) {
-	if db == nil || s.activeCompanyID() != expectedCompanyID {
+	if db == nil || s.isRestoring() || s.activeCompanyID() != expectedCompanyID {
 		return
 	}
 	cfg, err := loadConfigFromDB(db)
@@ -704,16 +709,14 @@ func walkMimeParts(part gmailMimePart, plainParts, htmlParts *[]string, attachme
 		if filename == "" {
 			filename = defaultFilenameForMime(mimeType)
 		}
-		if filename != "" {
-			*attachments = append(*attachments, rawAttachmentPart{
-				Filename:     filename,
-				MimeType:     mimeType,
-				Size:         part.Body.Size,
-				AttachmentID: part.Body.AttachmentID,
-				InlineData:   part.Body.Data,
-			})
-			return
-		}
+		*attachments = append(*attachments, rawAttachmentPart{
+			Filename:     filename,
+			MimeType:     mimeType,
+			Size:         part.Body.Size,
+			AttachmentID: part.Body.AttachmentID,
+			InlineData:   part.Body.Data,
+		})
+		return
 	}
 
 	switch mimeType {
@@ -750,14 +753,18 @@ func defaultFilenameForMime(mimeType string) string {
 		return "attachment.xlsx"
 	case "application/vnd.ms-excel":
 		return "attachment.xls"
+	case "text/csv":
+		return "attachment.csv"
+	case "text/plain":
+		return "attachment.txt"
 	case "image/png":
 		return "attachment.png"
-	case "image/jpeg":
+	case "image/jpeg", "image/jpg":
 		return "attachment.jpg"
 	case "image/webp":
 		return "attachment.webp"
 	default:
-		return ""
+		return "attachment.bin"
 	}
 }
 

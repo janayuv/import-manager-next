@@ -992,3 +992,295 @@ func TestRunScheduledSync_RespectsInterval(t *testing.T) {
 		t.Fatalf("expected 2 list calls after restore unlock and elapsed interval, got %d", listCalls)
 	}
 }
+
+func TestSync_AbortsImmediatelyOnMidSyncRestoreControl(t *testing.T) {
+	env := setupGmailEnv(t)
+	rc := connection.NewRestoreControl()
+	env.svc.SetRestoreControl(rc)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "mid-sync-token",
+				"refresh_token": "mid-sync-refresh",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "restore-test@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{
+					{"id": "msg-before-restore", "threadId": "thr-1"},
+					{"id": "msg-during-restore", "threadId": "thr-2"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-before-restore":
+			// Simulate restore starting while the first message is being fetched, before DB insert.
+			rc.SetRestoring(true, "mid-sync restore started")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-before-restore",
+				"threadId": "thr-1",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Pre-alert"},
+					},
+					"body": map[string]any{"data": b64url([]byte("Shipment info"))},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-during-restore":
+			t.Errorf("msg-during-restore should not be fetched once RestoreControl is locked")
+			http.Error(w, "should not be called", http.StatusInternalServerError)
+		default:
+			http.Error(w, "unexpected route: "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	seedConnectedGmailAccount(t, env, srv)
+
+	_, err := env.svc.SyncNow()
+	if !errors.Is(err, connection.ErrRestoreInProgress) {
+		t.Fatalf("expected ErrRestoreInProgress on mid-sync restore lock, got %v", err)
+	}
+
+	var emailCount int
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM gmail_agent_emails`).Scan(&emailCount); qErr != nil {
+		t.Fatalf("count emails failed: %v", qErr)
+	}
+	if emailCount != 0 {
+		t.Fatalf("expected 0 staged emails after mid-sync restore abort, got %d", emailCount)
+	}
+
+	var appSettingsCount int
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM app_settings WHERE key = 'gmail_agent_config'`).Scan(&appSettingsCount); qErr != nil {
+		t.Fatalf("count app_settings failed: %v", qErr)
+	}
+	if appSettingsCount != 0 {
+		t.Fatalf("expected no app_settings sync metadata write during restore lock, got %d rows", appSettingsCount)
+	}
+
+	var auditCount int
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'gmail_agent' AND row_id = 'sync'`).Scan(&auditCount); qErr != nil {
+		t.Fatalf("count audit_logs failed: %v", qErr)
+	}
+	if auditCount != 0 {
+		t.Fatalf("expected no sync audit_logs write during restore lock, got %d rows", auditCount)
+	}
+
+	// Second scenario: first message succeeds and is staged (NewEmailsCount > 0),
+	// then RestoreControl locks before the second message -> must still abort without
+	// writing app_settings or audit_logs.
+	rc.SetRestoring(false, "")
+	var stageMu sync.Mutex
+	msg1Done := false
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{
+					{"id": "msg-ok-1", "threadId": "thr-10"},
+					{"id": "msg-blocked-2", "threadId": "thr-11"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-ok-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-ok-1",
+				"threadId": "thr-10",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "First OK"},
+					},
+					"body": map[string]any{"data": b64url([]byte("First message"))},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-blocked-2":
+			stageMu.Lock()
+			msg1Done = true
+			stageMu.Unlock()
+			rc.SetRestoring(true, "restore started before msg 2")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-blocked-2",
+				"threadId": "thr-11",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Second Blocked"},
+					},
+					"body": map[string]any{"data": b64url([]byte("Second message"))},
+				},
+			})
+		default:
+			http.Error(w, "unexpected route: "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv2.Close()
+	env.svc.APIBaseURL = srv2.URL
+
+	_, err = env.svc.SyncNow()
+	if !errors.Is(err, connection.ErrRestoreInProgress) {
+		t.Fatalf("expected ErrRestoreInProgress on 2nd message restore lock, got %v", err)
+	}
+	stageMu.Lock()
+	if !msg1Done {
+		stageMu.Unlock()
+		t.Fatalf("expected msg-blocked-2 fetch to trigger restore lock")
+	}
+	stageMu.Unlock()
+
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM gmail_agent_emails`).Scan(&emailCount); qErr != nil {
+		t.Fatalf("count emails failed: %v", qErr)
+	}
+	if emailCount != 1 {
+		t.Fatalf("expected only msg-ok-1 staged before restore abort, got %d", emailCount)
+	}
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM app_settings WHERE key = 'gmail_agent_config'`).Scan(&appSettingsCount); qErr != nil {
+		t.Fatalf("count app_settings failed: %v", qErr)
+	}
+	if appSettingsCount != 0 {
+		t.Fatalf("expected no app_settings sync metadata write after mid-sync restore abort, got %d", appSettingsCount)
+	}
+	if qErr := env.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'gmail_agent' AND row_id = 'sync'`).Scan(&auditCount); qErr != nil {
+		t.Fatalf("count audit_logs failed: %v", qErr)
+	}
+	if auditCount != 0 {
+		t.Fatalf("expected no sync audit_logs write after mid-sync restore abort, got %d", auditCount)
+	}
+}
+
+func TestSync_UnnamedAttachmentsWithAttachmentID(t *testing.T) {
+	env := setupGmailEnv(t)
+
+	csvBytes := []byte("part,qty\nP1,5\n")
+	txtBytes := []byte("Vessel: MV Horizon\nETA: 2026-12-20\n")
+	binBytes := []byte{0x01, 0x02, 0x03, 0x04}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "anon-att-token",
+				"refresh_token": "anon-att-refresh",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "anon-att@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{
+					{"id": "msg-anon-atts", "threadId": "thr-anon"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-anon-atts":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-anon-atts",
+				"threadId": "thr-anon",
+				"payload": map[string]any{
+					"mimeType": "multipart/mixed",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Unnamed attachments"},
+					},
+					"parts": []map[string]any{
+						{
+							"mimeType": "text/plain",
+							"body":     map[string]any{"data": b64url([]byte("Main body text"))},
+						},
+						{
+							"filename": "",
+							"mimeType": "text/csv",
+							"body": map[string]any{
+								"attachmentId": "att-anon-csv",
+								"size":         len(csvBytes),
+							},
+						},
+						{
+							"filename": "",
+							"mimeType": "text/plain",
+							"body": map[string]any{
+								"attachmentId": "att-anon-txt",
+								"size":         len(txtBytes),
+							},
+						},
+						{
+							"filename": "",
+							"mimeType": "application/octet-stream",
+							"body": map[string]any{
+								"attachmentId": "att-anon-bin",
+								"size":         len(binBytes),
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-anon-atts/attachments/att-anon-csv":
+			_ = json.NewEncoder(w).Encode(map[string]any{"size": len(csvBytes), "data": b64url(csvBytes)})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-anon-atts/attachments/att-anon-txt":
+			_ = json.NewEncoder(w).Encode(map[string]any{"size": len(txtBytes), "data": b64url(txtBytes)})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-anon-atts/attachments/att-anon-bin":
+			_ = json.NewEncoder(w).Encode(map[string]any{"size": len(binBytes), "data": b64url(binBytes)})
+		default:
+			http.Error(w, "unexpected route: "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	seedConnectedGmailAccount(t, env, srv)
+
+	res, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow failed: %v", err)
+	}
+	if res.NewEmailsCount != 1 || res.PendingAICount != 1 || res.PendingPrepCount != 0 {
+		t.Fatalf("expected 1 new PENDING_AI email, got %+v", res)
+	}
+
+	type attRow struct {
+		filename   string
+		mimeType   string
+		prepStatus string
+		extracted  string
+		prepError  string
+	}
+	rows, err := env.db.Query(`
+		SELECT filename, mime_type, prep_status, extracted_text, prep_error
+		FROM gmail_agent_attachments
+		ORDER BY filename ASC`)
+	if err != nil {
+		t.Fatalf("query attachments failed: %v", err)
+	}
+	defer rows.Close()
+
+	var got []attRow
+	for rows.Next() {
+		var r attRow
+		if err := rows.Scan(&r.filename, &r.mimeType, &r.prepStatus, &r.extracted, &r.prepError); err != nil {
+			t.Fatalf("scan attachment row: %v", err)
+		}
+		got = append(got, r)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected all 3 unnamed attachments to be staged, got %d: %+v", len(got), got)
+	}
+
+	byMime := map[string]attRow{}
+	for _, r := range got {
+		byMime[r.mimeType] = r
+	}
+	if csvRow, ok := byMime["text/csv"]; !ok || csvRow.prepStatus != "READY" || !strings.Contains(csvRow.extracted, "P1,5") {
+		t.Fatalf("expected unnamed text/csv attachment READY with extracted text, got %+v", csvRow)
+	}
+	if txtRow, ok := byMime["text/plain"]; !ok || txtRow.prepStatus != "READY" || !strings.Contains(txtRow.extracted, "MV Horizon") {
+		t.Fatalf("expected unnamed text/plain attachment READY with extracted text, got %+v", txtRow)
+	}
+	if binRow, ok := byMime["application/octet-stream"]; !ok || binRow.prepStatus != "UNSUPPORTED" || binRow.prepError == "" {
+		t.Fatalf("expected unnamed application/octet-stream attachment UNSUPPORTED with prepError, got %+v", binRow)
+	}
+}
