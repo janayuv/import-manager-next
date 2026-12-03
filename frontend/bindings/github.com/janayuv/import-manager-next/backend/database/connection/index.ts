@@ -3,5 +3,6 @@
 
 export {
     HealthInfo,
-    Manager
+    Manager,
+    RestoreControl
 } from "./models.js";

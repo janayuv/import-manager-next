@@ -972,8 +972,12 @@ func scanMatchedShipment(scanner interface{ Scan(dest ...any) error }) (matchedS
 	return sh, err
 }
 
-func loadActiveShipmentByID(ctx context.Context, db *sql.DB, id string) (matchedShipmentRecord, error) {
-	row := db.QueryRowContext(ctx, shipmentSelectCols+` WHERE s.id = ? AND s.deleted_at IS NULL`, strings.TrimSpace(id))
+type rowContextQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func loadActiveShipmentByID(ctx context.Context, q rowContextQuerier, id string) (matchedShipmentRecord, error) {
+	row := q.QueryRowContext(ctx, shipmentSelectCols+` WHERE s.id = ? AND s.deleted_at IS NULL`, strings.TrimSpace(id))
 	return scanMatchedShipment(row)
 }
 
@@ -1175,13 +1179,13 @@ func buildShipmentDiff(ctx context.Context, db *sql.DB, sh matchedShipmentRecord
 	return diff, nil
 }
 
-func checkShipmentBlockedReason(ctx context.Context, db *sql.DB, sh matchedShipmentRecord) (string, error) {
+func checkShipmentBlockedReason(ctx context.Context, q rowContextQuerier, sh matchedShipmentRecord) (string, error) {
 	if sh.IsFrozen {
 		return fmt.Sprintf("Shipment %s is frozen and locked against automated updates.", sh.ID), nil
 	}
 
 	var reconStatus string
-	err := db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT status
 		FROM boe_calculations
 		WHERE shipment_id = ?
@@ -1198,7 +1202,7 @@ func checkShipmentBlockedReason(ctx context.Context, db *sql.DB, sh matchedShipm
 	}
 
 	var boeStage, beNumber string
-	err = db.QueryRowContext(ctx, `
+	err = q.QueryRowContext(ctx, `
 		SELECT COALESCE(bd.boe_stage, ''), COALESCE(bd.be_number, '')
 		FROM boe_details bd
 		WHERE bd.deleted_at IS NULL

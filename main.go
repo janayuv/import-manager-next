@@ -58,6 +58,7 @@ func main() {
 			application.NewService(rt.Dashboard),
 			application.NewService(rt.Settings),
 			application.NewService(rt.AI),
+			application.NewService(rt.GmailAgent),
 			application.NewService(rt.Backup),
 			application.NewService(rt.GoogleDrive),
 			application.NewService(rt.RecycleBin),
@@ -74,6 +75,10 @@ func main() {
 		Windows: application.WindowsOptions{
 			WndProcInterceptor: nil,
 		},
+	})
+
+	rt.GmailAgent.SetEventEmitter(func(name string, data any) {
+		app.Event.Emit(name, data)
 	})
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
