@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -141,6 +143,23 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
 	}
 
+	if !s.tryAcquireEmailAI(cleanEmailID) {
+		return models.GmailProposalDetail{}, gmailErr("AI extraction is already in progress for this email", nil)
+	}
+	defer s.releaseEmailAI(cleanEmailID)
+
+	// Re-check after acquiring per-email lock in case a concurrent worker just staged the proposal.
+	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
+	if err == nil && existingPropID != "" {
+		if existingApproval == approvalApproved {
+			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
+		}
+		return loadProposalDetail(ctx, db, existingPropID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
+	}
+
 	if err := persistPreparedAttachmentsTx(ctx, db, cleanEmailID, prepared); err != nil {
 		return models.GmailProposalDetail{}, err
 	}
@@ -155,8 +174,8 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 		_, _ = db.ExecContext(ctx, `
 			UPDATE gmail_agent_emails
 			SET error_message = ?, updated_at = ?
-			WHERE id = ?`,
-			err.Error(), time.Now().UTC().Format(time.RFC3339), cleanEmailID,
+			WHERE id = ? AND processing_status != ?`,
+			err.Error(), time.Now().UTC().Format(time.RFC3339), cleanEmailID, emailStatusProcessed,
 		)
 		return models.GmailProposalDetail{}, err
 	}
@@ -231,45 +250,97 @@ func (s *Service) processPendingAIEmails(ctx context.Context, actorUserID string
 			return processed, gmailErr("active company changed during AI email processing", nil)
 		}
 
-		var existingPropID string
-		qErr := db.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, emailID).Scan(&existingPropID)
-		if qErr == nil && existingPropID != "" {
-			_, _ = db.ExecContext(ctx, `
-				UPDATE gmail_agent_emails
-				SET processing_status = ?, error_message = '', updated_at = ?
-				WHERE id = ?`,
-				emailStatusProcessed, time.Now().UTC().Format(time.RFC3339), emailID,
-			)
-			continue
-		}
-
-		if _, exErr := s.extractAndStageProposal(ctx, db, companyID, emailID, actorUserID, nil, extractor); exErr != nil {
-			if errors.Is(exErr, connection.ErrRestoreInProgress) {
+		didProcess, procErr := s.processSinglePendingAIEmail(ctx, db, companyID, emailID, actorUserID, extractor)
+		if procErr != nil {
+			if errors.Is(procErr, connection.ErrRestoreInProgress) {
 				return processed, connection.ErrRestoreInProgress
 			}
-			transient := isTransientAIError(exErr)
-			nextStatus := emailStatusFailed
-			if transient {
-				nextStatus = emailStatusPendingAI
-			}
-			_, _ = db.ExecContext(ctx, `
-				UPDATE gmail_agent_emails
-				SET processing_status = ?, error_message = ?, updated_at = ?
-				WHERE id = ?`,
-				nextStatus, exErr.Error(), time.Now().UTC().Format(time.RFC3339), emailID,
-			)
-			if !transient {
-				errs = append(errs, fmt.Sprintf("email %s: %v", emailID, exErr))
-			}
+			errs = append(errs, procErr.Error())
 			continue
 		}
-		processed++
+		if didProcess {
+			processed++
+		}
 	}
 
 	if len(errs) > 0 {
 		return processed, gmailErr("some PENDING_AI emails failed", errors.New(strings.Join(errs, "; ")))
 	}
 	return processed, nil
+}
+
+func (s *Service) processSinglePendingAIEmail(
+	ctx context.Context,
+	db *sql.DB,
+	companyID string,
+	emailID string,
+	actorUserID string,
+	extractor AIExtractor,
+) (bool, error) {
+	if ensureExisting, err := ensureExistingProposalProcessed(ctx, db, emailID); err != nil {
+		return false, fmt.Errorf("email %s: %w", emailID, err)
+	} else if ensureExisting {
+		return false, nil
+	}
+
+	if !s.tryAcquireEmailAI(emailID) {
+		return false, nil
+	}
+	defer s.releaseEmailAI(emailID)
+
+	if ensureExisting, err := ensureExistingProposalProcessed(ctx, db, emailID); err != nil {
+		return false, fmt.Errorf("email %s: %w", emailID, err)
+	} else if ensureExisting {
+		return false, nil
+	}
+
+	if _, exErr := s.extractAndStageProposal(ctx, db, companyID, emailID, actorUserID, nil, extractor); exErr != nil {
+		if errors.Is(exErr, connection.ErrRestoreInProgress) {
+			return false, connection.ErrRestoreInProgress
+		}
+		if ensureExisting, _ := ensureExistingProposalProcessed(ctx, db, emailID); ensureExisting {
+			return false, nil
+		}
+		transient := isTransientAIError(exErr)
+		nextStatus := emailStatusFailed
+		if transient {
+			nextStatus = emailStatusPendingAI
+		}
+		_, _ = db.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = ?, updated_at = ?
+			WHERE id = ?
+			  AND processing_status != ?
+			  AND NOT EXISTS (SELECT 1 FROM gmail_agent_proposals p WHERE p.email_id = gmail_agent_emails.id)`,
+			nextStatus, exErr.Error(), time.Now().UTC().Format(time.RFC3339), emailID, emailStatusProcessed,
+		)
+		if !transient {
+			return false, fmt.Errorf("email %s: %v", emailID, exErr)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func ensureExistingProposalProcessed(ctx context.Context, db *sql.DB, emailID string) (bool, error) {
+	var existingPropID string
+	qErr := db.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, emailID).Scan(&existingPropID)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return false, nil
+	}
+	if qErr != nil {
+		return false, gmailErr("check existing proposal", qErr)
+	}
+	if existingPropID != "" {
+		_, _ = db.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = '', updated_at = ?
+			WHERE id = ? AND processing_status != ?`,
+			emailStatusProcessed, time.Now().UTC().Format(time.RFC3339), emailID, emailStatusProcessed,
+		)
+		return true, nil
+	}
+	return false, nil
 }
 
 // RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
@@ -659,13 +730,162 @@ func isTransientAIError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "disabled") ||
 		strings.Contains(msg, "not configured") ||
 		strings.Contains(msg, "rate limit") ||
 		strings.Contains(msg, "daily ai call limit") ||
 		strings.Contains(msg, "openrouter api error (429)") ||
-		strings.Contains(msg, "too many requests")
+		strings.Contains(msg, "openrouter api error (500)") ||
+		strings.Contains(msg, "openrouter api error (502)") ||
+		strings.Contains(msg, "openrouter api error (503)") ||
+		strings.Contains(msg, "openrouter api error (504)") ||
+		strings.Contains(msg, "too many requests") ||
+		strings.Contains(msg, "bad gateway") ||
+		strings.Contains(msg, "service unavailable") ||
+		strings.Contains(msg, "gateway timeout") ||
+		strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "temporary")
+}
+
+func normalizeShipmentMode(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(trimmed)), " "))
+	switch key {
+	case "sea", "ocean", "sea freight", "maritime", "vessel":
+		return "Sea"
+	case "air", "air freight", "airfreight", "air cargo", "flight":
+		return "Air"
+	case "road", "road transport", "truck", "surface":
+		return "Road"
+	case "rail", "rail freight", "train":
+		return "Rail"
+	case "courier", "express", "express courier", "parcel":
+		return "Courier"
+	default:
+		return trimmed
+	}
+}
+
+func normalizeShipmentType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(trimmed)), " "))
+	switch key {
+	case "fcl", "full container", "full container load":
+		return "FCL"
+	case "lcl", "less than container", "less than container load", "consolidation":
+		return "LCL"
+	case "air", "air cargo", "aircargo", "air freight":
+		return "Air Cargo"
+	case "courier", "courier parcel", "express":
+		return "Courier"
+	case "breakbulk", "break bulk":
+		return "Breakbulk"
+	default:
+		return trimmed
+	}
+}
+
+var shipmentStatusAliases = map[string]string{
+	"docs rcvd":           "docs-rcvd",
+	"docu received":       "docs-rcvd",
+	"documents received":  "docs-rcvd",
+	"docs received":       "docs-rcvd",
+	"document received":   "docs-rcvd",
+	"in transit":          "in-transit",
+	"intransit":           "in-transit",
+	"transit":             "in-transit",
+	"shipped":             "in-transit",
+	"departed":            "in-transit",
+	"on water":            "in-transit",
+	"sailing":             "in-transit",
+	"customs clearance":   "customs-clearance",
+	"customs":             "customs-clearance",
+	"under clearance":     "customs-clearance",
+	"clearance":           "customs-clearance",
+	"ready dly":           "ready-dly",
+	"ready for delivery":  "ready-dly",
+	"ready delivery":      "ready-dly",
+	"do released":         "ready-dly",
+	"in warehouse":        "in-warehouse",
+	"warehouse":           "in-warehouse",
+	"warehoused":          "in-warehouse",
+	"partially delivered": "partially-delivered",
+	"partial delivery":    "partially-delivered",
+	"delivered":           "delivered",
+	"cancelled":           "cancelled",
+	"canceled":            "cancelled",
+	"finalized":           "finalized",
+	"finalised":           "finalized",
+	"closed":              "closed",
+	"completed":           "completed",
+}
+
+func normalizeAllowedShipmentStatus(raw string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", false
+	}
+	if canonical, ok := allowedShipmentStatuses[trimmed]; ok {
+		return canonical, true
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(trimmed), " "))
+	if canonical, ok := shipmentStatusAliases[key]; ok {
+		return canonical, true
+	}
+	return "", false
+}
+
+func normalizeExtractedStatus(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if canonical, ok := normalizeAllowedShipmentStatus(trimmed); ok {
+		return canonical
+	}
+	return trimmed
+}
+
+func normalizeContainerSizeType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	compact := strings.NewReplacer("'", "", "\"", "", "`", "", "_", "", "-", "", " ", "").Replace(strings.ToLower(trimmed))
+	switch compact {
+	case "20", "20ft", "20gp", "20dv", "20dc", "20st", "20standard":
+		return "20FT"
+	case "40", "40ft", "40gp", "40dv", "40dc", "40st", "40standard":
+		return "40FT"
+	case "40hc", "40hq", "40fthc", "40highcube", "40fthighcube":
+		return "40FT_HC"
+	case "45", "45ft", "45hc", "45hq", "45gp":
+		return "45FT"
+	case "lcl":
+		return "LCL"
+	case "air":
+		return "AIR"
+	default:
+		return strings.ToUpper(trimmed)
+	}
 }
 
 func aiResultToExtractedPayload(res models.AIExtractedLogisticsResult) models.GmailExtractedPayload {
@@ -683,7 +903,7 @@ func aiResultToExtractedPayload(res models.AIExtractedLogisticsResult) models.Gm
 		seenCont[norm] = struct{}{}
 		containers = append(containers, models.GmailExtractedContainer{
 			ContainerNumber:   num,
-			ContainerSizeType: strings.ToUpper(strings.TrimSpace(c.ContainerSizeType)),
+			ContainerSizeType: normalizeContainerSizeType(c.ContainerSizeType),
 		})
 	}
 
@@ -723,9 +943,9 @@ func aiResultToExtractedPayload(res models.AIExtractedLogisticsResult) models.Gm
 		SupplierName:  strings.TrimSpace(res.SupplierName),
 		GoodsCategory: strings.TrimSpace(res.GoodsCategory),
 		Incoterm:      strings.ToUpper(strings.TrimSpace(res.Incoterm)),
-		ShipmentMode:  strings.ToUpper(strings.TrimSpace(res.ShipmentMode)),
-		ShipmentType:  strings.ToUpper(strings.TrimSpace(res.ShipmentType)),
-		Status:        strings.TrimSpace(res.Status),
+		ShipmentMode:  normalizeShipmentMode(res.ShipmentMode),
+		ShipmentType:  normalizeShipmentType(res.ShipmentType),
+		Status:        normalizeExtractedStatus(res.Status),
 		InvoiceNumber: strings.TrimSpace(res.InvoiceNumber),
 		InvoiceDate:   strings.TrimSpace(res.InvoiceDate),
 		Currency:      strings.ToUpper(strings.TrimSpace(res.Currency)),

@@ -500,6 +500,138 @@ describe('GmailAgentBridge & Navigation', () => {
       [],
     );
   });
+
+  it('marks scanned PDF with empty text and failed page render as FAILED instead of READY', async () => {
+    vi.mocked(gmailAgentService.listPendingAttachmentPreps).mockResolvedValueOnce([
+      {
+        id: 'ATT-PDF-EMPTY',
+        emailId: 'EML-EMPTY',
+        filename: 'blank_scan.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 500,
+        prepStatus: 'PENDING',
+      },
+    ]);
+
+    vi.mocked(gmailAgentService.getAttachmentPayload).mockResolvedValueOnce({
+      id: 'ATT-PDF-EMPTY',
+      emailId: 'EML-EMPTY',
+      filename: 'blank_scan.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 500,
+      base64Data: encodeBase64('%PDF-1.4'),
+      prepStatus: 'PENDING',
+    });
+
+    vi.mocked(extractTextFromPdf).mockResolvedValue('');
+    vi.mocked(renderPdfPagesToDataUrls).mockRejectedValue(new Error('Render failed'));
+
+    render(<GmailAgentBridge />);
+
+    await waitFor(() => {
+      expect(gmailAgentService.submitPreparedEmail).toHaveBeenCalledTimes(1);
+    });
+
+    expect(gmailAgentService.submitPreparedEmail).toHaveBeenCalledWith(
+      'EML-EMPTY',
+      [
+        {
+          attachmentId: 'ATT-PDF-EMPTY',
+          extractedText: '',
+          prepStatus: 'FAILED',
+          prepError: 'Failed to extract PDF text or render pages',
+        },
+      ],
+      [],
+    );
+  });
+
+  it('caps total vision images per email at 4 across multi-PDF and standalone image attachments', async () => {
+    vi.mocked(gmailAgentService.listPendingAttachmentPreps).mockResolvedValueOnce([
+      {
+        id: 'ATT-PDF-A',
+        emailId: 'EML-MULTI',
+        filename: 'invoice.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-PDF-B',
+        emailId: 'EML-MULTI',
+        filename: 'packing.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-IMG-C',
+        emailId: 'EML-MULTI',
+        filename: 'bl_scan.png',
+        mimeType: 'image/png',
+        sizeBytes: 500,
+        prepStatus: 'PENDING',
+      },
+    ]);
+
+    vi.mocked(gmailAgentService.getAttachmentPayload)
+      .mockResolvedValueOnce({
+        id: 'ATT-PDF-A',
+        emailId: 'EML-MULTI',
+        filename: 'invoice.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        base64Data: encodeBase64('%PDF-A'),
+        prepStatus: 'PENDING',
+      })
+      .mockResolvedValueOnce({
+        id: 'ATT-PDF-B',
+        emailId: 'EML-MULTI',
+        filename: 'packing.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        base64Data: encodeBase64('%PDF-B'),
+        prepStatus: 'PENDING',
+      })
+      .mockResolvedValueOnce({
+        id: 'ATT-IMG-C',
+        emailId: 'EML-MULTI',
+        filename: 'bl_scan.png',
+        mimeType: 'image/png',
+        sizeBytes: 500,
+        base64Data: encodeBase64('PNG-C'),
+        prepStatus: 'PENDING',
+      });
+
+    vi.mocked(extractTextFromPdf).mockResolvedValue('Scanned');
+    vi.mocked(renderPdfPagesToDataUrls)
+      .mockResolvedValueOnce([
+        'data:image/jpeg;base64,pdfA-p1',
+        'data:image/jpeg;base64,pdfA-p2',
+        'data:image/jpeg;base64,pdfA-p3',
+      ])
+      .mockResolvedValueOnce([
+        'data:image/jpeg;base64,pdfB-p1',
+        'data:image/jpeg;base64,pdfB-p2',
+        'data:image/jpeg;base64,pdfB-p3',
+      ]);
+    vi.mocked(compressImageFileToDataUrl).mockResolvedValue('data:image/jpeg;base64,imgC');
+
+    render(<GmailAgentBridge />);
+
+    await waitFor(() => {
+      expect(gmailAgentService.submitPreparedEmail).toHaveBeenCalledTimes(1);
+    });
+
+    const submittedImages = vi.mocked(gmailAgentService.submitPreparedEmail).mock.calls[0]?.[2] ?? [];
+    expect(submittedImages).toHaveLength(4);
+    expect(submittedImages).toEqual([
+      'data:image/jpeg;base64,imgC',
+      'data:image/jpeg;base64,pdfA-p1',
+      'data:image/jpeg;base64,pdfB-p1',
+      'data:image/jpeg;base64,pdfA-p2',
+    ]);
+  });
 });
 
 function makeSummary(overrides: Partial<GmailProposalSummary> = {}): GmailProposalSummary {
@@ -1155,5 +1287,69 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     const submitted = vi.mocked(gmailAgentService.approveProposal).mock.calls[0]?.[0];
     expect(submitted?.invoiceLines[0]?.quantity).toBe(12.5);
     expect(submitted?.invoiceLines[0]?.unitPrice).toBe(0.25);
+  });
+
+  it('normalizes AI-extracted mode/type/status/container size, reads lookupOptions.categories, and preserves custom select values', async () => {
+    vi.mocked(optionsService.listAll).mockResolvedValue({
+      categories: [
+        { value: 'Semiconductors', label: 'Semiconductors' },
+        { value: 'Electronics', label: 'Electronics' },
+      ],
+    });
+
+    const summary = makeSummary({ id: 'PRP-NORM-UI' });
+    const baseDetail = makeDetail({ summary });
+    const detail = makeDetail({
+      summary,
+      extracted: {
+        ...baseDetail.extracted,
+        goodsCategory: 'Custom Robotics',
+        shipmentMode: 'AIR',
+        shipmentType: 'AIR',
+        status: 'In Transit',
+        containers: [{ containerNumber: 'ONEU7654321', containerSizeType: '40HC' }],
+      },
+    });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(detail);
+
+    renderPage();
+
+    const modeSelect = (await screen.findByLabelText('Mode')) as HTMLSelectElement;
+    const typeSelect = screen.getByLabelText('Type') as HTMLSelectElement;
+    const categorySelect = screen.getByLabelText('Category') as HTMLSelectElement;
+    const statusSelect = screen.getByLabelText('Status') as HTMLSelectElement;
+    const contSizeSelect = screen.getByLabelText('Container Size 1') as HTMLSelectElement;
+
+    expect(modeSelect.value).toBe('Air');
+    expect(typeSelect.value).toBe('Air Cargo');
+    expect(statusSelect.value).toBe('in-transit');
+    expect(contSizeSelect.value).toBe('40FT_HC');
+    expect(categorySelect.value).toBe('Custom Robotics');
+    expect(within(categorySelect).getByRole('option', { name: 'Semiconductors' })).toBeInTheDocument();
+    expect(within(categorySelect).getByRole('option', { name: 'Custom Robotics' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify & Approve/i }));
+    await waitFor(() => {
+      expect(gmailAgentService.approveProposal).toHaveBeenCalledTimes(1);
+    });
+    const submitted = vi.mocked(gmailAgentService.approveProposal).mock.calls[0]?.[0];
+    expect(submitted?.shipmentMode).toBe('Air');
+    expect(submitted?.shipmentType).toBe('Air Cargo');
+    expect(submitted?.status).toBe('in-transit');
+    expect(submitted?.goodsCategory).toBe('Custom Robotics');
+    expect(submitted?.containers?.[0]?.containerSizeType).toBe('40FT_HC');
+  });
+
+  it('renders Settings dialog with max-h-[90vh] overflow-y-auto scroll container', async () => {
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([]);
+    renderPage();
+
+    const settingsBtn = await screen.findByRole('button', { name: /Settings/i });
+    fireEvent.click(settingsBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.className).toContain('max-h-[90vh]');
+    expect(dialog.className).toContain('overflow-y-auto');
   });
 });

@@ -52,10 +52,31 @@ type Service struct {
 
 	mu           sync.Mutex
 	syncMu       sync.Mutex
+	aiInFlightMu sync.Mutex
+	aiInFlight   map[string]bool
 	pendingState string
 	oauthSrv     *http.Server
 	oauthLn      net.Listener
 	eventEmitter func(name string, data any)
+}
+
+func (s *Service) tryAcquireEmailAI(emailID string) bool {
+	s.aiInFlightMu.Lock()
+	defer s.aiInFlightMu.Unlock()
+	if s.aiInFlight == nil {
+		s.aiInFlight = make(map[string]bool)
+	}
+	if s.aiInFlight[emailID] {
+		return false
+	}
+	s.aiInFlight[emailID] = true
+	return true
+}
+
+func (s *Service) releaseEmailAI(emailID string) {
+	s.aiInFlightMu.Lock()
+	defer s.aiInFlightMu.Unlock()
+	delete(s.aiInFlight, emailID)
 }
 
 // NewService creates a per-company Gmail AI Agent service.

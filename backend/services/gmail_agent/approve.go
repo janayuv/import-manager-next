@@ -745,14 +745,14 @@ func (s *Service) executeCreateShipmentTx(
 		return "", nil, gmailErr(fmt.Sprintf("invalid doStatus %q", in.DOStatus), nil)
 	}
 
-	status := strings.ToLower(strings.TrimSpace(in.Status))
+	status := strings.TrimSpace(in.Status)
 	if status == "" {
 		if actETD != "" || strings.TrimSpace(in.BLAWBNumber) != "" {
 			status = "in-transit"
 		} else {
 			status = "docs-rcvd"
 		}
-	} else if canonical, ok := allowedShipmentStatuses[status]; ok {
+	} else if canonical, ok := normalizeAllowedShipmentStatus(status); ok {
 		status = canonical
 	} else {
 		return "", nil, gmailErr(fmt.Sprintf("invalid shipment status %q", in.Status), nil)
@@ -1026,8 +1026,7 @@ func (s *Service) executeUpdateShipmentTx(
 		changedFields["grossWeightKg"] = in.GrossWeightKg
 	}
 	if selected["status"] && strings.TrimSpace(in.Status) != "" {
-		raw := strings.ToLower(strings.TrimSpace(in.Status))
-		canonical, ok := allowedShipmentStatuses[raw]
+		canonical, ok := normalizeAllowedShipmentStatus(in.Status)
 		if !ok {
 			return nil, gmailErr(fmt.Sprintf("invalid shipment status %q", in.Status), nil)
 		}

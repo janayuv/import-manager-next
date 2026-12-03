@@ -10,6 +10,7 @@ import {
 } from '@/services/gmail-agent-service';
 
 const MAX_PDF_VISION_PAGES = 4;
+const MAX_VISION_IMAGES_PER_EMAIL = 4;
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const cleaned = base64.replace(/\s+/g, '');
@@ -116,6 +117,7 @@ async function prepareSingleAttachment(
 ): Promise<{
   prepared: GmailPreparedAttachmentInput;
   imageDataUrls: string[];
+  kind: 'pdf' | 'image' | 'other';
 }> {
   const payload = await gmailAgentService.getAttachmentPayload(att.id);
   const filename = payload.filename || att.filename || '';
@@ -127,11 +129,9 @@ async function prepareSingleAttachment(
   const isPdf = lowerName.endsWith('.pdf') || lowerMime === 'application/pdf';
   if (isPdf) {
     let extractedText = '';
-    let textFailed = false;
     try {
       extractedText = (await extractTextFromPdf(bytes.slice())).trim();
     } catch {
-      textFailed = true;
       extractedText = '';
     }
 
@@ -142,7 +142,7 @@ async function prepareSingleAttachment(
       renderedPages = [];
     }
 
-    if (textFailed && renderedPages.length === 0) {
+    if (!extractedText && renderedPages.length === 0) {
       return {
         prepared: {
           attachmentId: att.id,
@@ -151,6 +151,7 @@ async function prepareSingleAttachment(
           prepError: 'Failed to extract PDF text or render pages',
         },
         imageDataUrls: [],
+        kind: 'pdf',
       };
     }
 
@@ -161,6 +162,7 @@ async function prepareSingleAttachment(
         prepStatus: 'READY',
       },
       imageDataUrls: renderedPages,
+      kind: 'pdf',
     };
   }
 
@@ -177,6 +179,7 @@ async function prepareSingleAttachment(
           prepStatus: 'READY',
         },
         imageDataUrls: [],
+        kind: 'other',
       };
     } catch (err) {
       return {
@@ -187,6 +190,7 @@ async function prepareSingleAttachment(
           prepError: err instanceof Error ? err.message : 'Failed to parse .xlsx workbook',
         },
         imageDataUrls: [],
+        kind: 'other',
       };
     }
   }
@@ -207,6 +211,7 @@ async function prepareSingleAttachment(
           prepStatus: 'READY',
         },
         imageDataUrls: dataUrl ? [dataUrl] : [],
+        kind: 'image',
       };
     } catch (err) {
       return {
@@ -217,6 +222,7 @@ async function prepareSingleAttachment(
           prepError: err instanceof Error ? err.message : 'Failed to compress image attachment',
         },
         imageDataUrls: [],
+        kind: 'image',
       };
     }
   }
@@ -229,7 +235,31 @@ async function prepareSingleAttachment(
       prepError: `Unsupported attachment type: ${mimeType || filename || 'unknown'}`,
     },
     imageDataUrls: [],
+    kind: 'other',
   };
+}
+
+function capEmailVisionImages(standaloneImages: string[], pdfPageLists: string[][]): string[] {
+  const capped: string[] = [];
+  for (const img of standaloneImages) {
+    if (capped.length >= MAX_VISION_IMAGES_PER_EMAIL) {
+      return capped;
+    }
+    capped.push(img);
+  }
+  const maxPages = pdfPageLists.reduce((max, list) => Math.max(max, list.length), 0);
+  for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+    for (const pages of pdfPageLists) {
+      const page = pages[pageIdx];
+      if (page) {
+        if (capped.length >= MAX_VISION_IMAGES_PER_EMAIL) {
+          return capped;
+        }
+        capped.push(page);
+      }
+    }
+  }
+  return capped;
 }
 
 /**
@@ -279,7 +309,8 @@ export function GmailAgentBridge(): null {
           }
 
           const preparedList: GmailPreparedAttachmentInput[] = [];
-          const imageDataUrls: string[] = [];
+          const standaloneImages: string[] = [];
+          const pdfPageLists: string[][] = [];
 
           for (const att of attachments) {
             if (!mountedRef.current) {
@@ -289,7 +320,11 @@ export function GmailAgentBridge(): null {
               const result = await prepareSingleAttachment(att);
               preparedList.push(result.prepared);
               if (result.imageDataUrls.length > 0) {
-                imageDataUrls.push(...result.imageDataUrls);
+                if (result.kind === 'image') {
+                  standaloneImages.push(...result.imageDataUrls);
+                } else {
+                  pdfPageLists.push(result.imageDataUrls);
+                }
               }
             } catch (err) {
               preparedList.push({
@@ -300,6 +335,8 @@ export function GmailAgentBridge(): null {
               });
             }
           }
+
+          const imageDataUrls = capEmailVisionImages(standaloneImages, pdfPageLists);
 
           if (!mountedRef.current) {
             return;

@@ -176,15 +176,189 @@ function decodeBase64Utf8(base64: string): string {
   }
 }
 
+function normalizeShipmentMode(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 'Sea';
+  const key = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  switch (key) {
+    case 'sea':
+    case 'ocean':
+    case 'sea freight':
+    case 'maritime':
+    case 'vessel':
+      return 'Sea';
+    case 'air':
+    case 'air freight':
+    case 'airfreight':
+    case 'air cargo':
+    case 'flight':
+      return 'Air';
+    case 'road':
+    case 'road transport':
+    case 'truck':
+    case 'surface':
+      return 'Road';
+    case 'rail':
+    case 'rail freight':
+    case 'train':
+      return 'Rail';
+    case 'courier':
+    case 'express':
+    case 'express courier':
+    case 'parcel':
+      return 'Courier';
+    default:
+      return trimmed;
+  }
+}
+
+function normalizeShipmentType(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 'FCL';
+  const key = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  switch (key) {
+    case 'fcl':
+    case 'full container':
+    case 'full container load':
+      return 'FCL';
+    case 'lcl':
+    case 'less than container':
+    case 'less than container load':
+    case 'consolidation':
+      return 'LCL';
+    case 'air':
+    case 'air cargo':
+    case 'aircargo':
+    case 'air freight':
+      return 'Air Cargo';
+    case 'courier':
+    case 'courier parcel':
+    case 'express':
+      return 'Courier';
+    case 'breakbulk':
+    case 'break bulk':
+      return 'Breakbulk';
+    default:
+      return trimmed;
+  }
+}
+
+function normalizeShipmentStatus(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 'docs-rcvd';
+  const key = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  switch (key) {
+    case 'docs rcvd':
+    case 'docu received':
+    case 'documents received':
+    case 'docs received':
+    case 'document received':
+      return 'docs-rcvd';
+    case 'in transit':
+    case 'intransit':
+    case 'transit':
+    case 'shipped':
+    case 'departed':
+    case 'on water':
+    case 'sailing':
+      return 'in-transit';
+    case 'customs clearance':
+    case 'customs':
+    case 'under clearance':
+    case 'clearance':
+      return 'customs-clearance';
+    case 'ready dly':
+    case 'ready for delivery':
+    case 'ready delivery':
+    case 'do released':
+      return 'ready-dly';
+    case 'in warehouse':
+    case 'warehouse':
+    case 'warehoused':
+      return 'in-warehouse';
+    case 'partially delivered':
+    case 'partial delivery':
+      return 'partially-delivered';
+    case 'delivered':
+      return 'delivered';
+    case 'cancelled':
+    case 'canceled':
+      return 'cancelled';
+    case 'finalized':
+    case 'finalised':
+      return 'finalized';
+    case 'closed':
+      return 'closed';
+    case 'completed':
+      return 'completed';
+    default:
+      return trimmed;
+  }
+}
+
+function normalizeContainerSizeType(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '40FT';
+  const key = trimmed.toLowerCase().replace(/['"`_\-\s]+/g, '');
+  switch (key) {
+    case '20':
+    case '20ft':
+    case '20gp':
+    case '20dv':
+    case '20dc':
+    case '20st':
+    case '20standard':
+      return '20FT';
+    case '40':
+    case '40ft':
+    case '40gp':
+    case '40dv':
+    case '40dc':
+    case '40st':
+    case '40standard':
+      return '40FT';
+    case '40hc':
+    case '40hq':
+    case '40fthc':
+    case '40highcube':
+    case '40fthighcube':
+      return '40FT_HC';
+    case '45':
+    case '45ft':
+    case '45hc':
+    case '45hq':
+    case '45gp':
+      return '45FT';
+    case 'lcl':
+      return 'LCL';
+    case 'air':
+      return 'AIR';
+    default:
+      return trimmed.toUpperCase();
+  }
+}
+
+function withCurrentOption(baseOptions: readonly string[], current?: string): string[] {
+  const clean = (current ?? '').trim();
+  if (!clean || baseOptions.includes(clean)) {
+    return [...baseOptions];
+  }
+  return [clean, ...baseOptions];
+}
+
 function buildInitialForm(detail: GmailProposalDetail): EditableProposalForm {
   const ext = detail.extracted;
   const diff = detail.diff;
   const selectedFields = (diff.fields ?? []).filter((f) => f.selected).map((f) => f.field);
 
-  const containers: GmailExtractedContainer[] =
+  const rawContainers: GmailExtractedContainer[] =
     ext.containers && ext.containers.length > 0
-      ? ext.containers.map((c) => ({ ...c }))
-      : (diff.addContainers ?? []).map((c) => ({ ...c }));
+      ? ext.containers
+      : diff.addContainers ?? [];
+  const containers: GmailExtractedContainer[] = rawContainers.map((c) => ({
+    ...c,
+    containerSizeType: normalizeContainerSizeType(c.containerSizeType),
+  }));
 
   const lines: EditableProposalLine[] = (ext.lines ?? []).map((ln) => ({
     ...ln,
@@ -199,11 +373,11 @@ function buildInitialForm(detail: GmailProposalDetail): EditableProposalForm {
 
   return {
     supplierId: detail.summary.resolvedSupplierId || diff.matchedSupplierId || '',
-    goodsCategory: ext.goodsCategory || 'General',
-    incoterm: ext.incoterm || 'CIF',
-    shipmentMode: ext.shipmentMode || 'Sea',
-    shipmentType: ext.shipmentType || 'FCL',
-    status: ext.status || 'docs-rcvd',
+    goodsCategory: (ext.goodsCategory || '').trim() || 'General',
+    incoterm: (ext.incoterm || '').trim() || 'CIF',
+    shipmentMode: normalizeShipmentMode(ext.shipmentMode),
+    shipmentType: normalizeShipmentType(ext.shipmentType),
+    status: normalizeShipmentStatus(ext.status),
     invoiceNumber: ext.invoiceNumber || '',
     invoiceDate: ext.invoiceDate || '',
     currency: ext.currency || 'USD',
@@ -699,17 +873,42 @@ export function GmailAgentPage() {
     [suppliers],
   );
 
+  const modeChoices = React.useMemo(() => {
+    const opts = lookupOptions.shipment_modes;
+    const base = opts && opts.length > 0 ? opts.map((o) => o.value) : SHIPMENT_MODES;
+    return withCurrentOption(base, form?.shipmentMode);
+  }, [lookupOptions, form?.shipmentMode]);
+
+  const typeChoices = React.useMemo(() => {
+    const opts = lookupOptions.shipment_types;
+    const base = opts && opts.length > 0 ? opts.map((o) => o.value) : SHIPMENT_TYPES;
+    return withCurrentOption(base, form?.shipmentType);
+  }, [lookupOptions, form?.shipmentType]);
+
   const incotermChoices = React.useMemo(() => {
     const opts = lookupOptions.incoterms;
-    if (opts && opts.length > 0) return opts.map((o) => o.value);
-    return DEFAULT_INCOTERMS;
-  }, [lookupOptions]);
+    const base = opts && opts.length > 0 ? opts.map((o) => o.value) : DEFAULT_INCOTERMS;
+    return withCurrentOption(base, form?.incoterm);
+  }, [lookupOptions, form?.incoterm]);
 
   const categoryChoices = React.useMemo(() => {
-    const opts = lookupOptions.goods_categories;
-    if (opts && opts.length > 0) return opts.map((o) => o.value);
-    return DEFAULT_CATEGORIES;
-  }, [lookupOptions]);
+    const opts =
+      lookupOptions.categories && lookupOptions.categories.length > 0
+        ? lookupOptions.categories
+        : lookupOptions.goods_categories;
+    const base = opts && opts.length > 0 ? opts.map((o) => o.value) : DEFAULT_CATEGORIES;
+    return withCurrentOption(base, form?.goodsCategory);
+  }, [lookupOptions, form?.goodsCategory]);
+
+  const statusChoices = React.useMemo(
+    () => withCurrentOption(SHIPMENT_STATUSES, form?.status),
+    [form?.status],
+  );
+
+  const doStatusChoices = React.useMemo(
+    () => withCurrentOption(DO_STATUSES, form?.doStatus),
+    [form?.doStatus],
+  );
 
   const isTerminalProposal =
     detail?.summary.approvalStatus === 'APPROVED' ||
@@ -1174,7 +1373,7 @@ export function GmailAgentPage() {
                         }
                         className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                       >
-                        {SHIPMENT_MODES.map((m) => (
+                        {modeChoices.map((m) => (
                           <option key={m} value={m}>
                             {m}
                           </option>
@@ -1193,7 +1392,7 @@ export function GmailAgentPage() {
                         }
                         className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                       >
-                        {SHIPMENT_TYPES.map((t) => (
+                        {typeChoices.map((t) => (
                           <option key={t} value={t}>
                             {t}
                           </option>
@@ -1250,7 +1449,7 @@ export function GmailAgentPage() {
                         }
                         className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                       >
-                        {SHIPMENT_STATUSES.map((st) => (
+                        {statusChoices.map((st) => (
                           <option key={st} value={st}>
                             {st}
                           </option>
@@ -1487,7 +1686,7 @@ export function GmailAgentPage() {
                         }
                         className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
                       >
-                        {DO_STATUSES.map((ds) => (
+                        {doStatusChoices.map((ds) => (
                           <option key={ds} value={ds}>
                             {ds}
                           </option>
@@ -1570,7 +1769,7 @@ export function GmailAgentPage() {
                               }
                               className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                             >
-                              {CONTAINER_SIZES.map((sz) => (
+                              {withCurrentOption(CONTAINER_SIZES, c.containerSizeType || '40FT').map((sz) => (
                                 <option key={sz} value={sz}>
                                   {sz}
                                 </option>
@@ -1992,7 +2191,7 @@ export function GmailAgentPage() {
 
       {/* Settings Drawer / Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Settings2 className="h-5 w-5 text-primary" />

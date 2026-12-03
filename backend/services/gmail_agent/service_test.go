@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2849,5 +2850,234 @@ func TestRejectAndIgnoreProposals(t *testing.T) {
 	rejIgnList, err := env.svc.ListProposals("REJECTED_IGNORED")
 	if err != nil || len(rejIgnList) != 2 {
 		t.Fatalf("expected 2 items in REJECTED_IGNORED filter, got %d err=%v", len(rejIgnList), err)
+	}
+}
+
+func TestAIExtractionNormalizesModeTypeStatusContainerAndApprovesCleanly(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-NORM", "Seoul Electronics Corp")
+	seedTestItem(t, env.db, "ITM-NORM", "PRT-NORM-1", "Display Driver", "PCS", "85423900", 50.0, "7.5", "10", "18")
+
+	seedTestStagedEmail(t, env.db, "EML-NORM-1", "gm-norm-1", "Air Shipment INV-NORM-1", "Pre-alert", "PENDING_PREP", "ATT-NORM-1", "invoice.pdf")
+	aiMock := &mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "MIXED",
+				SupplierName:  "Seoul Electronics Corp",
+				GoodsCategory: "Electronics",
+				Incoterm:      "CIF",
+				ShipmentMode:  "AIR",
+				ShipmentType:  "AIR",
+				Status:        "In Transit",
+				InvoiceNumber: "INV-NORM-1",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				TotalValue:    500.0,
+				BLAWBNumber:   "176-55443322",
+				Containers: []models.AIExtractedContainer{
+					{ContainerNumber: "CONT-HC-1", ContainerSizeType: "40HC"},
+					{ContainerNumber: "CONT-GP-2", ContainerSizeType: "20GP"},
+				},
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "PRT-NORM-1", Description: "Display Driver", Unit: "PCS", Quantity: 10, UnitPrice: 50.0},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	}
+	env.svc.SetAIExtractor(aiMock)
+
+	staged, err := env.svc.SubmitPreparedEmail("EML-NORM-1", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-NORM-1", ExtractedText: "INV-NORM-1 176-55443322", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail failed: %v", err)
+	}
+
+	if staged.Extracted.Status != "in-transit" {
+		t.Fatalf("expected normalized status 'in-transit', got %q", staged.Extracted.Status)
+	}
+	if staged.Extracted.ShipmentMode != "Air" {
+		t.Fatalf("expected normalized shipmentMode 'Air', got %q", staged.Extracted.ShipmentMode)
+	}
+	if staged.Extracted.ShipmentType != "Air Cargo" {
+		t.Fatalf("expected normalized shipmentType 'Air Cargo', got %q", staged.Extracted.ShipmentType)
+	}
+	if len(staged.Extracted.Containers) != 2 ||
+		staged.Extracted.Containers[0].ContainerSizeType != "40FT_HC" ||
+		staged.Extracted.Containers[1].ContainerSizeType != "20FT" {
+		t.Fatalf("expected normalized container sizes 40FT_HC and 20FT, got %+v", staged.Extracted.Containers)
+	}
+
+	approved, err := env.svc.ApproveProposal(models.ApproveGmailProposalInput{
+		ProposalID:         staged.Summary.ID,
+		SupplierID:         "SUP-NORM",
+		CreateDraftInvoice: true,
+		GoodsCategory:      staged.Extracted.GoodsCategory,
+		Incoterm:           staged.Extracted.Incoterm,
+		ShipmentMode:       staged.Extracted.ShipmentMode,
+		ShipmentType:       staged.Extracted.ShipmentType,
+		Status:             "In Transit", // also verify ApproveProposal accepts un-normalized human-readable status
+		InvoiceNumber:      staged.Extracted.InvoiceNumber,
+		InvoiceDate:        staged.Extracted.InvoiceDate,
+		Currency:           staged.Extracted.Currency,
+		InvoiceValue:       staged.Extracted.TotalValue,
+		BLAWBNumber:        staged.Extracted.BLAWBNumber,
+		Containers:         staged.Extracted.Containers,
+		InvoiceLines: []models.ApproveGmailInvoiceLineInput{
+			{ItemID: "ITM-NORM", PartNumber: "PRT-NORM-1", Description: "Display Driver", Unit: "PCS", Quantity: 10, UnitPrice: 50.0, ContainerNumber: "CONT-HC-1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApproveProposal failed: %v", err)
+	}
+	if approved.Summary.ApprovalStatus != "APPROVED" || approved.ApprovedShipmentID == "" {
+		t.Fatalf("expected APPROVED with shipment ID, got %+v", approved.Summary)
+	}
+
+	var mode, shipType, status string
+	if err := env.db.QueryRow(`SELECT shipment_mode, shipment_type, status FROM shipments WHERE id = ?`, approved.ApprovedShipmentID).Scan(&mode, &shipType, &status); err != nil {
+		t.Fatalf("query created shipment: %v", err)
+	}
+	if mode != "Air" || shipType != "Air Cargo" || status != "in-transit" {
+		t.Fatalf("expected mode='Air' type='Air Cargo' status='in-transit', got mode=%q type=%q status=%q", mode, shipType, status)
+	}
+}
+
+func TestSubmitPreparedEmail_ConcurrentProcessPendingAIEmails_NoCorruption(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-CONC", "Osaka Motors Ltd")
+	seedTestStagedEmail(t, env.db, "EML-CONC-1", "gm-conc-1", "Pre-Alert INV-CONC-1", "Body", "PENDING_PREP", "ATT-CONC-1", "doc.pdf")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var callCount int32
+
+	aiMock := &mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			n := atomic.AddInt32(&callCount, 1)
+			if n == 1 {
+				close(started)
+				<-release
+			}
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "Osaka Motors Ltd",
+				InvoiceNumber: "INV-CONC-1",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				TotalValue:    1000.0,
+				ModelUsed:     "openrouter/free",
+			}, nil
+		},
+	}
+	env.svc.SetAIExtractor(aiMock)
+
+	type submitRes struct {
+		detail models.GmailProposalDetail
+		err    error
+	}
+	subCh := make(chan submitRes, 1)
+	go func() {
+		d, err := env.svc.SubmitPreparedEmail("EML-CONC-1", []models.GmailPreparedAttachmentInput{
+			{AttachmentID: "ATT-CONC-1", ExtractedText: "INV-CONC-1", PrepStatus: "READY"},
+		}, nil)
+		subCh <- submitRes{detail: d, err: err}
+	}()
+
+	// Wait until SubmitPreparedEmail has already set PENDING_AI and entered AI extraction.
+	<-started
+
+	// Run ProcessPendingAIEmails concurrently while SubmitPreparedEmail is in flight.
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("concurrent ProcessPendingAIEmails returned unexpected error: %v", err)
+	}
+
+	close(release)
+	res := <-subCh
+	if res.err != nil {
+		t.Fatalf("SubmitPreparedEmail failed: %v", res.err)
+	}
+
+	// Run ProcessPendingAIEmails once more after completion to ensure idempotency.
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("post-completion ProcessPendingAIEmails failed: %v", err)
+	}
+
+	if got := atomic.LoadInt32(&callCount); got != 1 {
+		t.Fatalf("expected exactly 1 AI extraction call (no duplicate extraction), got %d", got)
+	}
+
+	var procStatus string
+	var propCount int
+	if err := env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE id = 'EML-CONC-1'`).Scan(&procStatus); err != nil {
+		t.Fatalf("query email status: %v", err)
+	}
+	if err := env.db.QueryRow(`SELECT COUNT(*) FROM gmail_agent_proposals WHERE email_id = 'EML-CONC-1'`).Scan(&propCount); err != nil {
+		t.Fatalf("count proposals: %v", err)
+	}
+	if procStatus != "PROCESSED" || propCount != 1 {
+		t.Fatalf("expected PROCESSED and 1 proposal, got status=%q propCount=%d", procStatus, propCount)
+	}
+}
+
+func TestProcessPendingAIEmails_KeepsPendingAIOnTransientGatewayAndTimeoutErrors(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-RET", "Hamburg Steel GmbH")
+	seedTestStagedEmail(t, env.db, "EML-RET-1", "gm-ret-1", "Pre-Alert INV-RET-1", "Body", "PENDING_AI", "", "")
+
+	transientErrs := []error{
+		errors.New("openrouter API error (502): Bad Gateway"),
+		errors.New("openrouter API error (503): Service Unavailable"),
+		errors.New("openrouter API error (504): Gateway Timeout"),
+		errors.New("openrouter API error (500): Internal Server Error"),
+		context.DeadlineExceeded,
+		errors.New("dial tcp 1.2.3.4:443: connect: connection refused"),
+		errors.New("read tcp: unexpected EOF"),
+	}
+
+	var currentErr error
+	var shouldSucceed bool
+	aiMock := &mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			if !shouldSucceed {
+				return models.AIExtractedLogisticsResult{}, currentErr
+			}
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "PRE_ALERT",
+				SupplierName:  "Hamburg Steel GmbH",
+				InvoiceNumber: "INV-RET-1",
+				InvoiceDate:   "2026-12-03",
+				ModelUsed:     "openrouter/free",
+			}, nil
+		},
+	}
+	env.svc.SetAIExtractor(aiMock)
+
+	for _, tErr := range transientErrs {
+		currentErr = tErr
+		if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+			t.Fatalf("expected transient error %v not to fail ProcessPendingAIEmails, got %v", tErr, err)
+		}
+		var procStatus string
+		if err := env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE id = 'EML-RET-1'`).Scan(&procStatus); err != nil {
+			t.Fatalf("query status after %v: %v", tErr, err)
+		}
+		if procStatus != "PENDING_AI" {
+			t.Fatalf("expected PENDING_AI after transient error %v, got %q", tErr, procStatus)
+		}
+	}
+
+	// Once AI recovers, the next retry processes EML-RET-1 into a proposal.
+	shouldSucceed = true
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("expected recovery ProcessPendingAIEmails to succeed, got %v", err)
+	}
+	var finalStatus string
+	if err := env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE id = 'EML-RET-1'`).Scan(&finalStatus); err != nil {
+		t.Fatalf("query final status: %v", err)
+	}
+	if finalStatus != "PROCESSED" {
+		t.Fatalf("expected PROCESSED after recovery, got %q", finalStatus)
 	}
 }
