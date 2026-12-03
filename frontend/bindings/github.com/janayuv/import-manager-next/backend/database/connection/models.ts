@@ -64,3 +64,23 @@ export class Manager {
         return new Manager($$parsedSource as Partial<Manager>);
     }
 }
+
+/**
+ * RestoreControl coordinates a process-wide barrier during backup restore and recovery operations.
+ */
+export class RestoreControl {
+
+    /** Creates a new RestoreControl instance. */
+    constructor($$source: Partial<RestoreControl> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RestoreControl instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RestoreControl {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RestoreControl($$parsedSource as Partial<RestoreControl>);
+    }
+}

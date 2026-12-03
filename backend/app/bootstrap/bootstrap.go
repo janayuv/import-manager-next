@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/app/config"
@@ -30,6 +31,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/database_management"
 	"github.com/janayuv/import-manager-next/backend/services/expense_reports"
 	"github.com/janayuv/import-manager-next/backend/services/expenses"
+	"github.com/janayuv/import-manager-next/backend/services/gmail_agent"
 	"github.com/janayuv/import-manager-next/backend/services/google_drive"
 	"github.com/janayuv/import-manager-next/backend/services/health"
 	"github.com/janayuv/import-manager-next/backend/services/invoice"
@@ -94,6 +96,7 @@ type Runtime struct {
 	MobileSync         *mobile_sync.Service
 	HealthService      *health.Service
 	AI                 *ai.Service
+	GmailAgent         *gmail_agent.Service
 	DBKey              string
 }
 
@@ -198,9 +201,6 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	workflowSvc := workflow.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl, cfg.Paths.ExportsDir, cfg.Paths.LogsDir, cfg.AppVersion)
 	sched := scheduler.New(workflowSvc, backupSvc, restoreCtrl, 5*time.Minute)
 	sched.SetRecycleRunner(recycle_bin.NewRetentionRunner(recycleSvc))
-	if !cfg.RecoveryMode {
-		sched.Start()
-	}
 
 	updaterSvc := updater.NewService(cfg, securitySvc, auditSvc)
 
@@ -283,6 +283,16 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	}
 	rt.Company = companySvc
 
+	gmailAgentSvc := gmail_agent.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, companySvc.GetActiveID(), dbKey)
+	gmailAgentSvc.SetAIExtractor(aiSvc)
+	gmailAgentSvc.SetScheduledAIExtractor(ai.NewSystemLogisticsExtractor(aiSvc))
+	gmailAgentSvc.SetRestoreControl(restoreCtrl)
+	sched.SetGmailRunner(gmailAgentSvc)
+	rt.GmailAgent = gmailAgentSvc
+	if !cfg.RecoveryMode {
+		sched.Start()
+	}
+
 	mobileSyncSvc := mobile_sync.NewService(securitySvc, backupSvc, companySvc, auditSvc, keyStore, cfg.Paths.BackupsDir, cfg.AppVersion, logger)
 	mobileSyncSvc.SetDB(dbMgr.DB())
 	if !cfg.RecoveryMode && mobileSyncSvc.IsEnabled() {
@@ -359,6 +369,15 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 
 	if r.Company != nil {
 		r.Company.SetActiveDB(newMgr.DB())
+	}
+	if r.GmailAgent != nil {
+		activeCompID := strings.TrimSpace(compID)
+		if activeCompID == "" && r.Company != nil {
+			if activeComp, cErr := r.Company.GetActiveCompany(); cErr == nil {
+				activeCompID = activeComp.ID
+			}
+		}
+		r.GmailAgent.SetDB(newMgr.DB(), activeCompID)
 	}
 
 	if h, hErr := newMgr.Health(); hErr == nil {

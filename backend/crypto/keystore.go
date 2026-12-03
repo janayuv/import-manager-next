@@ -18,6 +18,8 @@ const (
 	BackupPassphraseAccount       = "ImportManager_BackupPassphrase_v1"
 	GoogleDriveTokensAccount      = "ImportManager_GoogleDriveTokens_v1"
 	GoogleDriveOAuthClientAccount = "ImportManager_GoogleDriveOAuthClient_v1"
+	GmailOAuthClientAccountPrefix = "ImportManager_GmailOAuthClient_v1_"
+	GmailOAuthTokensAccountPrefix = "ImportManager_GmailOAuthTokens_v1_"
 	OpenRouterAPIKeyAccount       = "ImportManager_OpenRouterApiKey_v1"
 )
 

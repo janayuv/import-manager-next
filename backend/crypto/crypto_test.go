@@ -87,3 +87,76 @@ func TestIMBK2RoundTripAndSidecar(t *testing.T) {
 		t.Fatalf("VerifyFileSidecarSHA256 failed: got=%s expected=%s err=%v", gotHex, expectedHex, err)
 	}
 }
+
+func TestEncryptDecryptBytesAESGCM(t *testing.T) {
+	if appcrypto.GmailOAuthClientAccountPrefix == "" || appcrypto.GmailOAuthTokensAccountPrefix == "" {
+		t.Fatalf("expected non-empty Gmail OAuth account prefixes")
+	}
+	if appcrypto.GmailOAuthClientAccountPrefix == appcrypto.GmailOAuthTokensAccountPrefix {
+		t.Fatalf("expected distinct Gmail OAuth client and token account prefixes")
+	}
+
+	keys := [][]byte{
+		[]byte("db-key-hex-material-0123456789abcdef0123456789abcdef"),
+		bytes.Repeat([]byte{0x42}, 32), // exact 32-byte key
+	}
+	payloads := [][]byte{
+		[]byte("PDF binary attachment bytes \x00\x01\x02\xff"),
+		{},
+	}
+
+	for _, key := range keys {
+		for _, plain := range payloads {
+			blob1, err := appcrypto.EncryptBytesAESGCM(plain, key)
+			if err != nil {
+				t.Fatalf("EncryptBytesAESGCM failed: %v", err)
+			}
+			blob2, err := appcrypto.EncryptBytesAESGCM(plain, key)
+			if err != nil {
+				t.Fatalf("EncryptBytesAESGCM second call failed: %v", err)
+			}
+			if bytes.Equal(blob1, blob2) {
+				t.Fatalf("expected distinct ciphertexts due to random nonce")
+			}
+
+			dec, err := appcrypto.DecryptBytesAESGCM(blob1, key)
+			if err != nil {
+				t.Fatalf("DecryptBytesAESGCM failed: %v", err)
+			}
+			if !bytes.Equal(dec, plain) {
+				t.Fatalf("decrypted mismatch: got=%x want=%x", dec, plain)
+			}
+
+			// Tamper last byte (GCM tag / ciphertext)
+			tampered := append([]byte(nil), blob1...)
+			tampered[len(tampered)-1] ^= 0xff
+			if _, err := appcrypto.DecryptBytesAESGCM(tampered, key); err == nil {
+				t.Fatalf("expected error on tampered ciphertext")
+			}
+
+			// Tamper header byte
+			tamperedHdr := append([]byte(nil), blob1...)
+			tamperedHdr[0] ^= 0x01
+			if _, err := appcrypto.DecryptBytesAESGCM(tamperedHdr, key); err == nil {
+				t.Fatalf("expected error on tampered header")
+			}
+
+			// Wrong key
+			if _, err := appcrypto.DecryptBytesAESGCM(blob1, []byte("wrong-key-material")); err == nil {
+				t.Fatalf("expected error on wrong key material")
+			}
+
+			// Truncated blob
+			if _, err := appcrypto.DecryptBytesAESGCM(blob1[:8], key); err == nil {
+				t.Fatalf("expected error on truncated blob")
+			}
+		}
+	}
+
+	if _, err := appcrypto.EncryptBytesAESGCM([]byte("data"), nil); err == nil {
+		t.Fatalf("expected error for empty key material on encrypt")
+	}
+	if _, err := appcrypto.DecryptBytesAESGCM([]byte("IMGCM1123456789012345678901234567890"), nil); err == nil {
+		t.Fatalf("expected error for empty key material on decrypt")
+	}
+}

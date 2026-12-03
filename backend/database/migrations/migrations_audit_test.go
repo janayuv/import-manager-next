@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 27 {
-		t.Fatalf("expected 27 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 28 {
+		t.Fatalf("expected 28 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -51,9 +51,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 176 tables, 1 view
-	if len(tables) != 176 {
-		t.Errorf("expected exactly 176 tables, got %d", len(tables))
+	// Verify exact count: 179 tables, 1 view
+	if len(tables) != 179 {
+		t.Errorf("expected exactly 179 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -217,8 +217,8 @@ func TestMigration0027_ContainerItemTrackingAndReportViewParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 27 {
-		t.Fatalf("expected 27 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 27 {
+		t.Fatalf("expected at least 27 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	// Verify container_id column exists on invoice_line_items
@@ -314,5 +314,93 @@ func TestMigration0027_ContainerItemTrackingAndReportViewParity(t *testing.T) {
 	expectedLdc := 6.6696 // ROUND((45000 + 1000 + 100) / 6912.0, 4)
 	if ldcPerQty != expectedLdc {
 		t.Fatalf("expected ldc_per_qty %v, got %v", expectedLdc, ldcPerQty)
+	}
+}
+
+func TestMigration0028_GmailAgentSchema(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.5.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion != 28 {
+		t.Fatalf("expected 28 applied migrations, got %d", res.CurrentVersion)
+	}
+
+	for _, tbl := range []string{"gmail_agent_emails", "gmail_agent_attachments", "gmail_agent_proposals"} {
+		var count int
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?
+		`, tbl).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected table %s to exist (count=%d, err=%v)", tbl, count, err)
+		}
+	}
+
+	for _, idx := range []string{
+		"idx_gmail_emails_status",
+		"idx_gmail_attachments_email",
+		"idx_gmail_proposals_status",
+		"idx_gmail_proposals_shipment",
+	} {
+		var count int
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name = ?
+		`, idx).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected index %s to exist (count=%d, err=%v)", idx, count, err)
+		}
+	}
+
+	// Insert email and verify UNIQUE(gmail_message_id)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_emails (id, gmail_message_id, subject, processing_status, created_at, updated_at)
+		VALUES ('EML-1', 'msg-001', 'Fwd: Pre-Alert INV-1', 'PENDING_PREP', '2026-12-03T05:00:00Z', '2026-12-03T05:00:00Z')
+	`); err != nil {
+		t.Fatalf("insert gmail_agent_emails failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_emails (id, gmail_message_id, subject)
+		VALUES ('EML-2', 'msg-001', 'Duplicate message id')
+	`); err == nil {
+		t.Fatalf("expected duplicate gmail_message_id insert to fail")
+	}
+
+	// Insert attachment linked to email
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_attachments (id, email_id, filename, mime_type, size_bytes, encrypted_payload, prep_status, created_at)
+		VALUES ('ATT-1', 'EML-1', 'invoice.pdf', 'application/pdf', 128, X'010203', 'PENDING', '2026-12-03T05:00:00Z')
+	`); err != nil {
+		t.Fatalf("insert gmail_agent_attachments failed: %v", err)
+	}
+
+	// Insert proposal and verify UNIQUE(email_id) enforcement (1 email = 1 proposal)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_proposals (id, email_id, proposal_action, doc_category, extracted_json, approval_status, created_at, updated_at)
+		VALUES ('PROP-1', 'EML-1', 'CREATE_SHIPMENT', 'PRE_ALERT', '{}', 'PENDING_REVIEW', '2026-12-03T05:00:00Z', '2026-12-03T05:00:00Z')
+	`); err != nil {
+		t.Fatalf("insert gmail_agent_proposals failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_proposals (id, email_id, proposal_action, doc_category, extracted_json, approval_status, created_at, updated_at)
+		VALUES ('PROP-2', 'EML-1', 'UPDATE_SHIPMENT', 'BL_DETAILS', '{}', 'PENDING_REVIEW', '2026-12-03T05:01:00Z', '2026-12-03T05:01:00Z')
+	`); err == nil {
+		t.Fatalf("expected duplicate email_id in gmail_agent_proposals to fail UNIQUE constraint")
+	}
+
+	// Verify ON DELETE CASCADE from gmail_agent_emails
+	if _, err := db.ExecContext(ctx, `DELETE FROM gmail_agent_emails WHERE id = 'EML-1'`); err != nil {
+		t.Fatalf("delete gmail_agent_emails failed: %v", err)
+	}
+	var attCount, propCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gmail_agent_attachments WHERE email_id = 'EML-1'`).Scan(&attCount); err != nil || attCount != 0 {
+		t.Fatalf("expected cascaded attachment delete, got count=%d err=%v", attCount, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gmail_agent_proposals WHERE email_id = 'EML-1'`).Scan(&propCount); err != nil || propCount != 0 {
+		t.Fatalf("expected cascaded proposal delete, got count=%d err=%v", propCount, err)
 	}
 }

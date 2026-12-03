@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
 	"github.com/janayuv/import-manager-next/backend/models"
@@ -1617,4 +1618,292 @@ func (s *Service) GenerateTechnicalWriteUp(in models.AITechnicalWriteUpInput) (m
 		ModelUsed: modelUsed,
 		Cached:    false,
 	}, nil
+}
+
+type rawLogisticsExtractResponse struct {
+	DocCategory   string                            `json:"docCategory"`
+	SupplierName  string                            `json:"supplierName"`
+	GoodsCategory string                            `json:"goodsCategory"`
+	Incoterm      string                            `json:"incoterm"`
+	ShipmentMode  string                            `json:"shipmentMode"`
+	ShipmentType  string                            `json:"shipmentType"`
+	Status        string                            `json:"status"`
+	InvoiceNumber string                            `json:"invoiceNumber"`
+	InvoiceDate   string                            `json:"invoiceDate"`
+	Currency      string                            `json:"currency"`
+	TotalValue    float64                           `json:"totalValue"`
+	BLAWBNumber   string                            `json:"blAwbNumber"`
+	BLAWBDate     string                            `json:"blAwbDate"`
+	VesselName    string                            `json:"vesselName"`
+	ForwarderName string                            `json:"forwarderName"`
+	CHAName       string                            `json:"chaName"`
+	DONumber      string                            `json:"doNumber"`
+	DOReleaseDate string                            `json:"doReleaseDate"`
+	DOStatus      string                            `json:"doStatus"`
+	ETD           string                            `json:"etd"`
+	ETA           string                            `json:"eta"`
+	RevisedETA    string                            `json:"revisedEta"`
+	ActualETD     string                            `json:"actualEtd"`
+	ActualETA     string                            `json:"actualEta"`
+	GrossWeightKg float64                           `json:"grossWeightKg"`
+	Containers    []models.AIExtractedContainer     `json:"containers"`
+	Lines         []models.AIExtractedLogisticsLine `json:"lines"`
+	Notes         string                            `json:"notes"`
+	Confidence    string                            `json:"confidence"`
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func normalizeLogisticsDocCategory(raw string, hasLogisticsData bool) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "PRE_ALERT", "UPCOMING_SHIPMENT", "COMMERCIAL_INVOICE", "BL_DETAILS", "MIXED", "UNRELATED":
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		if hasLogisticsData {
+			return "MIXED"
+		}
+		return "UNRELATED"
+	}
+}
+
+// SystemLogisticsExtractor adapts *Service for internal background scheduler execution
+// without exposing an unauthenticated Wails IPC method on ai.Service.
+type SystemLogisticsExtractor struct {
+	svc *Service
+}
+
+// NewSystemLogisticsExtractor creates a scheduler-facing logistics extraction adapter.
+func NewSystemLogisticsExtractor(svc *Service) *SystemLogisticsExtractor {
+	return &SystemLogisticsExtractor{svc: svc}
+}
+
+// ExtractLogisticsEmail runs logistics email extraction on behalf of the background scheduler.
+func (e *SystemLogisticsExtractor) ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+	if e == nil || e.svc == nil {
+		return models.AIExtractedLogisticsResult{}, errors.New("ai service is not initialized")
+	}
+	return e.svc.extractLogisticsEmailInternal(ctx, "scheduler", in)
+}
+
+// ExtractLogisticsEmail classifies an import logistics email and extracts shipment, BL/AWB, container,
+// and invoice header/line fields from email metadata, body text, prepared attachments, and rendered images.
+// Shipping-safe PII redaction is applied when configured, and supplier HSN codes are deliberately excluded.
+func (s *Service) ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.AIExtractedLogisticsResult{}, err
+	}
+	return s.extractLogisticsEmailInternal(ctx, sess.UserID, in)
+}
+
+func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID string, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+	cleanImages, err := validateImageDataURLs(in.ImageDataURLs)
+	if err != nil {
+		return models.AIExtractedLogisticsResult{}, err
+	}
+
+	subject := strings.TrimSpace(in.Subject)
+	fromHeader := strings.TrimSpace(in.FromHeader)
+	forwardedFrom := strings.TrimSpace(in.ForwardedFrom)
+	receivedAt := strings.TrimSpace(in.ReceivedAt)
+	bodyText := strings.TrimSpace(in.BodyText)
+
+	hasAttachmentText := false
+	for _, att := range in.Attachments {
+		if strings.TrimSpace(att.ExtractedText) != "" {
+			hasAttachmentText = true
+			break
+		}
+	}
+	if subject == "" && bodyText == "" && !hasAttachmentText && len(cleanImages) == 0 {
+		return models.AIExtractedLogisticsResult{}, errors.New("email subject, body text, attachment text, or document image is required")
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.AIExtractedLogisticsResult{}, err
+	}
+
+	redact := func(v string) string {
+		if cfg.RedactSensitiveData && v != "" {
+			return RedactLogisticsPII(v)
+		}
+		return v
+	}
+
+	sanitizedSubject := redact(subject)
+	sanitizedFrom := redact(fromHeader)
+	sanitizedForwardedFrom := redact(forwardedFrom)
+	sanitizedBody := redact(bodyText)
+	if hasAttachmentText && len(sanitizedBody) > MaxPromptCharacters/2 {
+		sanitizedBody = truncateUTF8(sanitizedBody, MaxPromptCharacters/2)
+	}
+
+	var promptBuilder strings.Builder
+	promptBuilder.WriteString("Email Metadata:\n")
+	if sanitizedSubject != "" {
+		promptBuilder.WriteString("Subject: " + sanitizedSubject + "\n")
+	}
+	if sanitizedFrom != "" {
+		promptBuilder.WriteString("Outer From Header: " + sanitizedFrom + "\n")
+	}
+	if sanitizedForwardedFrom != "" {
+		promptBuilder.WriteString("Forwarded Original Sender: " + sanitizedForwardedFrom + "\n")
+	}
+	if receivedAt != "" {
+		promptBuilder.WriteString("Received At: " + receivedAt + "\n")
+	}
+	if sanitizedBody != "" {
+		promptBuilder.WriteString("\nEmail Body:\n")
+		promptBuilder.WriteString(sanitizedBody)
+		promptBuilder.WriteString("\n")
+	}
+	for i, att := range in.Attachments {
+		attText := redact(strings.TrimSpace(att.ExtractedText))
+		if attText == "" {
+			continue
+		}
+		filename := strings.TrimSpace(att.Filename)
+		if filename == "" {
+			filename = fmt.Sprintf("attachment-%d", i+1)
+		}
+		promptBuilder.WriteString(fmt.Sprintf("\nAttachment %d (%s):\n%s\n", i+1, filename, attText))
+	}
+
+	userPrompt := strings.TrimSpace(promptBuilder.String())
+	if userPrompt == "" {
+		userPrompt = "Extract logistics shipment, BL/AWB, container, and commercial invoice fields from the attached document image(s)."
+	} else {
+		userPrompt = truncateUTF8(userPrompt, MaxPromptCharacters)
+	}
+
+	cacheParts := []string{userPrompt}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("extract_logistics_email", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.AIExtractedLogisticsResult
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && cachedRes.DocCategory != "" {
+			cachedRes.Cached = true
+			return cachedRes, nil
+		}
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You classify and extract import logistics emails (pre-alerts, upcoming shipments, commercial invoices, BL/AWB details, delivery orders) into strict JSON. " +
+		"Return ONLY valid JSON with schema: " +
+		`{"docCategory":"PRE_ALERT|UPCOMING_SHIPMENT|COMMERCIAL_INVOICE|BL_DETAILS|MIXED|UNRELATED","supplierName":string,"goodsCategory":string,"incoterm":string,"shipmentMode":"SEA|AIR|","shipmentType":"FCL|LCL|AIR|","status":string,"invoiceNumber":string,"invoiceDate":"YYYY-MM-DD","currency":string,"totalValue":number,"blAwbNumber":string,"blAwbDate":"YYYY-MM-DD","vesselName":string,"forwarderName":string,"chaName":string,"doNumber":string,"doReleaseDate":"YYYY-MM-DD","doStatus":string,"etd":"YYYY-MM-DD","eta":"YYYY-MM-DD","revisedEta":"YYYY-MM-DD","actualEtd":"YYYY-MM-DD","actualEta":"YYYY-MM-DD","grossWeightKg":number,"containers":[{"containerNumber":string,"containerSizeType":string}],"lines":[{"partNumber":string,"description":string,"unit":string,"quantity":number,"unitPrice":number}],"notes":string,"confidence":"HIGH|MEDIUM|LOW"}. ` +
+		"Important rules: " +
+		"(1) If the email is forwarded (Fwd:, Forwarded message, or Original Message), identify the original supplier/shipper and forwarder/CHA from the forwarded content and headers, NOT the user's own outer forwarding address. " +
+		"(2) Do NOT extract or return HSN / HS / tariff codes from commercial invoices or attachments; omit HSN codes completely from line items. " +
+		"(3) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) and YYYY-MM-DD dates. Use empty string \"\" or 0 for absent fields. Never invent values."
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(callCtx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 3072)
+	if err != nil {
+		return models.AIExtractedLogisticsResult{}, err
+	}
+
+	var parsed rawLogisticsExtractResponse
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.AIExtractedLogisticsResult{}, fmt.Errorf("AI returned invalid logistics JSON: %w", err)
+	}
+
+	cleanContainers := make([]models.AIExtractedContainer, 0, len(parsed.Containers))
+	for _, c := range parsed.Containers {
+		num := strings.ToUpper(strings.TrimSpace(c.ContainerNumber))
+		if num == "" {
+			continue
+		}
+		cleanContainers = append(cleanContainers, models.AIExtractedContainer{
+			ContainerNumber:   num,
+			ContainerSizeType: strings.ToUpper(strings.TrimSpace(c.ContainerSizeType)),
+		})
+	}
+
+	cleanLines := make([]models.AIExtractedLogisticsLine, 0, len(parsed.Lines))
+	for _, ln := range parsed.Lines {
+		ln.PartNumber = strings.ReplaceAll(strings.TrimSpace(ln.PartNumber), "\t", " ")
+		ln.Description = strings.ReplaceAll(strings.TrimSpace(ln.Description), "\t", " ")
+		ln.Unit = strings.TrimSpace(ln.Unit)
+		if ln.Unit == "" {
+			ln.Unit = "NOS"
+		}
+		if ln.PartNumber == "" && ln.Description == "" {
+			continue
+		}
+		cleanLines = append(cleanLines, ln)
+	}
+
+	hasLogisticsData := strings.TrimSpace(parsed.InvoiceNumber) != "" ||
+		strings.TrimSpace(parsed.BLAWBNumber) != "" ||
+		len(cleanContainers) > 0 ||
+		len(cleanLines) > 0
+
+	res := models.AIExtractedLogisticsResult{
+		DocCategory:   normalizeLogisticsDocCategory(parsed.DocCategory, hasLogisticsData),
+		SupplierName:  strings.TrimSpace(parsed.SupplierName),
+		GoodsCategory: strings.TrimSpace(parsed.GoodsCategory),
+		Incoterm:      strings.ToUpper(strings.TrimSpace(parsed.Incoterm)),
+		ShipmentMode:  strings.ToUpper(strings.TrimSpace(parsed.ShipmentMode)),
+		ShipmentType:  strings.ToUpper(strings.TrimSpace(parsed.ShipmentType)),
+		Status:        strings.TrimSpace(parsed.Status),
+		InvoiceNumber: strings.TrimSpace(parsed.InvoiceNumber),
+		InvoiceDate:   strings.TrimSpace(parsed.InvoiceDate),
+		Currency:      strings.ToUpper(strings.TrimSpace(parsed.Currency)),
+		TotalValue:    parsed.TotalValue,
+		BLAWBNumber:   strings.TrimSpace(parsed.BLAWBNumber),
+		BLAWBDate:     strings.TrimSpace(parsed.BLAWBDate),
+		VesselName:    strings.TrimSpace(parsed.VesselName),
+		ForwarderName: strings.TrimSpace(parsed.ForwarderName),
+		CHAName:       strings.TrimSpace(parsed.CHAName),
+		DONumber:      strings.TrimSpace(parsed.DONumber),
+		DOReleaseDate: strings.TrimSpace(parsed.DOReleaseDate),
+		DOStatus:      strings.TrimSpace(parsed.DOStatus),
+		ETD:           strings.TrimSpace(parsed.ETD),
+		ETA:           strings.TrimSpace(parsed.ETA),
+		RevisedETA:    strings.TrimSpace(parsed.RevisedETA),
+		ActualETD:     strings.TrimSpace(parsed.ActualETD),
+		ActualETA:     strings.TrimSpace(parsed.ActualETA),
+		GrossWeightKg: parsed.GrossWeightKg,
+		Containers:    cleanContainers,
+		Lines:         cleanLines,
+		Notes:         strings.TrimSpace(parsed.Notes),
+		Confidence:    strings.ToUpper(strings.TrimSpace(parsed.Confidence)),
+		ModelUsed:     modelUsed,
+		Cached:        false,
+	}
+
+	if rawCache, mErr := json.Marshal(res); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		entityID := res.InvoiceNumber
+		if entityID == "" {
+			entityID = res.BLAWBNumber
+		}
+		_ = s.audit.RecordUserActivity(actorUserID, "AI_EXTRACT_LOGISTICS_EMAIL", "gmail_email", entityID, "SUCCESS", "INFO", map[string]any{
+			"model":          modelUsed,
+			"docCategory":    res.DocCategory,
+			"containerCount": len(cleanContainers),
+			"lineCount":      len(cleanLines),
+			"images":         len(cleanImages),
+		})
+	}
+	return res, nil
 }

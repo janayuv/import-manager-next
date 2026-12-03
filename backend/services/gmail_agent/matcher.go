@@ -1,0 +1,1822 @@
+package gmail_agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+
+	"github.com/janayuv/import-manager-next/backend/database/connection"
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
+	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/security"
+)
+
+const (
+	eventGmailProposalsUpdated = "gmail:proposals_updated"
+
+	emailStatusProcessed = "PROCESSED"
+	emailStatusFailed    = "FAILED"
+
+	proposalActionCreate   = "CREATE_SHIPMENT"
+	proposalActionUpdate   = "UPDATE_SHIPMENT"
+	proposalActionNoAction = "NO_ACTION"
+
+	approvalPendingReview   = "PENDING_REVIEW"
+	approvalNeedsMasterData = "NEEDS_MASTER_DATA"
+	approvalApproved        = "APPROVED"
+	approvalRejected        = "REJECTED"
+	approvalIgnored         = "IGNORED"
+
+	gmailAIExtractTimeout = 2 * time.Minute
+)
+
+var (
+	reNonAlnum       = regexp.MustCompile(`[^A-Z0-9]+`)
+	reSupplierSuffix = regexp.MustCompile(`(?i)\b(?:co\.?,?\s*ltd\.?|private\s+limited|pvt\.?\s*ltd\.?|limited|ltd\.?|inc\.?|corp\.?|corporation|llc|llp|gmbh|s\.?a\.?|b\.?v\.?|k\.?k\.?|ag|plc|pte\.?\s*ltd\.?)\b`)
+	reMultiWS        = regexp.MustCompile(`\s+`)
+)
+
+type matchedShipmentRecord struct {
+	ID            string
+	SupplierID    string
+	SupplierName  string
+	InvoiceNumber string
+	InvoiceDate   string
+	GoodsCategory string
+	InvoiceValue  float64
+	Currency      string
+	Incoterm      string
+	ShipmentMode  string
+	ShipmentType  string
+	BLAWBNumber   string
+	BLAWBDate     string
+	VesselName    string
+	ContainerNo   string
+	GrossWeightKg float64
+	ETD           string
+	ETA           string
+	RevisedETA    string
+	ActualETD     string
+	ActualETA     string
+	BOEID         string
+	ForwarderName string
+	CHAName       string
+	DONumber      string
+	DOReleaseDate string
+	DOStatus      string
+	Status        string
+	IsFrozen      bool
+}
+
+type itemMasterMatch struct {
+	ID          string
+	PartNumber  string
+	Description string
+	Unit        string
+	UnitPrice   float64
+	HSNCode     string
+	BCD         string
+	SWS         string
+	IGST        string
+}
+
+type supplierMasterMatch struct {
+	ID        string
+	Name      string
+	ShortName string
+}
+
+// SubmitPreparedEmail persists frontend-extracted attachment text (PDF/.xlsx/image), runs AI extraction
+// with any supplied rendered page images, matches existing shipments, validates Masters, and stages a proposal.
+func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPreparedAttachmentInput, imageDataUrls []string) (models.GmailProposalDetail, error) {
+	sess, err := s.security.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return models.GmailProposalDetail{}, err
+	}
+	if s.isRestoring() {
+		return models.GmailProposalDetail{}, connection.ErrRestoreInProgress
+	}
+
+	cleanEmailID := strings.TrimSpace(emailID)
+	if cleanEmailID == "" {
+		return models.GmailProposalDetail{}, gmailErr("emailId is required", nil)
+	}
+	db := s.activeDB()
+	companyID := s.activeCompanyID()
+	if db == nil {
+		return models.GmailProposalDetail{}, gmailErr("database handle unavailable", nil)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gmailAIExtractTimeout)
+	defer cancel()
+
+	var currentStatus string
+	err = db.QueryRowContext(ctx, `SELECT processing_status FROM gmail_agent_emails WHERE id = ?`, cleanEmailID).Scan(&currentStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("email not found", nil)
+	}
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load staged email", err)
+	}
+
+	var existingPropID, existingApproval string
+	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
+	if err == nil && existingPropID != "" {
+		if existingApproval == approvalApproved {
+			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
+		}
+		return loadProposalDetail(ctx, db, existingPropID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
+	}
+
+	if !s.tryAcquireEmailAI(cleanEmailID) {
+		return models.GmailProposalDetail{}, gmailErr("AI extraction is already in progress for this email", nil)
+	}
+	defer s.releaseEmailAI(cleanEmailID)
+
+	// Re-check after acquiring per-email lock in case a concurrent worker just staged the proposal.
+	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
+	if err == nil && existingPropID != "" {
+		if existingApproval == approvalApproved {
+			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
+		}
+		return loadProposalDetail(ctx, db, existingPropID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
+	}
+
+	if err := persistPreparedAttachmentsTx(ctx, db, cleanEmailID, prepared); err != nil {
+		return models.GmailProposalDetail{}, err
+	}
+
+	extractor := s.getAIExtractor(false)
+	if extractor == nil {
+		return models.GmailProposalDetail{}, gmailErr("AI extractor is not configured", nil)
+	}
+
+	detail, err := s.extractAndStageProposal(ctx, db, companyID, cleanEmailID, sess.UserID, imageDataUrls, extractor)
+	if err != nil {
+		_, _ = db.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET error_message = ?, updated_at = ?
+			WHERE id = ? AND processing_status != ?`,
+			err.Error(), time.Now().UTC().Format(time.RFC3339), cleanEmailID, emailStatusProcessed,
+		)
+		return models.GmailProposalDetail{}, err
+	}
+	return detail, nil
+}
+
+// ProcessPendingAIEmails extracts, matches, and validates all staged emails currently in PENDING_AI status.
+func (s *Service) ProcessPendingAIEmails(ctx context.Context) error {
+	sess, err := s.security.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return err
+	}
+	if s.isRestoring() {
+		return connection.ErrRestoreInProgress
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), gmailSyncTimeout)
+		defer cancel()
+	}
+	_, err = s.processPendingAIEmails(ctx, sess.UserID)
+	return err
+}
+
+func (s *Service) processPendingAIEmails(ctx context.Context, actorUserID string) (int, error) {
+	extractor := s.getAIExtractor(actorUserID == "scheduler")
+	if extractor == nil {
+		return 0, nil
+	}
+	db := s.activeDB()
+	companyID := s.activeCompanyID()
+	if db == nil {
+		return 0, gmailErr("database handle unavailable", nil)
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT id
+		FROM gmail_agent_emails
+		WHERE processing_status = ?
+		ORDER BY received_at ASC, created_at ASC`,
+		emailStatusPendingAI,
+	)
+	if err != nil {
+		return 0, gmailErr("list pending AI emails", err)
+	}
+	var emailIDs []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return 0, gmailErr("scan pending AI email", scanErr)
+		}
+		emailIDs = append(emailIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, gmailErr("iterate pending AI emails", err)
+	}
+	_ = rows.Close()
+
+	processed := 0
+	var errs []string
+	for _, emailID := range emailIDs {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			errs = append(errs, ctxErr.Error())
+			break
+		}
+		if s.isRestoring() {
+			return processed, connection.ErrRestoreInProgress
+		}
+		if s.activeCompanyID() != companyID || s.activeDB() != db {
+			return processed, gmailErr("active company changed during AI email processing", nil)
+		}
+
+		didProcess, procErr := s.processSinglePendingAIEmail(ctx, db, companyID, emailID, actorUserID, extractor)
+		if procErr != nil {
+			if errors.Is(procErr, connection.ErrRestoreInProgress) {
+				return processed, connection.ErrRestoreInProgress
+			}
+			errs = append(errs, procErr.Error())
+			continue
+		}
+		if didProcess {
+			processed++
+		}
+	}
+
+	if len(errs) > 0 {
+		return processed, gmailErr("some PENDING_AI emails failed", errors.New(strings.Join(errs, "; ")))
+	}
+	return processed, nil
+}
+
+func (s *Service) processSinglePendingAIEmail(
+	ctx context.Context,
+	db *sql.DB,
+	companyID string,
+	emailID string,
+	actorUserID string,
+	extractor AIExtractor,
+) (bool, error) {
+	if ensureExisting, err := ensureExistingProposalProcessed(ctx, db, emailID); err != nil {
+		return false, fmt.Errorf("email %s: %w", emailID, err)
+	} else if ensureExisting {
+		return false, nil
+	}
+
+	if !s.tryAcquireEmailAI(emailID) {
+		return false, nil
+	}
+	defer s.releaseEmailAI(emailID)
+
+	if ensureExisting, err := ensureExistingProposalProcessed(ctx, db, emailID); err != nil {
+		return false, fmt.Errorf("email %s: %w", emailID, err)
+	} else if ensureExisting {
+		return false, nil
+	}
+
+	if _, exErr := s.extractAndStageProposal(ctx, db, companyID, emailID, actorUserID, nil, extractor); exErr != nil {
+		if errors.Is(exErr, connection.ErrRestoreInProgress) {
+			return false, connection.ErrRestoreInProgress
+		}
+		if ensureExisting, _ := ensureExistingProposalProcessed(ctx, db, emailID); ensureExisting {
+			return false, nil
+		}
+		transient := isTransientAIError(exErr)
+		nextStatus := emailStatusFailed
+		if transient {
+			nextStatus = emailStatusPendingAI
+		}
+		_, _ = db.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = ?, updated_at = ?
+			WHERE id = ?
+			  AND processing_status != ?
+			  AND NOT EXISTS (SELECT 1 FROM gmail_agent_proposals p WHERE p.email_id = gmail_agent_emails.id)`,
+			nextStatus, exErr.Error(), time.Now().UTC().Format(time.RFC3339), emailID, emailStatusProcessed,
+		)
+		if !transient {
+			return false, fmt.Errorf("email %s: %v", emailID, exErr)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func ensureExistingProposalProcessed(ctx context.Context, db *sql.DB, emailID string) (bool, error) {
+	var existingPropID string
+	qErr := db.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, emailID).Scan(&existingPropID)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return false, nil
+	}
+	if qErr != nil {
+		return false, gmailErr("check existing proposal", qErr)
+	}
+	if existingPropID != "" {
+		_, _ = db.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = '', updated_at = ?
+			WHERE id = ? AND processing_status != ?`,
+			emailStatusProcessed, time.Now().UTC().Format(time.RFC3339), emailID, emailStatusProcessed,
+		)
+		return true, nil
+	}
+	return false, nil
+}
+
+// RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
+// fields from item_master and transitioning NEEDS_MASTER_DATA -> PENDING_REVIEW once all masters exist.
+func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail, error) {
+	sess, err := s.security.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return models.GmailProposalDetail{}, err
+	}
+	if s.isRestoring() {
+		return models.GmailProposalDetail{}, connection.ErrRestoreInProgress
+	}
+
+	cleanID := strings.TrimSpace(proposalID)
+	if cleanID == "" {
+		return models.GmailProposalDetail{}, gmailErr("proposalId is required", nil)
+	}
+	db := s.activeDB()
+	if db == nil {
+		return models.GmailProposalDetail{}, gmailErr("database handle unavailable", nil)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var (
+		emailID            string
+		docCategory        string
+		matchedShipmentID  sql.NullString
+		resolvedSupplierID sql.NullString
+		extractedRaw       string
+		approvalStatus     string
+	)
+	err = db.QueryRowContext(ctx, `
+		SELECT email_id, doc_category, matched_shipment_id, resolved_supplier_id, extracted_json, approval_status
+		FROM gmail_agent_proposals
+		WHERE id = ?`, cleanID,
+	).Scan(&emailID, &docCategory, &matchedShipmentID, &resolvedSupplierID, &extractedRaw, &approvalStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("proposal not found", nil)
+	}
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load proposal", err)
+	}
+	if approvalStatus == approvalApproved {
+		return models.GmailProposalDetail{}, gmailErr("approved proposals cannot be rechecked", nil)
+	}
+
+	var extracted models.GmailExtractedPayload
+	if strings.TrimSpace(extractedRaw) != "" {
+		if uErr := json.Unmarshal([]byte(extractedRaw), &extracted); uErr != nil {
+			return models.GmailProposalDetail{}, gmailErr("parse stored extracted payload", uErr)
+		}
+	}
+	extracted.DocCategory = normalizeDocCategory(extracted.DocCategory, docCategory)
+
+	preSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, strings.TrimSpace(resolvedSupplierID.String))
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("resolve supplier during recheck", err)
+	}
+
+	var matched *matchedShipmentRecord
+	var matchReason string
+	if sid := strings.TrimSpace(matchedShipmentID.String); sid != "" {
+		if sh, shErr := loadActiveShipmentByID(ctx, db, sid); shErr == nil {
+			matched = &sh
+		}
+	}
+	if matched == nil {
+		matched, matchReason, err = matchExistingShipment(ctx, db, extracted, preSupplierID)
+		if err != nil {
+			return models.GmailProposalDetail{}, gmailErr("match existing shipment", err)
+		}
+	} else {
+		// Recompute matchReason if missing, or preserve existing reason.
+		var existingReason string
+		_ = db.QueryRowContext(ctx, `SELECT match_reason FROM gmail_agent_proposals WHERE id = ?`, cleanID).Scan(&existingReason)
+		matchReason = existingReason
+		if matchReason == "" {
+			matchReason = fmt.Sprintf("Matched shipment %s", matched.ID)
+		}
+	}
+
+	proposalAction := deriveProposalAction(extracted.DocCategory, matched != nil)
+	diff := emptyProposalDiff()
+	if matched != nil {
+		diff, err = buildShipmentDiff(ctx, db, *matched, extracted)
+		if err != nil {
+			return models.GmailProposalDetail{}, gmailErr("build shipment diff", err)
+		}
+	}
+
+	resolvedSupID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, strings.TrimSpace(resolvedSupplierID.String), matched)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("validate proposal masters", err)
+	}
+
+	nextApproval := approvalStatus
+	if approvalStatus != approvalRejected && approvalStatus != approvalIgnored {
+		if missingAlert.HasMissing {
+			nextApproval = approvalNeedsMasterData
+		} else {
+			nextApproval = approvalPendingReview
+		}
+	}
+
+	extractedBytes, err := json.Marshal(extracted)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal extracted payload", err)
+	}
+	diffBytes, err := json.Marshal(diff)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal diff payload", err)
+	}
+	missingBytes, err := json.Marshal(missingAlert)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal missing masters alert", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
+		_, uErr := tx.ExecContext(ctx, `
+			UPDATE gmail_agent_proposals
+			SET proposal_action = ?,
+			    matched_shipment_id = ?,
+			    match_reason = ?,
+			    resolved_supplier_id = ?,
+			    extracted_json = ?,
+			    diff_json = ?,
+			    missing_masters_json = ?,
+			    approval_status = ?,
+			    updated_at = ?
+			WHERE id = ?`,
+			proposalAction,
+			nullIfEmpty(matchedShipmentIDVal(matched)),
+			matchReason,
+			nullIfEmpty(resolvedSupID),
+			string(extractedBytes),
+			string(diffBytes),
+			string(missingBytes),
+			nextApproval,
+			now,
+			cleanID,
+		)
+		return uErr
+	}); err != nil {
+		return models.GmailProposalDetail{}, gmailErr("persist rechecked proposal", err)
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("gmail_agent", cleanID, "RECHECK_MASTERS", sess.UserID, nil, map[string]any{
+			"approvalStatus": nextApproval,
+			"hasMissing":     missingAlert.HasMissing,
+			"supplierId":     resolvedSupID,
+		}, nil)
+	}
+	s.emitEvent(eventGmailProposalsUpdated, map[string]any{
+		"proposalId":     cleanID,
+		"emailId":        emailID,
+		"approvalStatus": nextApproval,
+	})
+
+	return loadProposalDetail(ctx, db, cleanID)
+}
+
+func (s *Service) extractAndStageProposal(
+	ctx context.Context,
+	db *sql.DB,
+	expectedCompanyID string,
+	emailID string,
+	actorUserID string,
+	imageDataURLs []string,
+	extractor AIExtractor,
+) (models.GmailProposalDetail, error) {
+	if s.isRestoring() {
+		return models.GmailProposalDetail{}, connection.ErrRestoreInProgress
+	}
+	if s.activeCompanyID() != expectedCompanyID || s.activeDB() != db {
+		return models.GmailProposalDetail{}, gmailErr("active company changed before AI extraction", nil)
+	}
+
+	var subject, fromHeader, forwardedFrom, receivedAt, bodyText string
+	err := db.QueryRowContext(ctx, `
+		SELECT subject, from_header, forwarded_from, received_at, body_text
+		FROM gmail_agent_emails
+		WHERE id = ?`, emailID,
+	).Scan(&subject, &fromHeader, &forwardedFrom, &receivedAt, &bodyText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("email not found", nil)
+	}
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load email for AI extraction", err)
+	}
+
+	attRows, err := db.QueryContext(ctx, `
+		SELECT filename, mime_type, extracted_text
+		FROM gmail_agent_attachments
+		WHERE email_id = ? AND prep_status = ? AND TRIM(extracted_text) != ''
+		ORDER BY created_at ASC, id ASC`,
+		emailID, attPrepReady,
+	)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load ready attachments", err)
+	}
+	var aiAtts []models.AIExtractedLogisticsAttachment
+	for attRows.Next() {
+		var a models.AIExtractedLogisticsAttachment
+		if scanErr := attRows.Scan(&a.Filename, &a.MimeType, &a.ExtractedText); scanErr != nil {
+			_ = attRows.Close()
+			return models.GmailProposalDetail{}, gmailErr("scan ready attachment", scanErr)
+		}
+		aiAtts = append(aiAtts, a)
+	}
+	if rowsErr := attRows.Err(); rowsErr != nil {
+		_ = attRows.Close()
+		return models.GmailProposalDetail{}, gmailErr("iterate ready attachments", rowsErr)
+	}
+	_ = attRows.Close()
+
+	aiRes, err := extractor.ExtractLogisticsEmail(ctx, models.AIExtractedLogisticsInput{
+		Subject:       subject,
+		FromHeader:    fromHeader,
+		ForwardedFrom: forwardedFrom,
+		ReceivedAt:    receivedAt,
+		BodyText:      bodyText,
+		Attachments:   aiAtts,
+		ImageDataURLs: imageDataURLs,
+	})
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("AI logistics extraction failed", err)
+	}
+
+	if s.isRestoring() {
+		return models.GmailProposalDetail{}, connection.ErrRestoreInProgress
+	}
+	if s.activeCompanyID() != expectedCompanyID || s.activeDB() != db {
+		return models.GmailProposalDetail{}, gmailErr("active company changed during AI extraction", nil)
+	}
+
+	extracted := aiResultToExtractedPayload(aiRes)
+
+	preSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, "")
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("resolve supplier master", err)
+	}
+
+	matched, matchReason, err := matchExistingShipment(ctx, db, extracted, preSupplierID)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("match existing shipment", err)
+	}
+
+	proposalAction := deriveProposalAction(extracted.DocCategory, matched != nil)
+	diff := emptyProposalDiff()
+	if matched != nil {
+		diff, err = buildShipmentDiff(ctx, db, *matched, extracted)
+		if err != nil {
+			return models.GmailProposalDetail{}, gmailErr("build shipment diff", err)
+		}
+	}
+
+	resolvedSupplierID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, "", matched)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("validate proposal masters", err)
+	}
+
+	approvalStatus := approvalPendingReview
+	if missingAlert.HasMissing {
+		approvalStatus = approvalNeedsMasterData
+	}
+
+	extractedBytes, err := json.Marshal(extracted)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal extracted payload", err)
+	}
+	diffBytes, err := json.Marshal(diff)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal diff payload", err)
+	}
+	missingBytes, err := json.Marshal(missingAlert)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("marshal missing masters alert", err)
+	}
+
+	proposalID := "PRP-" + uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	if err := transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
+		if _, insErr := tx.ExecContext(ctx, `
+			INSERT INTO gmail_agent_proposals (
+				id, email_id, proposal_action, doc_category,
+				matched_shipment_id, match_reason, resolved_supplier_id,
+				extracted_json, diff_json, missing_masters_json,
+				approval_status, model_used, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			proposalID,
+			emailID,
+			proposalAction,
+			extracted.DocCategory,
+			nullIfEmpty(matchedShipmentIDVal(matched)),
+			matchReason,
+			nullIfEmpty(resolvedSupplierID),
+			string(extractedBytes),
+			string(diffBytes),
+			string(missingBytes),
+			approvalStatus,
+			strings.TrimSpace(aiRes.ModelUsed),
+			now,
+			now,
+		); insErr != nil {
+			return fmt.Errorf("insert proposal: %w", insErr)
+		}
+
+		if _, updErr := tx.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = '', updated_at = ?
+			WHERE id = ?`,
+			emailStatusProcessed, now, emailID,
+		); updErr != nil {
+			return fmt.Errorf("mark email processed: %w", updErr)
+		}
+		return nil
+	}); err != nil {
+		return models.GmailProposalDetail{}, gmailErr("stage proposal", err)
+	}
+
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("gmail_agent", proposalID, "CREATE_PROPOSAL", actorUserID, nil, map[string]any{
+			"emailId":           emailID,
+			"proposalAction":    proposalAction,
+			"docCategory":       extracted.DocCategory,
+			"matchedShipmentId": matchedShipmentIDVal(matched),
+			"approvalStatus":    approvalStatus,
+		}, nil)
+	}
+	s.emitEvent(eventGmailProposalsUpdated, map[string]any{
+		"proposalId":     proposalID,
+		"emailId":        emailID,
+		"approvalStatus": approvalStatus,
+	})
+
+	return loadProposalDetail(ctx, db, proposalID)
+}
+
+func persistPreparedAttachmentsTx(ctx context.Context, db *sql.DB, emailID string, prepared []models.GmailPreparedAttachmentInput) error {
+	return transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
+		now := time.Now().UTC().Format(time.RFC3339)
+		for _, p := range prepared {
+			attID := strings.TrimSpace(p.AttachmentID)
+			if attID == "" {
+				continue
+			}
+			status := normalizePreparedStatus(p.PrepStatus, p.ExtractedText)
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE gmail_agent_attachments
+				SET extracted_text = ?, prep_status = ?, prep_error = ?
+				WHERE id = ? AND email_id = ?`,
+				p.ExtractedText, status, strings.TrimSpace(p.PrepError), attID, emailID,
+			); err != nil {
+				return gmailErr(fmt.Sprintf("update prepared attachment %s", attID), err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE gmail_agent_emails
+			SET processing_status = ?, error_message = '', updated_at = ?
+			WHERE id = ? AND processing_status = ?`,
+			emailStatusPendingAI, now, emailID, emailStatusPendingPrep,
+		); err != nil {
+			return gmailErr("update email status to PENDING_AI", err)
+		}
+		return nil
+	})
+}
+
+func normalizePreparedStatus(rawStatus, extractedText string) string {
+	switch strings.ToUpper(strings.TrimSpace(rawStatus)) {
+	case attPrepReady, attPrepUnsupported, attPrepFailed:
+		return strings.ToUpper(strings.TrimSpace(rawStatus))
+	default:
+		if strings.TrimSpace(extractedText) != "" {
+			return attPrepReady
+		}
+		return attPrepFailed
+	}
+}
+
+func isTransientAIError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "disabled") ||
+		strings.Contains(msg, "not configured") ||
+		strings.Contains(msg, "rate limit") ||
+		strings.Contains(msg, "daily ai call limit") ||
+		strings.Contains(msg, "openrouter api error (429)") ||
+		strings.Contains(msg, "openrouter api error (500)") ||
+		strings.Contains(msg, "openrouter api error (502)") ||
+		strings.Contains(msg, "openrouter api error (503)") ||
+		strings.Contains(msg, "openrouter api error (504)") ||
+		strings.Contains(msg, "too many requests") ||
+		strings.Contains(msg, "bad gateway") ||
+		strings.Contains(msg, "service unavailable") ||
+		strings.Contains(msg, "gateway timeout") ||
+		strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "temporary")
+}
+
+func normalizeShipmentMode(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(trimmed)), " "))
+	switch key {
+	case "sea", "ocean", "sea freight", "maritime", "vessel":
+		return "Sea"
+	case "air", "air freight", "airfreight", "air cargo", "flight":
+		return "Air"
+	case "road", "road transport", "truck", "surface":
+		return "Road"
+	case "rail", "rail freight", "train":
+		return "Rail"
+	case "courier", "express", "express courier", "parcel":
+		return "Courier"
+	default:
+		return trimmed
+	}
+}
+
+func normalizeShipmentType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(trimmed)), " "))
+	switch key {
+	case "fcl", "full container", "full container load":
+		return "FCL"
+	case "lcl", "less than container", "less than container load", "consolidation":
+		return "LCL"
+	case "air", "air cargo", "aircargo", "air freight":
+		return "Air Cargo"
+	case "courier", "courier parcel", "express":
+		return "Courier"
+	case "breakbulk", "break bulk":
+		return "Breakbulk"
+	default:
+		return trimmed
+	}
+}
+
+var shipmentStatusAliases = map[string]string{
+	"docs rcvd":           "docs-rcvd",
+	"docu received":       "docs-rcvd",
+	"documents received":  "docs-rcvd",
+	"docs received":       "docs-rcvd",
+	"document received":   "docs-rcvd",
+	"in transit":          "in-transit",
+	"intransit":           "in-transit",
+	"transit":             "in-transit",
+	"shipped":             "in-transit",
+	"departed":            "in-transit",
+	"on water":            "in-transit",
+	"sailing":             "in-transit",
+	"customs clearance":   "customs-clearance",
+	"customs":             "customs-clearance",
+	"under clearance":     "customs-clearance",
+	"clearance":           "customs-clearance",
+	"ready dly":           "ready-dly",
+	"ready for delivery":  "ready-dly",
+	"ready delivery":      "ready-dly",
+	"do released":         "ready-dly",
+	"in warehouse":        "in-warehouse",
+	"warehouse":           "in-warehouse",
+	"warehoused":          "in-warehouse",
+	"partially delivered": "partially-delivered",
+	"partial delivery":    "partially-delivered",
+	"delivered":           "delivered",
+	"cancelled":           "cancelled",
+	"canceled":            "cancelled",
+	"finalized":           "finalized",
+	"finalised":           "finalized",
+	"closed":              "closed",
+	"completed":           "completed",
+}
+
+func normalizeAllowedShipmentStatus(raw string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", false
+	}
+	if canonical, ok := allowedShipmentStatuses[trimmed]; ok {
+		return canonical, true
+	}
+	key := strings.TrimSpace(reMultiWS.ReplaceAllString(strings.NewReplacer("_", " ", "-", " ").Replace(trimmed), " "))
+	if canonical, ok := shipmentStatusAliases[key]; ok {
+		return canonical, true
+	}
+	return "", false
+}
+
+func normalizeExtractedStatus(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if canonical, ok := normalizeAllowedShipmentStatus(trimmed); ok {
+		return canonical
+	}
+	return trimmed
+}
+
+func normalizeContainerSizeType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	compact := strings.NewReplacer("'", "", "\"", "", "`", "", "_", "", "-", "", " ", "").Replace(strings.ToLower(trimmed))
+	switch compact {
+	case "20", "20ft", "20gp", "20dv", "20dc", "20st", "20standard":
+		return "20FT"
+	case "40", "40ft", "40gp", "40dv", "40dc", "40st", "40standard":
+		return "40FT"
+	case "40hc", "40hq", "40fthc", "40highcube", "40fthighcube":
+		return "40FT_HC"
+	case "45", "45ft", "45hc", "45hq", "45gp":
+		return "45FT"
+	case "lcl":
+		return "LCL"
+	case "air":
+		return "AIR"
+	default:
+		return strings.ToUpper(trimmed)
+	}
+}
+
+func aiResultToExtractedPayload(res models.AIExtractedLogisticsResult) models.GmailExtractedPayload {
+	containers := make([]models.GmailExtractedContainer, 0, len(res.Containers))
+	seenCont := make(map[string]struct{}, len(res.Containers))
+	for _, c := range res.Containers {
+		num := strings.ToUpper(strings.TrimSpace(c.ContainerNumber))
+		if num == "" {
+			continue
+		}
+		norm := normalizeRef(num)
+		if _, exists := seenCont[norm]; exists {
+			continue
+		}
+		seenCont[norm] = struct{}{}
+		containers = append(containers, models.GmailExtractedContainer{
+			ContainerNumber:   num,
+			ContainerSizeType: normalizeContainerSizeType(c.ContainerSizeType),
+		})
+	}
+
+	// Strict HSN compliance: never populate HSNCode/DutyPercent/SWSPercent/IGSTPercent from AI/invoice.
+	lines := make([]models.GmailExtractedLine, 0, len(res.Lines))
+	for _, ln := range res.Lines {
+		partNo := strings.TrimSpace(ln.PartNumber)
+		desc := strings.TrimSpace(ln.Description)
+		if partNo == "" && desc == "" {
+			continue
+		}
+		unit := strings.TrimSpace(ln.Unit)
+		if unit == "" {
+			unit = "NOS"
+		}
+		lines = append(lines, models.GmailExtractedLine{
+			PartNumber:  partNo,
+			Description: desc,
+			Unit:        unit,
+			Quantity:    ln.Quantity,
+			UnitPrice:   ln.UnitPrice,
+			Matched:     false,
+		})
+	}
+
+	hasData := strings.TrimSpace(res.InvoiceNumber) != "" ||
+		strings.TrimSpace(res.BLAWBNumber) != "" ||
+		len(containers) > 0 ||
+		len(lines) > 0
+	fallbackCat := "UNRELATED"
+	if hasData {
+		fallbackCat = "MIXED"
+	}
+
+	return models.GmailExtractedPayload{
+		DocCategory:   normalizeDocCategory(res.DocCategory, fallbackCat),
+		SupplierName:  strings.TrimSpace(res.SupplierName),
+		GoodsCategory: strings.TrimSpace(res.GoodsCategory),
+		Incoterm:      strings.ToUpper(strings.TrimSpace(res.Incoterm)),
+		ShipmentMode:  normalizeShipmentMode(res.ShipmentMode),
+		ShipmentType:  normalizeShipmentType(res.ShipmentType),
+		Status:        normalizeExtractedStatus(res.Status),
+		InvoiceNumber: strings.TrimSpace(res.InvoiceNumber),
+		InvoiceDate:   strings.TrimSpace(res.InvoiceDate),
+		Currency:      strings.ToUpper(strings.TrimSpace(res.Currency)),
+		TotalValue:    res.TotalValue,
+		BLAWBNumber:   strings.TrimSpace(res.BLAWBNumber),
+		BLAWBDate:     strings.TrimSpace(res.BLAWBDate),
+		VesselName:    strings.TrimSpace(res.VesselName),
+		ForwarderName: strings.TrimSpace(res.ForwarderName),
+		CHAName:       strings.TrimSpace(res.CHAName),
+		DONumber:      strings.TrimSpace(res.DONumber),
+		DOReleaseDate: strings.TrimSpace(res.DOReleaseDate),
+		DOStatus:      strings.ToUpper(strings.TrimSpace(res.DOStatus)),
+		ETD:           strings.TrimSpace(res.ETD),
+		ETA:           strings.TrimSpace(res.ETA),
+		RevisedETA:    strings.TrimSpace(res.RevisedETA),
+		ActualETD:     strings.TrimSpace(res.ActualETD),
+		ActualETA:     strings.TrimSpace(res.ActualETA),
+		GrossWeightKg: res.GrossWeightKg,
+		Containers:    containers,
+		Lines:         lines,
+		Notes:         strings.TrimSpace(res.Notes),
+		Confidence:    strings.ToUpper(strings.TrimSpace(res.Confidence)),
+	}
+}
+
+func normalizeDocCategory(raw, fallback string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "PRE_ALERT", "UPCOMING_SHIPMENT", "COMMERCIAL_INVOICE", "BL_DETAILS", "MIXED", "UNRELATED":
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		if fallback != "" {
+			return fallback
+		}
+		return "MIXED"
+	}
+}
+
+func deriveProposalAction(docCategory string, hasMatch bool) string {
+	if hasMatch {
+		return proposalActionUpdate
+	}
+	if strings.EqualFold(strings.TrimSpace(docCategory), "UNRELATED") {
+		return proposalActionNoAction
+	}
+	return proposalActionCreate
+}
+
+func normalizeRef(raw string) string {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	if upper == "" {
+		return ""
+	}
+	return reNonAlnum.ReplaceAllString(upper, "")
+}
+
+func matchedShipmentIDVal(m *matchedShipmentRecord) string {
+	if m == nil {
+		return ""
+	}
+	return m.ID
+}
+
+func nullIfEmpty(s string) any {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return nil
+	}
+	return trimmed
+}
+
+// matchExistingShipment finds an active shipment deterministically: BL/AWB# -> Invoice# -> Container#.
+func matchExistingShipment(
+	ctx context.Context,
+	db *sql.DB,
+	extracted models.GmailExtractedPayload,
+	resolvedSupplierID string,
+) (*matchedShipmentRecord, string, error) {
+	// 1. BL / AWB Number
+	if normBL := normalizeRef(extracted.BLAWBNumber); normBL != "" {
+		candidates, err := queryActiveShipments(ctx, db, `TRIM(COALESCE(s.bl_awb_number, '')) != ''`)
+		if err != nil {
+			return nil, "", err
+		}
+		var best *matchedShipmentRecord
+		for i := range candidates {
+			if normalizeRef(candidates[i].BLAWBNumber) == normBL {
+				if resolvedSupplierID != "" && candidates[i].SupplierID == resolvedSupplierID {
+					c := candidates[i]
+					return &c, fmt.Sprintf("Matched by BL/AWB %s", strings.TrimSpace(extracted.BLAWBNumber)), nil
+				}
+				if best == nil {
+					c := candidates[i]
+					best = &c
+				}
+			}
+		}
+		if best != nil {
+			return best, fmt.Sprintf("Matched by BL/AWB %s", strings.TrimSpace(extracted.BLAWBNumber)), nil
+		}
+	}
+
+	// 2. Invoice Number (disambiguated by resolvedSupplierID when multiple suppliers share an invoice#)
+	if rawInv := strings.TrimSpace(extracted.InvoiceNumber); rawInv != "" {
+		normInv := normalizeRef(rawInv)
+		candidates, err := queryActiveShipments(ctx, db, `TRIM(COALESCE(s.invoice_number, '')) != ''`)
+		if err != nil {
+			return nil, "", err
+		}
+		var exactBest, normBest *matchedShipmentRecord
+		for i := range candidates {
+			c := candidates[i]
+			if strings.EqualFold(strings.TrimSpace(c.InvoiceNumber), rawInv) {
+				if resolvedSupplierID != "" && c.SupplierID == resolvedSupplierID {
+					return &c, fmt.Sprintf("Matched by Invoice %s", rawInv), nil
+				}
+				if exactBest == nil {
+					copyC := c
+					exactBest = &copyC
+				}
+			} else if normInv != "" && normalizeRef(c.InvoiceNumber) == normInv {
+				if resolvedSupplierID != "" && c.SupplierID == resolvedSupplierID {
+					return &c, fmt.Sprintf("Matched by Invoice %s", rawInv), nil
+				}
+				if normBest == nil {
+					copyC := c
+					normBest = &copyC
+				}
+			}
+		}
+		if exactBest != nil {
+			return exactBest, fmt.Sprintf("Matched by Invoice %s", rawInv), nil
+		}
+		if normBest != nil {
+			return normBest, fmt.Sprintf("Matched by Invoice %s", rawInv), nil
+		}
+	}
+
+	// 3. Container Number (via shipment_containers or legacy shipments.container_number)
+	if len(extracted.Containers) > 0 {
+		for _, cont := range extracted.Containers {
+			normCont := normalizeRef(cont.ContainerNumber)
+			if normCont == "" {
+				continue
+			}
+			rows, err := db.QueryContext(ctx, `
+				SELECT sc.shipment_id, sc.container_number, s.supplier_id
+				FROM shipment_containers sc
+				JOIN shipments s ON s.id = sc.shipment_id
+				WHERE sc.deleted_at IS NULL
+				  AND s.deleted_at IS NULL
+				ORDER BY COALESCE(s.created_at, '') DESC, s.id DESC`)
+			if err != nil {
+				return nil, "", fmt.Errorf("query shipment_containers for match: %w", err)
+			}
+			var matchedSID string
+			for rows.Next() {
+				var sid, cNum, supID string
+				if scanErr := rows.Scan(&sid, &cNum, &supID); scanErr != nil {
+					_ = rows.Close()
+					return nil, "", scanErr
+				}
+				if normalizeRef(cNum) == normCont {
+					if resolvedSupplierID != "" && supID == resolvedSupplierID {
+						matchedSID = sid
+						break
+					}
+					if matchedSID == "" {
+						matchedSID = sid
+					}
+				}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				_ = rows.Close()
+				return nil, "", rowsErr
+			}
+			_ = rows.Close()
+
+			if matchedSID != "" {
+				sh, shErr := loadActiveShipmentByID(ctx, db, matchedSID)
+				if shErr == nil {
+					return &sh, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+				}
+			}
+
+			// Fallback to legacy shipments.container_number column
+			legacyCandidates, err := queryActiveShipments(ctx, db, `TRIM(COALESCE(s.container_number, '')) != ''`)
+			if err != nil {
+				return nil, "", err
+			}
+			var legacyBest *matchedShipmentRecord
+			for i := range legacyCandidates {
+				if normalizeRef(legacyCandidates[i].ContainerNo) == normCont {
+					if resolvedSupplierID != "" && legacyCandidates[i].SupplierID == resolvedSupplierID {
+						c := legacyCandidates[i]
+						return &c, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+					}
+					if legacyBest == nil {
+						c := legacyCandidates[i]
+						legacyBest = &c
+					}
+				}
+			}
+			if legacyBest != nil {
+				return legacyBest, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+			}
+		}
+	}
+
+	return nil, "", nil
+}
+
+const shipmentSelectCols = `
+	SELECT s.id, s.supplier_id, COALESCE(sup.supplier_name, ''),
+	       s.invoice_number, s.invoice_date, s.goods_category,
+	       s.invoice_value, s.invoice_currency, s.incoterm,
+	       COALESCE(s.shipment_mode, ''), COALESCE(s.shipment_type, ''),
+	       COALESCE(s.bl_awb_number, ''), COALESCE(s.bl_awb_date, ''),
+	       COALESCE(s.vessel_name, ''), COALESCE(s.container_number, ''),
+	       COALESCE(s.gross_weight_kg, 0),
+	       COALESCE(s.etd, ''), COALESCE(s.eta, ''),
+	       COALESCE(s.revised_eta, ''), COALESCE(s.actual_etd, ''), COALESCE(s.actual_eta, ''),
+	       COALESCE(s.boe_id, ''), COALESCE(s.forwarder_name, ''), COALESCE(s.cha_name, ''),
+	       COALESCE(s.do_number, ''), COALESCE(s.do_release_date, ''), COALESCE(s.do_status, ''),
+	       COALESCE(s.status, ''), s.is_frozen
+	FROM shipments s
+	LEFT JOIN suppliers sup ON sup.id = s.supplier_id`
+
+func scanMatchedShipment(scanner interface{ Scan(dest ...any) error }) (matchedShipmentRecord, error) {
+	var sh matchedShipmentRecord
+	err := scanner.Scan(
+		&sh.ID, &sh.SupplierID, &sh.SupplierName,
+		&sh.InvoiceNumber, &sh.InvoiceDate, &sh.GoodsCategory,
+		&sh.InvoiceValue, &sh.Currency, &sh.Incoterm,
+		&sh.ShipmentMode, &sh.ShipmentType,
+		&sh.BLAWBNumber, &sh.BLAWBDate,
+		&sh.VesselName, &sh.ContainerNo,
+		&sh.GrossWeightKg,
+		&sh.ETD, &sh.ETA,
+		&sh.RevisedETA, &sh.ActualETD, &sh.ActualETA,
+		&sh.BOEID, &sh.ForwarderName, &sh.CHAName,
+		&sh.DONumber, &sh.DOReleaseDate, &sh.DOStatus,
+		&sh.Status, &sh.IsFrozen,
+	)
+	return sh, err
+}
+
+type rowContextQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func loadActiveShipmentByID(ctx context.Context, q rowContextQuerier, id string) (matchedShipmentRecord, error) {
+	row := q.QueryRowContext(ctx, shipmentSelectCols+` WHERE s.id = ? AND s.deleted_at IS NULL`, strings.TrimSpace(id))
+	return scanMatchedShipment(row)
+}
+
+func queryActiveShipments(ctx context.Context, db *sql.DB, extraWhere string) ([]matchedShipmentRecord, error) {
+	where := "s.deleted_at IS NULL"
+	if strings.TrimSpace(extraWhere) != "" {
+		where += " AND " + extraWhere
+	}
+	rows, err := db.QueryContext(ctx, shipmentSelectCols+` WHERE `+where+` ORDER BY COALESCE(s.created_at, '') DESC, s.id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("query active shipments: %w", err)
+	}
+	defer rows.Close()
+
+	var out []matchedShipmentRecord
+	for rows.Next() {
+		sh, scanErr := scanMatchedShipment(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan shipment: %w", scanErr)
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+func emptyProposalDiff() models.GmailProposalDiff {
+	return models.GmailProposalDiff{
+		Fields:        []models.GmailDiffField{},
+		AddContainers: []models.GmailExtractedContainer{},
+		InvoiceAction: "NONE",
+	}
+}
+
+// buildShipmentDiff computes scalar field diffs, new containers (ADD_CONTAINER), invoice staging
+// (ADD_INVOICE vs invoiceAlreadyExists), and frozen/reconciled BOE protection warnings.
+func buildShipmentDiff(ctx context.Context, db *sql.DB, sh matchedShipmentRecord, extracted models.GmailExtractedPayload) (models.GmailProposalDiff, error) {
+	diff := models.GmailProposalDiff{
+		MatchedShipmentID:    sh.ID,
+		MatchedInvoiceNumber: sh.InvoiceNumber,
+		MatchedBLAWBNumber:   sh.BLAWBNumber,
+		MatchedSupplierID:    sh.SupplierID,
+		MatchedSupplierName:  sh.SupplierName,
+		Fields:               []models.GmailDiffField{},
+		AddContainers:        []models.GmailExtractedContainer{},
+		InvoiceAction:        "NONE",
+	}
+
+	appendEmptyOnly := func(field, label, oldVal, newVal string) {
+		o := strings.TrimSpace(oldVal)
+		n := strings.TrimSpace(newVal)
+		if o == "" && n != "" {
+			diff.Fields = append(diff.Fields, models.GmailDiffField{
+				Field:    field,
+				Label:    label,
+				OldValue: "",
+				NewValue: n,
+				Selected: true,
+			})
+		}
+	}
+
+	appendLiveUpdate := func(field, label, oldVal, newVal string, caseInsensitive bool) {
+		o := strings.TrimSpace(oldVal)
+		n := strings.TrimSpace(newVal)
+		if n == "" {
+			return
+		}
+		same := o == n
+		if caseInsensitive {
+			same = strings.EqualFold(o, n)
+		}
+		if !same {
+			diff.Fields = append(diff.Fields, models.GmailDiffField{
+				Field:    field,
+				Label:    label,
+				OldValue: o,
+				NewValue: n,
+				Selected: true,
+			})
+		}
+	}
+
+	// Empty-only scalar fields
+	appendEmptyOnly("goodsCategory", "Goods Category", sh.GoodsCategory, extracted.GoodsCategory)
+	appendEmptyOnly("incoterm", "Incoterm", sh.Incoterm, extracted.Incoterm)
+	appendEmptyOnly("shipmentMode", "Shipment Mode", sh.ShipmentMode, extracted.ShipmentMode)
+	appendEmptyOnly("shipmentType", "Shipment Type", sh.ShipmentType, extracted.ShipmentType)
+	appendEmptyOnly("invoiceNumber", "Invoice Number", sh.InvoiceNumber, extracted.InvoiceNumber)
+	appendEmptyOnly("invoiceDate", "Invoice Date", sh.InvoiceDate, extracted.InvoiceDate)
+	appendEmptyOnly("invoiceCurrency", "Currency", sh.Currency, extracted.Currency)
+	if sh.InvoiceValue == 0 && extracted.TotalValue > 0 {
+		diff.Fields = append(diff.Fields, models.GmailDiffField{
+			Field:    "invoiceValue",
+			Label:    "Invoice Value",
+			OldValue: "",
+			NewValue: strconv.FormatFloat(extracted.TotalValue, 'f', -1, 64),
+			Selected: true,
+		})
+	}
+	appendEmptyOnly("etd", "Planned ETD", sh.ETD, extracted.ETD)
+	appendEmptyOnly("eta", "Planned ETA", sh.ETA, extracted.ETA)
+
+	// Live transit / schedule / logistics update fields
+	appendLiveUpdate("blAwbNumber", "BL / AWB Number", sh.BLAWBNumber, extracted.BLAWBNumber, true)
+	appendLiveUpdate("blAwbDate", "BL / AWB Date", sh.BLAWBDate, extracted.BLAWBDate, false)
+	appendLiveUpdate("vesselName", "Vessel Name", sh.VesselName, extracted.VesselName, false)
+	appendLiveUpdate("forwarderName", "Forwarder", sh.ForwarderName, extracted.ForwarderName, false)
+	appendLiveUpdate("chaName", "CHA", sh.CHAName, extracted.CHAName, false)
+	appendLiveUpdate("doNumber", "DO Number", sh.DONumber, extracted.DONumber, false)
+	appendLiveUpdate("doReleaseDate", "DO Release Date", sh.DOReleaseDate, extracted.DOReleaseDate, false)
+	appendLiveUpdate("doStatus", "DO Status", sh.DOStatus, extracted.DOStatus, true)
+	appendLiveUpdate("revisedEta", "Revised ETA", sh.RevisedETA, extracted.RevisedETA, false)
+	appendLiveUpdate("actualEtd", "Actual ETD", sh.ActualETD, extracted.ActualETD, false)
+	appendLiveUpdate("actualEta", "Actual ETA", sh.ActualETA, extracted.ActualETA, false)
+	if extracted.GrossWeightKg > 0 && math.Abs(sh.GrossWeightKg-extracted.GrossWeightKg) > 0.001 {
+		oldStr := ""
+		if sh.GrossWeightKg > 0 {
+			oldStr = strconv.FormatFloat(sh.GrossWeightKg, 'f', -1, 64)
+		}
+		diff.Fields = append(diff.Fields, models.GmailDiffField{
+			Field:    "grossWeightKg",
+			Label:    "Gross Weight (Kg)",
+			OldValue: oldStr,
+			NewValue: strconv.FormatFloat(extracted.GrossWeightKg, 'f', -1, 64),
+			Selected: true,
+		})
+	}
+
+	// Containers: detect new containers not yet present on shipment_containers / shipments.container_number
+	existingConts := make(map[string]struct{})
+	if normLegacy := normalizeRef(sh.ContainerNo); normLegacy != "" {
+		existingConts[normLegacy] = struct{}{}
+	}
+	contRows, err := db.QueryContext(ctx, `
+		SELECT container_number
+		FROM shipment_containers
+		WHERE shipment_id = ? AND deleted_at IS NULL`, sh.ID,
+	)
+	if err != nil {
+		return diff, fmt.Errorf("query existing containers: %w", err)
+	}
+	for contRows.Next() {
+		var cNum string
+		if scanErr := contRows.Scan(&cNum); scanErr != nil {
+			_ = contRows.Close()
+			return diff, scanErr
+		}
+		if norm := normalizeRef(cNum); norm != "" {
+			existingConts[norm] = struct{}{}
+		}
+	}
+	if rowsErr := contRows.Err(); rowsErr != nil {
+		_ = contRows.Close()
+		return diff, rowsErr
+	}
+	_ = contRows.Close()
+
+	for _, c := range extracted.Containers {
+		norm := normalizeRef(c.ContainerNumber)
+		if norm == "" {
+			continue
+		}
+		if _, exists := existingConts[norm]; !exists {
+			existingConts[norm] = struct{}{}
+			diff.AddContainers = append(diff.AddContainers, c)
+		}
+	}
+
+	// Invoice & line items check
+	hasExtractedInvoice := len(extracted.Lines) > 0 || strings.TrimSpace(extracted.InvoiceNumber) != "" || extracted.TotalValue > 0
+	if hasExtractedInvoice {
+		var invID, invStatus string
+		invErr := db.QueryRowContext(ctx, `
+			SELECT id, status
+			FROM invoices
+			WHERE shipment_id = ? AND deleted_at IS NULL
+			ORDER BY id DESC
+			LIMIT 1`, sh.ID,
+		).Scan(&invID, &invStatus)
+		if invErr != nil && !errors.Is(invErr, sql.ErrNoRows) {
+			return diff, fmt.Errorf("check existing shipment invoice: %w", invErr)
+		}
+		if invErr == nil && invID != "" {
+			diff.InvoiceAlreadyExists = true
+			diff.ExistingInvoiceID = invID
+			diff.ExistingInvoiceStatus = invStatus
+			diff.InvoiceAction = "NONE"
+		} else {
+			diff.InvoiceAction = "ADD_INVOICE"
+		}
+	}
+
+	blockedReason, err := checkShipmentBlockedReason(ctx, db, sh)
+	if err != nil {
+		return diff, err
+	}
+	diff.BlockedReason = blockedReason
+
+	return diff, nil
+}
+
+func checkShipmentBlockedReason(ctx context.Context, q rowContextQuerier, sh matchedShipmentRecord) (string, error) {
+	if sh.IsFrozen {
+		return fmt.Sprintf("Shipment %s is frozen and locked against automated updates.", sh.ID), nil
+	}
+
+	var reconStatus string
+	err := q.QueryRowContext(ctx, `
+		SELECT status
+		FROM boe_calculations
+		WHERE shipment_id = ?
+		  AND deleted_at IS NULL
+		  AND LOWER(TRIM(status)) IN ('reconciled', 'closed')
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, sh.ID,
+	).Scan(&reconStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("check BOE calculation reconciliation: %w", err)
+	}
+	if err == nil && reconStatus != "" {
+		return fmt.Sprintf("Shipment %s has a %s BOE and cannot be overwritten.", sh.ID, reconStatus), nil
+	}
+
+	var boeStage, beNumber string
+	err = q.QueryRowContext(ctx, `
+		SELECT COALESCE(bd.boe_stage, ''), COALESCE(bd.be_number, '')
+		FROM boe_details bd
+		WHERE bd.deleted_at IS NULL
+		  AND UPPER(TRIM(COALESCE(bd.boe_stage, ''))) = 'FINAL_COPY'
+		  AND (
+		      bd.id = ?
+		      OR EXISTS (
+		          SELECT 1
+		          FROM boe_calculations bc
+		          WHERE bc.shipment_id = ? AND bc.boe_id = bd.id AND bc.deleted_at IS NULL
+		      )
+		  )
+		LIMIT 1`, sh.BOEID, sh.ID,
+	).Scan(&boeStage, &beNumber)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("check BOE stage: %w", err)
+	}
+	if err == nil && boeStage != "" {
+		if beNumber != "" {
+			return fmt.Sprintf("Shipment %s is linked to finalized BOE %s (%s) and cannot be overwritten.", sh.ID, beNumber, boeStage), nil
+		}
+		return fmt.Sprintf("Shipment %s is linked to a finalized BOE (%s) and cannot be overwritten.", sh.ID, boeStage), nil
+	}
+
+	return "", nil
+}
+
+// ValidateProposalMasters strictly checks Supplier and Item Master matches for a proposal,
+// populates HSN/duty/SWS/IGST preview fields exclusively from items (never from AI/invoice),
+// and produces a detailed missing-masters alert when any dependency is missing.
+func ValidateProposalMasters(
+	ctx context.Context,
+	db *sql.DB,
+	extracted *models.GmailExtractedPayload,
+	proposalAction string,
+	existingSupplierID string,
+	matchedShipment *matchedShipmentRecord,
+) (string, models.GmailMissingMastersAlert, error) {
+	invNo := strings.TrimSpace(extracted.InvoiceNumber)
+	alert := models.GmailMissingMastersAlert{
+		InvoiceNumber: invNo,
+		MissingParts:  []models.GmailMissingPartInfo{},
+	}
+
+	// Always clear and re-hydrate Item Master preview fields strictly from items table.
+	for i := range extracted.Lines {
+		ln := &extracted.Lines[i]
+		ln.ItemID = ""
+		ln.MasterItemDescription = ""
+		ln.MasterUnit = ""
+		ln.HSNCode = ""
+		ln.DutyPercent = 0
+		ln.SWSPercent = 0
+		ln.IGSTPercent = 0
+		ln.MasterUnitPrice = 0
+		ln.PriceDiverged = false
+		ln.Matched = false
+
+		partNo := strings.TrimSpace(ln.PartNumber)
+		if partNo == "" {
+			if proposalAction != proposalActionNoAction {
+				alert.MissingParts = append(alert.MissingParts, models.GmailMissingPartInfo{
+					PartNumber:    "",
+					Description:   strings.TrimSpace(ln.Description),
+					InvoiceNumber: invNo,
+				})
+			}
+			continue
+		}
+
+		item, found, err := lookupActiveItemByPartNumber(ctx, db, partNo)
+		if err != nil {
+			return "", alert, err
+		}
+		if !found {
+			if proposalAction != proposalActionNoAction {
+				alert.MissingParts = append(alert.MissingParts, models.GmailMissingPartInfo{
+					PartNumber:    partNo,
+					Description:   strings.TrimSpace(ln.Description),
+					InvoiceNumber: invNo,
+				})
+			}
+			continue
+		}
+
+		ln.Matched = true
+		ln.ItemID = item.ID
+		ln.MasterItemDescription = item.Description
+		ln.MasterUnit = item.Unit
+		ln.HSNCode = item.HSNCode
+		ln.DutyPercent = parseMasterPercent(item.BCD)
+		ln.SWSPercent = parseMasterPercent(item.SWS)
+		ln.IGSTPercent = parseMasterPercent(item.IGST)
+		ln.MasterUnitPrice = item.UnitPrice
+		ln.PriceDiverged = item.UnitPrice > 0 && ln.UnitPrice > 0 && math.Abs(ln.UnitPrice-item.UnitPrice) > 0.0001
+	}
+
+	if proposalAction == proposalActionNoAction {
+		return "", alert, nil
+	}
+
+	resolvedSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, existingSupplierID)
+	if err != nil {
+		return "", alert, err
+	}
+	if resolvedSupplierID == "" && proposalAction == proposalActionUpdate && matchedShipment != nil && strings.TrimSpace(matchedShipment.SupplierID) != "" {
+		supID, _, supErr := resolveSupplierMaster(ctx, db, "", matchedShipment.SupplierID)
+		if supErr != nil {
+			return "", alert, supErr
+		}
+		resolvedSupplierID = supID
+	}
+
+	if resolvedSupplierID == "" {
+		alert.MissingSupplier = true
+		alert.MissingSupplierName = strings.TrimSpace(extracted.SupplierName)
+	}
+
+	alert.HasMissing = alert.MissingSupplier || len(alert.MissingParts) > 0
+	if alert.HasMissing {
+		refLabel := "this email"
+		if invNo != "" {
+			refLabel = fmt.Sprintf("Invoice %s", invNo)
+		} else if bl := strings.TrimSpace(extracted.BLAWBNumber); bl != "" {
+			refLabel = fmt.Sprintf("BL/AWB %s", bl)
+		}
+
+		var segments []string
+		if alert.MissingSupplier {
+			if alert.MissingSupplierName != "" {
+				segments = append(segments, fmt.Sprintf("Supplier '%s'", alert.MissingSupplierName))
+			} else {
+				segments = append(segments, "Supplier (unidentified)")
+			}
+		}
+		if len(alert.MissingParts) > 0 {
+			parts := make([]string, 0, len(alert.MissingParts))
+			for _, p := range alert.MissingParts {
+				if p.PartNumber != "" {
+					parts = append(parts, p.PartNumber)
+				} else if p.Description != "" {
+					parts = append(parts, fmt.Sprintf("(blank part: %s)", p.Description))
+				} else {
+					parts = append(parts, "(blank part number)")
+				}
+			}
+			segments = append(segments, fmt.Sprintf("Part No(s): %s", strings.Join(parts, ", ")))
+		}
+		alert.Message = fmt.Sprintf(
+			"Unavailable / not matched for %s: %s. Create missing Masters and click Recheck Masters.",
+			refLabel,
+			strings.Join(segments, "; "),
+		)
+	}
+
+	return resolvedSupplierID, alert, nil
+}
+
+func resolveSupplierMaster(ctx context.Context, db *sql.DB, extractedName, preferredID string) (string, string, error) {
+	if pid := strings.TrimSpace(preferredID); pid != "" {
+		var id, name string
+		err := db.QueryRowContext(ctx, `
+			SELECT id, supplier_name
+			FROM suppliers
+			WHERE id = ? AND deleted_at IS NULL AND is_active = 1
+			LIMIT 1`, pid,
+		).Scan(&id, &name)
+		if err == nil && id != "" {
+			return id, name, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", "", fmt.Errorf("lookup supplier by id: %w", err)
+		}
+	}
+
+	raw := strings.TrimSpace(extractedName)
+	if raw == "" {
+		return "", "", nil
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, supplier_name, COALESCE(short_name, '')
+		FROM suppliers
+		WHERE deleted_at IS NULL AND is_active = 1
+		ORDER BY supplier_name ASC, id ASC`)
+	if err != nil {
+		return "", "", fmt.Errorf("list active suppliers: %w", err)
+	}
+	defer rows.Close()
+
+	var all []supplierMasterMatch
+	for rows.Next() {
+		var s supplierMasterMatch
+		if scanErr := rows.Scan(&s.ID, &s.Name, &s.ShortName); scanErr != nil {
+			return "", "", scanErr
+		}
+		all = append(all, s)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", err
+	}
+
+	// Pass 1: exact case-insensitive match on supplier_name or short_name
+	for _, s := range all {
+		if strings.EqualFold(strings.TrimSpace(s.Name), raw) ||
+			(strings.TrimSpace(s.ShortName) != "" && strings.EqualFold(strings.TrimSpace(s.ShortName), raw)) {
+			return s.ID, s.Name, nil
+		}
+	}
+
+	// Pass 2: normalized company-name match (ignoring corporate suffixes & punctuation)
+	targetNorm := normalizeSupplierName(raw)
+	if targetNorm == "" {
+		return "", "", nil
+	}
+	var normMatches []supplierMasterMatch
+	for _, s := range all {
+		if normalizeSupplierName(s.Name) == targetNorm ||
+			(strings.TrimSpace(s.ShortName) != "" && normalizeSupplierName(s.ShortName) == targetNorm) {
+			normMatches = append(normMatches, s)
+		}
+	}
+	if len(normMatches) == 1 {
+		return normMatches[0].ID, normMatches[0].Name, nil
+	}
+	return "", "", nil
+}
+
+func normalizeSupplierName(raw string) string {
+	cleaned := reSupplierSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), " ")
+	var b strings.Builder
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	return strings.TrimSpace(reMultiWS.ReplaceAllString(b.String(), " "))
+}
+
+func lookupActiveItemByPartNumber(ctx context.Context, db *sql.DB, partNumber string) (itemMasterMatch, bool, error) {
+	pn := strings.TrimSpace(partNumber)
+	if pn == "" {
+		return itemMasterMatch{}, false, nil
+	}
+	var item itemMasterMatch
+	err := db.QueryRowContext(ctx, `
+		SELECT id, part_number, item_description, unit, unit_price, hsn_code,
+		       COALESCE(bcd, ''), COALESCE(sws, ''), COALESCE(igst, '')
+		FROM items
+		WHERE deleted_at IS NULL
+		  AND is_active = 1
+		  AND LOWER(TRIM(part_number)) = LOWER(TRIM(?))
+		LIMIT 1`, pn,
+	).Scan(
+		&item.ID, &item.PartNumber, &item.Description, &item.Unit, &item.UnitPrice, &item.HSNCode,
+		&item.BCD, &item.SWS, &item.IGST,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return itemMasterMatch{}, false, nil
+	}
+	if err != nil {
+		return itemMasterMatch{}, false, fmt.Errorf("lookup item %q: %w", pn, err)
+	}
+	return item, true, nil
+}
+
+func parseMasterPercent(raw string) float64 {
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "%"))
+	if trimmed == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (models.GmailProposalDetail, error) {
+	var (
+		detail             models.GmailProposalDetail
+		matchedShipmentID  sql.NullString
+		resolvedSupplierID sql.NullString
+		resolvedSupName    sql.NullString
+		extractedRaw       string
+		diffRaw            string
+		missingRaw         string
+	)
+
+	err := db.QueryRowContext(ctx, `
+		SELECT p.id, p.email_id, e.gmail_message_id, e.subject, e.from_header, e.forwarded_from, e.received_at,
+		       p.proposal_action, p.doc_category, p.approval_status,
+		       p.matched_shipment_id, p.match_reason,
+		       p.resolved_supplier_id, COALESCE(sup.supplier_name, ''),
+		       p.model_used, p.created_at, p.updated_at,
+		       e.snippet, e.body_text, e.processing_status, e.error_message,
+		       p.extracted_json, p.diff_json, p.missing_masters_json,
+		       p.approved_shipment_id, p.approved_invoice_id, p.reviewed_by, p.reviewed_at, p.rejection_reason
+		FROM gmail_agent_proposals p
+		INNER JOIN gmail_agent_emails e ON e.id = p.email_id
+		LEFT JOIN suppliers sup ON sup.id = p.resolved_supplier_id AND sup.deleted_at IS NULL
+		WHERE p.id = ?`, strings.TrimSpace(proposalID),
+	).Scan(
+		&detail.Summary.ID, &detail.Summary.EmailID, &detail.Summary.GmailMessageID,
+		&detail.Summary.Subject, &detail.Summary.FromHeader, &detail.Summary.ForwardedFrom, &detail.Summary.ReceivedAt,
+		&detail.Summary.ProposalAction, &detail.Summary.DocCategory, &detail.Summary.ApprovalStatus,
+		&matchedShipmentID, &detail.Summary.MatchReason,
+		&resolvedSupplierID, &resolvedSupName,
+		&detail.Summary.ModelUsed, &detail.Summary.CreatedAt, &detail.Summary.UpdatedAt,
+		&detail.Snippet, &detail.BodyText, &detail.ProcessingStatus, &detail.ErrorMessage,
+		&extractedRaw, &diffRaw, &missingRaw,
+		&detail.ApprovedShipmentID, &detail.ApprovedInvoiceID, &detail.ReviewedBy, &detail.ReviewedAt, &detail.RejectionReason,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("proposal not found", nil)
+	}
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load proposal detail", err)
+	}
+
+	detail.Summary.MatchedShipmentID = matchedShipmentID.String
+	detail.Summary.ResolvedSupplierID = resolvedSupplierID.String
+	detail.Summary.ResolvedSupplierName = resolvedSupName.String
+
+	if strings.TrimSpace(extractedRaw) != "" {
+		_ = json.Unmarshal([]byte(extractedRaw), &detail.Extracted)
+	}
+	if detail.Extracted.Containers == nil {
+		detail.Extracted.Containers = []models.GmailExtractedContainer{}
+	}
+	if detail.Extracted.Lines == nil {
+		detail.Extracted.Lines = []models.GmailExtractedLine{}
+	}
+
+	detail.Diff = emptyProposalDiff()
+	if strings.TrimSpace(diffRaw) != "" {
+		_ = json.Unmarshal([]byte(diffRaw), &detail.Diff)
+	}
+	if detail.Diff.Fields == nil {
+		detail.Diff.Fields = []models.GmailDiffField{}
+	}
+	if detail.Diff.AddContainers == nil {
+		detail.Diff.AddContainers = []models.GmailExtractedContainer{}
+	}
+
+	detail.MissingMasters = models.GmailMissingMastersAlert{
+		MissingParts: []models.GmailMissingPartInfo{},
+	}
+	if strings.TrimSpace(missingRaw) != "" {
+		_ = json.Unmarshal([]byte(missingRaw), &detail.MissingMasters)
+	}
+	if detail.MissingMasters.MissingParts == nil {
+		detail.MissingMasters.MissingParts = []models.GmailMissingPartInfo{}
+	}
+
+	detail.Summary.ExtractedSupplier = detail.Extracted.SupplierName
+	detail.Summary.InvoiceNumber = detail.Extracted.InvoiceNumber
+	detail.Summary.BLAWBNumber = detail.Extracted.BLAWBNumber
+	detail.Summary.HasMissingMasters = detail.MissingMasters.HasMissing
+	detail.Summary.BlockedReason = detail.Diff.BlockedReason
+
+	attRows, err := db.QueryContext(ctx, `
+		SELECT id, email_id, filename, mime_type, size_bytes, extracted_text, prep_status, prep_error,
+		       CASE WHEN encrypted_payload IS NOT NULL AND LENGTH(encrypted_payload) > 0 THEN 1 ELSE 0 END,
+		       created_at
+		FROM gmail_agent_attachments
+		WHERE email_id = ?
+		ORDER BY created_at ASC, id ASC`, detail.Summary.EmailID,
+	)
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load proposal attachments", err)
+	}
+	defer attRows.Close()
+
+	atts := make([]models.GmailEmailAttachmentInfo, 0)
+	for attRows.Next() {
+		var a models.GmailEmailAttachmentInfo
+		var hasPayload int
+		if scanErr := attRows.Scan(
+			&a.ID, &a.EmailID, &a.Filename, &a.MimeType, &a.SizeBytes,
+			&a.ExtractedText, &a.PrepStatus, &a.PrepError, &hasPayload, &a.CreatedAt,
+		); scanErr != nil {
+			return models.GmailProposalDetail{}, gmailErr("scan proposal attachment", scanErr)
+		}
+		a.HasPayload = hasPayload == 1
+		atts = append(atts, a)
+	}
+	if err := attRows.Err(); err != nil {
+		return models.GmailProposalDetail{}, gmailErr("iterate proposal attachments", err)
+	}
+	detail.Attachments = atts
+	detail.Summary.AttachmentCount = len(atts)
+
+	return detail, nil
+}

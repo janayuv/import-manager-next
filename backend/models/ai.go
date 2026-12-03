@@ -197,3 +197,72 @@ type AITechnicalWriteUpResult struct {
 	ModelUsed string `json:"modelUsed"`
 	Cached    bool   `json:"cached"`
 }
+
+// AIExtractedLogisticsAttachment carries extracted text from one email attachment (PDF/.xlsx) for logistics AI parsing.
+type AIExtractedLogisticsAttachment struct {
+	Filename      string `json:"filename"`
+	MimeType      string `json:"mimeType,omitempty"`
+	ExtractedText string `json:"extractedText"`
+}
+
+// AIExtractedLogisticsInput bundles email metadata, body text, attachment text, and rendered page images for extraction.
+type AIExtractedLogisticsInput struct {
+	Subject       string                           `json:"subject"`
+	FromHeader    string                           `json:"fromHeader"`
+	ForwardedFrom string                           `json:"forwardedFrom"`
+	ReceivedAt    string                           `json:"receivedAt"`
+	BodyText      string                           `json:"bodyText"`
+	Attachments   []AIExtractedLogisticsAttachment `json:"attachments"`
+	ImageDataURLs []string                         `json:"imageDataUrls"`
+}
+
+// AIExtractedContainer represents a container number and size/type extracted from a logistics email or attachment.
+type AIExtractedContainer struct {
+	ContainerNumber   string `json:"containerNumber"`
+	ContainerSizeType string `json:"containerSizeType"`
+}
+
+// AIExtractedLogisticsLine represents an invoice line item extracted from a logistics email or attachment.
+// Intentionally omits any HSNCode field so supplier tariff codes are never propagated into Import Manager.
+type AIExtractedLogisticsLine struct {
+	PartNumber  string  `json:"partNumber"`
+	Description string  `json:"description"`
+	Unit        string  `json:"unit"`
+	Quantity    float64 `json:"quantity"`
+	UnitPrice   float64 `json:"unitPrice"`
+}
+
+// AIExtractedLogisticsResult captures classified shipment, BL/AWB, container, and invoice fields extracted from an email.
+type AIExtractedLogisticsResult struct {
+	DocCategory   string                     `json:"docCategory"`
+	SupplierName  string                     `json:"supplierName"`
+	GoodsCategory string                     `json:"goodsCategory"`
+	Incoterm      string                     `json:"incoterm"`
+	ShipmentMode  string                     `json:"shipmentMode"`
+	ShipmentType  string                     `json:"shipmentType"`
+	Status        string                     `json:"status,omitempty"`
+	InvoiceNumber string                     `json:"invoiceNumber"`
+	InvoiceDate   string                     `json:"invoiceDate"`
+	Currency      string                     `json:"currency"`
+	TotalValue    float64                    `json:"totalValue"`
+	BLAWBNumber   string                     `json:"blAwbNumber"`
+	BLAWBDate     string                     `json:"blAwbDate"`
+	VesselName    string                     `json:"vesselName"`
+	ForwarderName string                     `json:"forwarderName"`
+	CHAName       string                     `json:"chaName"`
+	DONumber      string                     `json:"doNumber,omitempty"`
+	DOReleaseDate string                     `json:"doReleaseDate,omitempty"`
+	DOStatus      string                     `json:"doStatus,omitempty"`
+	ETD           string                     `json:"etd"`
+	ETA           string                     `json:"eta"`
+	RevisedETA    string                     `json:"revisedEta"`
+	ActualETD     string                     `json:"actualEtd"`
+	ActualETA     string                     `json:"actualEta"`
+	GrossWeightKg float64                    `json:"grossWeightKg"`
+	Containers    []AIExtractedContainer     `json:"containers"`
+	Lines         []AIExtractedLogisticsLine `json:"lines"`
+	Notes         string                     `json:"notes,omitempty"`
+	Confidence    string                     `json:"confidence,omitempty"`
+	ModelUsed     string                     `json:"modelUsed"`
+	Cached        bool                       `json:"cached"`
+}

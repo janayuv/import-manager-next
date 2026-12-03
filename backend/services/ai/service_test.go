@@ -1,11 +1,13 @@
 package ai_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -434,5 +436,323 @@ func TestOpenRouterLifecycleFallbackCacheAndQuota(t *testing.T) {
 	}
 	if afterDel.HasAPIKey || afterDel.APIKeyHint != "" {
 		t.Fatalf("expected API key cleared, got %+v", afterDel)
+	}
+}
+
+func TestRedactLogisticsPII_PreservesShippingRefs(t *testing.T) {
+	raw := strings.Join([]string{
+		"Supplier GSTIN: 27AAACA1234A1Z5, PAN: AAACA1234A, IEC No: AB12345678",
+		"Email: ops@forwarder.com, billing@supplier.de",
+		"Phone: +91 9876543210 | Tel: 044-22334455 | Fax: +91-44-22334456 | Mobile: 9811223344",
+		"Direct: +44 20 7946 0958 | Account No: 00112233445566 | Bank A/C: 998877665544",
+		"Account Manager: John Doe",
+		"AWB: 17612345678 | Ocean BL: MAEU6391827364 | Container: MSCU1234567",
+		"Invoice No: INV-202611150001 | Numeric Inv: 202611150009 | Part: PRT-9988776655",
+	}, "\n")
+
+	redacted := ai.RedactLogisticsPII(raw)
+
+	mustMask := []string{
+		"27AAACA1234A1Z5",
+		"AAACA1234A",
+		"AB12345678",
+		"ops@forwarder.com",
+		"billing@supplier.de",
+		"9876543210",
+		"9811223344",
+		"22334455",
+		"22334456",
+		"7946 0958",
+		"00112233445566",
+		"998877665544",
+	}
+	for _, secret := range mustMask {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("expected %q to be redacted in %q", secret, redacted)
+		}
+	}
+
+	mustPreserve := []string{
+		"Account Manager: John Doe",
+		"17612345678",
+		"MAEU6391827364",
+		"MSCU1234567",
+		"INV-202611150001",
+		"202611150009",
+		"PRT-9988776655",
+	}
+	for _, ref := range mustPreserve {
+		if !strings.Contains(redacted, ref) {
+			t.Fatalf("expected shipping reference %q to be preserved, got %q", ref, redacted)
+		}
+	}
+}
+
+func TestExtractLogisticsEmail_ForwardedSender(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	var mu sync.Mutex
+	var capturedSystemPrompt string
+	var capturedUserPrompt string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(rawBody, &req)
+
+		mu.Lock()
+		if len(req.Messages) >= 2 {
+			_ = json.Unmarshal(req.Messages[0].Content, &capturedSystemPrompt)
+			if err := json.Unmarshal(req.Messages[1].Content, &capturedUserPrompt); err != nil {
+				capturedUserPrompt = string(req.Messages[1].Content)
+			}
+		}
+		mu.Unlock()
+
+		payload := `{
+			"docCategory": "PRE_ALERT",
+			"supplierName": "Bosch GmbH",
+			"goodsCategory": "Electronics",
+			"incoterm": "CIF",
+			"shipmentMode": "SEA",
+			"shipmentType": "FCL",
+			"status": "In Transit",
+			"invoiceNumber": "INV-2026-88",
+			"invoiceDate": "2026-11-18",
+			"currency": "EUR",
+			"totalValue": 12500.00,
+			"blAwbNumber": "MAEU123456789",
+			"blAwbDate": "2026-11-19",
+			"vesselName": "MSC ANNA",
+			"forwarderName": "Kuehne+Nagel",
+			"chaName": "Apex Customs",
+			"etd": "2026-11-19",
+			"eta": "2026-12-10",
+			"grossWeightKg": 1850.5,
+			"containers": [
+				{"containerNumber": "mscu1234567", "containerSizeType": "40hc"}
+			],
+			"lines": [],
+			"notes": "Forwarded pre-alert",
+			"confidence": "HIGH"
+		}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": req.Model,
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": payload}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt.AI.BaseURL = srv.URL
+	if _, err := rt.AI.SaveAPIKey("sk-or-v1-testkey123456abcdef"); err != nil {
+		t.Fatalf("SaveAPIKey failed: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      25,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	res, err := rt.AI.ExtractLogisticsEmail(context.Background(), models.AIExtractedLogisticsInput{
+		Subject:       "Fwd: Pre-Alert INV-2026-88 / BL MAEU123456789",
+		FromHeader:    "Ops Team <importer@mycompany.com>",
+		ForwardedFrom: "Kuehne+Nagel Desk <kn-desk@forwarder.com>",
+		ReceivedAt:    "2026-11-20T09:15:00Z",
+		BodyText:      "Please process.\n---------- Forwarded message ---------\nFrom: Kuehne+Nagel Desk <kn-desk@forwarder.com>\nSupplier: Bosch GmbH\nVessel: MSC ANNA\nBL: MAEU123456789",
+		Attachments: []models.AIExtractedLogisticsAttachment{
+			{
+				Filename:      "prealert.pdf",
+				MimeType:      "application/pdf",
+				ExtractedText: "Container MSCU1234567 40HC Gross Weight 1850.5 KG",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail failed: %v", err)
+	}
+
+	if res.DocCategory != "PRE_ALERT" || res.SupplierName != "Bosch GmbH" || res.ForwarderName != "Kuehne+Nagel" {
+		t.Fatalf("unexpected extracted header: %+v", res)
+	}
+	if res.BLAWBNumber != "MAEU123456789" || res.VesselName != "MSC ANNA" {
+		t.Fatalf("unexpected BL/vessel: %+v", res)
+	}
+	if len(res.Containers) != 1 || res.Containers[0].ContainerNumber != "MSCU1234567" || res.Containers[0].ContainerSizeType != "40HC" {
+		t.Fatalf("unexpected normalized containers: %+v", res.Containers)
+	}
+	if strings.Contains(capturedUserPrompt, "importer@mycompany.com") || strings.Contains(capturedUserPrompt, "kn-desk@forwarder.com") {
+		t.Fatalf("expected emails redacted in prompt, got %q", capturedUserPrompt)
+	}
+	if !strings.Contains(capturedUserPrompt, "Kuehne+Nagel Desk") || !strings.Contains(capturedUserPrompt, "prealert.pdf") {
+		t.Fatalf("expected forwarded sender name and attachment text in prompt, got %q", capturedUserPrompt)
+	}
+	if !strings.Contains(strings.ToLower(capturedSystemPrompt), "forward") || !strings.Contains(strings.ToLower(capturedSystemPrompt), "hsn") {
+		t.Fatalf("expected system prompt to instruct on forwarded emails and omitting HSN codes, got %q", capturedSystemPrompt)
+	}
+}
+
+func TestExtractLogisticsEmail_PreservesShippingRefsWithRedaction(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	// Structural compliance check: AIExtractedLogisticsLine MUST NOT have an HSNCode/HsnCode field.
+	lineType := reflect.TypeOf(models.AIExtractedLogisticsLine{})
+	for i := 0; i < lineType.NumField(); i++ {
+		name := strings.ToLower(lineType.Field(i).Name)
+		if strings.Contains(name, "hsn") {
+			t.Fatalf("AIExtractedLogisticsLine must not contain HSN field, found %q", lineType.Field(i).Name)
+		}
+	}
+
+	var mu sync.Mutex
+	var capturedUserPrompt string
+	callCount := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(rawBody, &req)
+
+		mu.Lock()
+		callCount++
+		if len(req.Messages) >= 2 {
+			var asStr string
+			if json.Unmarshal(req.Messages[1].Content, &asStr) == nil {
+				capturedUserPrompt = asStr
+			} else {
+				capturedUserPrompt = string(req.Messages[1].Content)
+			}
+		}
+		mu.Unlock()
+
+		// Deliberately include extra "hsnCode" in raw JSON to verify Go ignores it structurally.
+		payload := "```json\n" + `{
+			"docCategory": "MIXED",
+			"supplierName": "Shenzhen Components Ltd",
+			"incoterm": "CIF",
+			"shipmentMode": "AIR",
+			"shipmentType": "AIR",
+			"invoiceNumber": "202611150001",
+			"invoiceDate": "2026-11-15",
+			"currency": "USD",
+			"totalValue": 4800.00,
+			"blAwbNumber": "17612345678",
+			"blAwbDate": "2026-11-16",
+			"containers": [
+				{"containerNumber": "MSCU1234567", "containerSizeType": "40HC"}
+			],
+			"lines": [
+				{
+					"partNumber": "PRT-9988776655",
+					"description": "Industrial Relay Module",
+					"hsnCode": "85364900",
+					"unit": "PCS",
+					"quantity": 120,
+					"unitPrice": 40.00
+				}
+			],
+			"notes": "Mixed AWB + Invoice",
+			"confidence": "HIGH"
+		}` + "\n```"
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": req.Model,
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": payload}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt.AI.BaseURL = srv.URL
+	if _, err := rt.AI.SaveAPIKey("sk-or-v1-testkey123456abcdef"); err != nil {
+		t.Fatalf("SaveAPIKey failed: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      25,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	samplePng := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	input := models.AIExtractedLogisticsInput{
+		Subject:    "AWB 17612345678 & Invoice 202611150001",
+		FromHeader: "Logistics <dispatch@shenzhencomp.cn>",
+		ReceivedAt: "2026-11-16T12:00:00Z",
+		BodyText:   "GSTIN 27AAACA1234A1Z5 PAN AAACA1234A IEC: AB12345678 Phone: +91 9876543210 Account No: 00112233445566.\nAWB: 17612345678\nContainer: MSCU1234567",
+		Attachments: []models.AIExtractedLogisticsAttachment{
+			{
+				Filename:      "invoice_202611150001.pdf",
+				MimeType:      "application/pdf",
+				ExtractedText: "Invoice No: 202611150001 | Part: PRT-9988776655 | Qty 120 @ 40.00 USD | HSN 85364900",
+			},
+		},
+		ImageDataURLs: []string{samplePng},
+	}
+
+	res, err := rt.AI.ExtractLogisticsEmail(context.Background(), input)
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail failed: %v", err)
+	}
+
+	// Verify PII masked while shipping references & image_url preserved in outgoing OpenRouter payload.
+	for _, secret := range []string{"27AAACA1234A1Z5", "AAACA1234A", "AB12345678", "dispatch@shenzhencomp.cn", "9876543210", "00112233445566"} {
+		if strings.Contains(capturedUserPrompt, secret) {
+			t.Fatalf("expected PII %q redacted from OpenRouter prompt, got %q", secret, capturedUserPrompt)
+		}
+	}
+	for _, ref := range []string{"17612345678", "MSCU1234567", "202611150001", "PRT-9988776655", "image_url"} {
+		if !strings.Contains(capturedUserPrompt, ref) {
+			t.Fatalf("expected %q preserved in OpenRouter prompt, got %q", ref, capturedUserPrompt)
+		}
+	}
+
+	// Verify parsed fields.
+	if res.DocCategory != "MIXED" || res.BLAWBNumber != "17612345678" || res.InvoiceNumber != "202611150001" {
+		t.Fatalf("unexpected parsed result: %+v", res)
+	}
+	if len(res.Containers) != 1 || res.Containers[0].ContainerNumber != "MSCU1234567" {
+		t.Fatalf("unexpected containers: %+v", res.Containers)
+	}
+	if len(res.Lines) != 1 || res.Lines[0].PartNumber != "PRT-9988776655" || res.Lines[0].Quantity != 120 || res.Lines[0].UnitPrice != 40 {
+		t.Fatalf("unexpected lines: %+v", res.Lines)
+	}
+
+	// Verify serialized result never carries hsnCode.
+	rawResJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal result failed: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(rawResJSON)), "hsn") || strings.Contains(string(rawResJSON), "85364900") {
+		t.Fatalf("expected no HSN code in serialized result, got %s", string(rawResJSON))
+	}
+
+	// Verify second call uses cache without hitting OpenRouter again.
+	callsBefore := callCount
+	cachedRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), input)
+	if err != nil {
+		t.Fatalf("cached ExtractLogisticsEmail failed: %v", err)
+	}
+	if !cachedRes.Cached || callCount != callsBefore {
+		t.Fatalf("expected cached hit without HTTP call, cached=%v callsBefore=%d callCount=%d", cachedRes.Cached, callsBefore, callCount)
 	}
 }
