@@ -1949,3 +1949,166 @@ func TestRunScheduledSync_ProcessesPendingAIWithoutUserSession(t *testing.T) {
 		t.Fatalf("expected viewer RecheckMasters to fail")
 	}
 }
+
+func TestSync_TransientAIDisabledOrQuotaLeavesPendingAIAndSyncSuccess(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-TR", "Transient Test Supplier")
+	seedTestItem(t, env.db, "ITM-TR", "PRT-TR-1", "Test Gasket", "NOS", "40169320", 10.0, "10", "10", "18")
+
+	gmailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "transient-token",
+				"refresh_token": "transient-refresh",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "transient@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{{"id": "msg-transient-1", "threadId": "thr-tr1"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-transient-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-transient-1",
+				"threadId": "thr-tr1",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Pre-alert INV-TR-01"},
+					},
+					"body": map[string]any{"data": b64url([]byte("Supplier Transient Test Supplier, Invoice INV-TR-01, Part PRT-TR-1 x 5 @ 10.00 USD"))},
+				},
+			})
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer gmailSrv.Close()
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := `{
+			"docCategory": "PRE_ALERT",
+			"supplierName": "Transient Test Supplier",
+			"goodsCategory": "Spares",
+			"incoterm": "CIF",
+			"shipmentMode": "AIR",
+			"shipmentType": "AIR",
+			"invoiceNumber": "INV-TR-01",
+			"invoiceDate": "2026-12-03",
+			"currency": "USD",
+			"totalValue": 50.0,
+			"blAwbNumber": "17611223344",
+			"lines": [{"partNumber":"PRT-TR-1","description":"Test Gasket","unit":"NOS","quantity":5,"unitPrice":10.0}]
+		}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "openrouter/free",
+			"choices": []map[string]any{{"message": map[string]any{"content": payload}}},
+		})
+	}))
+	defer aiSrv.Close()
+
+	seedConnectedGmailAccount(t, env, gmailSrv)
+
+	// Wire real *ai.Service while AI is disabled (default) and no API key is saved.
+	aiSvc := ai.NewService(env.db, env.sec, env.aud, env.secrets)
+	aiSvc.BaseURL = aiSrv.URL
+	env.svc.SetAIExtractor(aiSvc)
+
+	// 1. Sync with NewEmailsCount=1 and AI disabled -> must report SUCCESS (not PARTIAL/FAILED) and keep PENDING_AI.
+	res1, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow with disabled AI failed: %v", err)
+	}
+	if res1.NewEmailsCount != 1 || res1.ProcessedCount != 0 || res1.ErrorCount != 0 || len(res1.Errors) != 0 {
+		t.Fatalf("expected NewEmailsCount=1 ProcessedCount=0 ErrorCount=0 when AI disabled, got %+v", res1)
+	}
+	cfg1, err := env.svc.GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig failed: %v", err)
+	}
+	if cfg1.LastSyncStatus != "SUCCESS" || cfg1.LastSyncError != "" {
+		t.Fatalf("expected LastSyncStatus=SUCCESS with empty LastSyncError, got status=%q err=%q", cfg1.LastSyncStatus, cfg1.LastSyncError)
+	}
+	var procStatus1 string
+	if err := env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE gmail_message_id = 'msg-transient-1'`).Scan(&procStatus1); err != nil {
+		t.Fatalf("query email status: %v", err)
+	}
+	if procStatus1 != "PENDING_AI" {
+		t.Fatalf("expected email to remain PENDING_AI, got %q", procStatus1)
+	}
+
+	// 2. Subsequent sync with NewEmailsCount=0 and AI still disabled -> must still report SUCCESS (not FAILED).
+	res2, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("second SyncNow with disabled AI failed: %v", err)
+	}
+	if res2.NewEmailsCount != 0 || res2.ProcessedCount != 0 || res2.ErrorCount != 0 {
+		t.Fatalf("expected 0 errors on idle sync with disabled AI, got %+v", res2)
+	}
+	cfg2, _ := env.svc.GetConfig()
+	if cfg2.LastSyncStatus != "SUCCESS" {
+		t.Fatalf("expected LastSyncStatus=SUCCESS when NewEmailsCount=0 and AI disabled, got %q (err=%q)", cfg2.LastSyncStatus, cfg2.LastSyncError)
+	}
+
+	// 3. Enable AI + API key, but exhaust daily quota -> must still remain PENDING_AI with LastSyncStatus=SUCCESS.
+	if _, err := aiSvc.SaveAPIKey("sk-or-v1-transienttestkey123456"); err != nil {
+		t.Fatalf("SaveAPIKey failed: %v", err)
+	}
+	if _, err := aiSvc.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      1,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	todayUTC := time.Now().UTC().Format("2006-01-02")
+	if _, err := env.db.Exec(`
+		INSERT INTO app_settings (key, value, updated_at)
+		VALUES ('ai_openrouter_usage', ?, datetime('now'))
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		fmt.Sprintf(`{"dateUtc":%q,"count":1}`, todayUTC),
+	); err != nil {
+		t.Fatalf("seed daily quota exhaustion: %v", err)
+	}
+
+	res3, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow at daily quota failed: %v", err)
+	}
+	if res3.ErrorCount != 0 || res3.ProcessedCount != 0 {
+		t.Fatalf("expected ErrorCount=0 ProcessedCount=0 at daily quota, got %+v", res3)
+	}
+	cfg3, _ := env.svc.GetConfig()
+	if cfg3.LastSyncStatus != "SUCCESS" {
+		t.Fatalf("expected LastSyncStatus=SUCCESS at daily quota, got %q (err=%q)", cfg3.LastSyncStatus, cfg3.LastSyncError)
+	}
+
+	// 4. Raise daily quota -> next SyncNow processes the staged PENDING_AI email into a proposal.
+	if _, err := aiSvc.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      25,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings raise quota failed: %v", err)
+	}
+	res4, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow after quota increase failed: %v", err)
+	}
+	if res4.ProcessedCount != 1 || res4.ErrorCount != 0 {
+		t.Fatalf("expected ProcessedCount=1 ErrorCount=0 after quota increase, got %+v", res4)
+	}
+	var procStatus4 string
+	if err := env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE gmail_message_id = 'msg-transient-1'`).Scan(&procStatus4); err != nil {
+		t.Fatalf("query email status after recovery: %v", err)
+	}
+	if procStatus4 != "PROCESSED" {
+		t.Fatalf("expected PROCESSED after recovery, got %q", procStatus4)
+	}
+}

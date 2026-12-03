@@ -244,8 +244,12 @@ func (s *Service) processPendingAIEmails(ctx context.Context, actorUserID string
 		}
 
 		if _, exErr := s.extractAndStageProposal(ctx, db, companyID, emailID, actorUserID, nil, extractor); exErr != nil {
+			if errors.Is(exErr, connection.ErrRestoreInProgress) {
+				return processed, connection.ErrRestoreInProgress
+			}
+			transient := isTransientAIError(exErr)
 			nextStatus := emailStatusFailed
-			if isTransientAIError(exErr) {
+			if transient {
 				nextStatus = emailStatusPendingAI
 			}
 			_, _ = db.ExecContext(ctx, `
@@ -254,7 +258,9 @@ func (s *Service) processPendingAIEmails(ctx context.Context, actorUserID string
 				WHERE id = ?`,
 				nextStatus, exErr.Error(), time.Now().UTC().Format(time.RFC3339), emailID,
 			)
-			errs = append(errs, fmt.Sprintf("email %s: %v", emailID, exErr))
+			if !transient {
+				errs = append(errs, fmt.Sprintf("email %s: %v", emailID, exErr))
+			}
 			continue
 		}
 		processed++
@@ -657,7 +663,9 @@ func isTransientAIError(err error) bool {
 	return strings.Contains(msg, "disabled") ||
 		strings.Contains(msg, "not configured") ||
 		strings.Contains(msg, "rate limit") ||
-		strings.Contains(msg, "daily ai call limit")
+		strings.Contains(msg, "daily ai call limit") ||
+		strings.Contains(msg, "openrouter api error (429)") ||
+		strings.Contains(msg, "too many requests")
 }
 
 func aiResultToExtractedPayload(res models.AIExtractedLogisticsResult) models.GmailExtractedPayload {
