@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Events } from '@wailsio/runtime';
 import { trimMemory } from '@/services/app-service';
 import { gmailAgentService } from '@/services/gmail-agent-service';
@@ -14,6 +14,8 @@ import {
   Bot,
   Box,
   Calculator,
+  ChevronDown,
+  ChevronRight,
   Compass,
   CreditCard,
   Database,
@@ -72,17 +74,20 @@ interface NavItem {
 }
 
 interface NavGroup {
+  id: string;
   title: string;
   items: NavItem[];
 }
 
+const PINNED_NAV_ITEMS: NavItem[] = [
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+];
+
 const NAV_GROUPS: NavGroup[] = [
   {
-    title: 'Core Operations',
+    id: 'import-shipment',
+    title: 'Import Shipment',
     items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/suppliers', label: 'Suppliers', icon: Users },
-      { to: '/shipments', label: 'Shipments', icon: Ship },
       {
         to: '/gmail-agent',
         label: 'Email AI Inbox',
@@ -90,15 +95,16 @@ const NAV_GROUPS: NavGroup[] = [
         permission: 'data.read',
         badgeKey: 'gmailPending',
       },
+      { to: '/shipments', label: 'Shipments', icon: Ship },
       { to: '/shipment-wizard', label: 'Shipment Wizard', icon: ListChecks, permission: 'data.read' },
       { to: '/transit-shipments', label: 'Transit Tracker', icon: Compass },
       { to: '/invoices', label: 'Invoices', icon: FileText },
       { to: '/invoice-wizard', label: 'Invoice Wizard', icon: Wand2 },
-      { to: '/items', label: 'Item Master', icon: Box },
     ],
   },
   {
-    title: 'Purchases & Payments',
+    id: 'procurement-payments',
+    title: 'Procurement & Payments',
     items: [
       { to: '/purchase-orders', label: 'Purchase Orders', icon: ShoppingBag },
       { to: '/payments', label: 'Payments & Annexures', icon: CreditCard },
@@ -106,12 +112,21 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: 'Customs & Finance',
+    id: 'customs',
+    title: 'Customs',
     items: [
+      { to: '/boe-entry', label: 'BOE Entry', icon: Calculator },
       { to: '/boe', label: 'BOE Registry', icon: FileSpreadsheet },
       { to: '/reconciled-boe', label: 'Reconciled BOEs', icon: FileCheck2 },
-      { to: '/boe-entry', label: 'BOE Entry', icon: Calculator },
       { to: '/cbic-rates', label: 'CBIC Rates', icon: Landmark },
+      { to: '/rodtep', label: 'RoDTEP Scrips', icon: Award },
+      { to: '/cepa-savings', label: 'CEPA Savings Details', icon: BadgePercent, permission: 'data.read' },
+    ],
+  },
+  {
+    id: 'expenses-reports',
+    title: 'Expenses & Reports',
+    items: [
       { to: '/expenses', label: 'Expenses', icon: Receipt },
       { to: '/expense-reports', label: 'Expense Reports', icon: BarChart3 },
       { to: '/reports/landed-cost', label: 'Landed Cost Report', icon: PackageSearch },
@@ -119,13 +134,15 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: 'RoDTEP & CEPA',
+    id: 'master-data',
+    title: 'Master Data',
     items: [
-      { to: '/rodtep', label: 'RoDTEP Scrips', icon: Award },
-      { to: '/cepa-savings', label: 'CEPA Savings Details', icon: BadgePercent, permission: 'data.read' },
+      { to: '/suppliers', label: 'Suppliers', icon: Users },
+      { to: '/items', label: 'Item Master', icon: Box },
     ],
   },
   {
+    id: 'data-system',
     title: 'Data & System',
     items: [
       { to: '/database', label: 'Database & Backups', icon: Database, permission: 'backup.create' },
@@ -134,20 +151,22 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: 'Security & Governance',
+    id: 'automation-ops',
+    title: 'Automation & Ops',
+    items: [
+      { to: '/admin/operations-center', label: 'Operations Center', icon: Truck, permission: 'automation.ops_center' },
+      { to: '/admin/automation-center', label: 'Automation Center', icon: Bot, permission: 'automation.view' },
+      { to: '/admin/automation-rules', label: 'Automation Rules', icon: SlidersHorizontal, permission: 'automation.view' },
+    ],
+  },
+  {
+    id: 'security-diagnostics',
+    title: 'Security & Diagnostics',
     items: [
       { to: '/admin/security-center', label: 'Security Center', icon: Shield, permission: 'security.session_read' },
       { to: '/admin/roles-permissions', label: 'Roles & Permissions', icon: KeyRound, permission: 'role.read' },
       { to: '/admin/activity-log', label: 'Audit Trail', icon: History, permission: 'admin.activity_log' },
       { to: '/admin/user-activity', label: 'User Activity', icon: Activity, permission: 'admin.user_activity' },
-    ],
-  },
-  {
-    title: 'Automation & Diagnostics',
-    items: [
-      { to: '/admin/operations-center', label: 'Operations Center', icon: Truck, permission: 'automation.ops_center' },
-      { to: '/admin/automation-center', label: 'Automation Center', icon: Bot, permission: 'automation.view' },
-      { to: '/admin/automation-rules', label: 'Automation Rules', icon: SlidersHorizontal, permission: 'automation.view' },
       { to: '/admin/system-health', label: 'System Health', icon: ShieldAlert, permission: 'admin.system_health' },
       { to: '/admin/system-tools', label: 'System Tools', icon: Wrench, permission: 'admin.system_tools' },
       { to: '/admin/error-center', label: 'Error Center', icon: AlertTriangle, permission: 'admin.system_health' },
@@ -156,6 +175,7 @@ const NAV_GROUPS: NavGroup[] = [
 ];
 
 const SIDEBAR_STORAGE_KEY = 'im_sidebar_hidden';
+const SIDEBAR_GROUPS_STORAGE_KEY = 'im_sidebar_expanded_groups';
 
 function readInitialSidebarHidden(): boolean {
   try {
@@ -165,9 +185,38 @@ function readInitialSidebarHidden(): boolean {
   }
 }
 
+function readInitialExpandedGroups(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_GROUPS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'boolean') {
+        result[key] = value;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function isNavItemActive(pathname: string, to: string): boolean {
+  if (to === '/') return pathname === '/';
+  return pathname === to || pathname.startsWith(`${to}/`);
+}
+
 export function AppShell() {
+  const location = useLocation();
   const { session, setupStatus, hasPermission, logout } = useAuth();
   const [sidebarHidden, setSidebarHidden] = React.useState<boolean>(() => readInitialSidebarHidden());
+  const [expandedGroups, setExpandedGroups] = React.useState<Record<string, boolean>>(() =>
+    readInitialExpandedGroups(),
+  );
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [updateOpen, setUpdateOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
@@ -184,6 +233,38 @@ export function AppShell() {
       // Ignore storage errors in restricted WebViews.
     }
   }, []);
+
+  const persistExpandedGroups = React.useCallback((next: Record<string, boolean>) => {
+    try {
+      window.localStorage.setItem(SIDEBAR_GROUPS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors in restricted WebViews.
+    }
+  }, []);
+
+  const toggleGroup = React.useCallback(
+    (groupId: string) => {
+      setExpandedGroups((prev) => {
+        const next = { ...prev, [groupId]: !prev[groupId] };
+        persistExpandedGroups(next);
+        return next;
+      });
+    },
+    [persistExpandedGroups],
+  );
+
+  React.useEffect(() => {
+    const activeGroup = NAV_GROUPS.find((group) =>
+      group.items.some((item) => isNavItemActive(location.pathname, item.to)),
+    );
+    if (!activeGroup) return;
+    setExpandedGroups((prev) => {
+      if (prev[activeGroup.id]) return prev;
+      const next = { ...prev, [activeGroup.id]: true };
+      persistExpandedGroups(next);
+      return next;
+    });
+  }, [location.pathname, persistExpandedGroups]);
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -286,57 +367,116 @@ export function AppShell() {
     };
   }, [canReadGmail]);
 
-  const renderNavGroups = (collapsed: boolean, onNavigate?: () => void) =>
-    NAV_GROUPS.map((group, groupIdx) => {
-      const visibleItems = group.items.filter(
-        (item) => !item.permission || hasPermission(item.permission),
-      );
-      if (visibleItems.length === 0) return null;
+  const renderNavLink = (item: NavItem, collapsed: boolean, onNavigate?: () => void) => {
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        end={item.to === '/'}
+        title={item.label}
+        aria-label={item.label}
+        onClick={onNavigate}
+        className={({ isActive }) =>
+          cn(
+            'ui-touch-target flex items-center rounded-md text-sm font-medium transition-colors',
+            collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-2.5 py-1.5',
+            isActive
+              ? 'bg-primary text-primary-foreground shadow-2xs'
+              : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+          )
+        }
+      >
+        <Icon className="h-4 w-4 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
+        {!collapsed && <span className="truncate">{item.label}</span>}
+        {!collapsed && item.badgeKey === 'gmailPending' && gmailPendingCount > 0 && (
+          <Badge
+            variant="secondary"
+            className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
+            aria-label={`${gmailPendingCount} pending email proposals`}
+          >
+            {gmailPendingCount}
+          </Badge>
+        )}
+      </NavLink>
+    );
+  };
 
-      return (
-        <div key={group.title} className="space-y-1">
-          {collapsed ? (
-            groupIdx > 0 && <div className="mx-auto my-2 h-px w-8 bg-border" />
-          ) : (
-            <div className="ui-overline px-2">{group.title}</div>
-          )}
-          {visibleItems.map((item) => {
-            const Icon = item.icon;
+  const renderNavGroups = (collapsed: boolean, navScope: 'desktop' | 'mobile', onNavigate?: () => void) => {
+    const visiblePinned = PINNED_NAV_ITEMS.filter(
+      (item) => !item.permission || hasPermission(item.permission),
+    );
+
+    return (
+      <>
+        {visiblePinned.length > 0 && (
+          <div className="space-y-1">
+            {visiblePinned.map((item) => renderNavLink(item, collapsed, onNavigate))}
+          </div>
+        )}
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter(
+            (item) => !item.permission || hasPermission(item.permission),
+          );
+          if (visibleItems.length === 0) return null;
+
+          if (collapsed) {
             return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/'}
-                title={item.label}
-                aria-label={item.label}
-                onClick={onNavigate}
-                className={({ isActive }) =>
-                  cn(
-                    'ui-touch-target flex items-center rounded-md text-sm font-medium transition-colors',
-                    collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-2.5 py-1.5',
-                    isActive
-                      ? 'bg-primary text-primary-foreground shadow-2xs'
-                      : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                  )
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-                {!collapsed && item.badgeKey === 'gmailPending' && gmailPendingCount > 0 && (
-                  <Badge
-                    variant="secondary"
-                    className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
-                    aria-label={`${gmailPendingCount} pending email proposals`}
-                  >
-                    {gmailPendingCount}
-                  </Badge>
-                )}
-              </NavLink>
+              <div key={group.id} className="space-y-1">
+                <div className="mx-auto my-2 h-px w-8 bg-border" />
+                {visibleItems.map((item) => renderNavLink(item, true, onNavigate))}
+              </div>
             );
-          })}
-        </div>
-      );
-    });
+          }
+
+          const isOpen = Boolean(expandedGroups[group.id]);
+          const panelId = `nav-group-${navScope}-${group.id}`;
+          const hasActiveItem = visibleItems.some((item) => isNavItemActive(location.pathname, item.to));
+          const hasGmailPendingBadge =
+            gmailPendingCount > 0 && visibleItems.some((item) => item.badgeKey === 'gmailPending');
+
+          return (
+            <div key={group.id} className="space-y-1">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                aria-controls={panelId}
+                onClick={() => toggleGroup(group.id)}
+                className={cn(
+                  'ui-touch-target flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer',
+                  'hover:bg-accent/60 hover:text-foreground',
+                  hasActiveItem && !isOpen ? 'text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                <span className="ui-overline truncate text-inherit">{group.title}</span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {!isOpen && hasGmailPendingBadge && (
+                    <Badge
+                      variant="secondary"
+                      className="h-4 min-w-4 justify-center px-1 text-[10px] font-semibold"
+                      aria-label={`${gmailPendingCount} pending email proposals`}
+                    >
+                      {gmailPendingCount}
+                    </Badge>
+                  )}
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" strokeWidth={ICON_STROKE_WIDTH} />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" strokeWidth={ICON_STROKE_WIDTH} />
+                  )}
+                </span>
+              </button>
+              {isOpen && (
+                <div id={panelId} className="space-y-0.5 pl-1">
+                  {visibleItems.map((item) => renderNavLink(item, false, onNavigate))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -366,8 +506,8 @@ export function AppShell() {
                 <X className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
               </Button>
             </div>
-            <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Mobile navigation">
-              {renderNavGroups(false, () => setMobileNavOpen(false))}
+            <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-4" aria-label="Mobile navigation">
+              {renderNavGroups(false, 'mobile', () => setMobileNavOpen(false))}
             </nav>
             <div className="space-y-2 border-t border-border p-3">
               <div className="flex items-center justify-between gap-2">
@@ -436,10 +576,10 @@ export function AppShell() {
         </div>
 
         <nav
-          className={cn('flex-1 overflow-y-auto py-4', sidebarHidden ? 'space-y-2 px-2' : 'space-y-5 px-3')}
+          className={cn('flex-1 overflow-y-auto py-4 space-y-2', sidebarHidden ? 'px-2' : 'px-3')}
           aria-label="Primary navigation"
         >
-          {renderNavGroups(sidebarHidden)}
+          {renderNavGroups(sidebarHidden, 'desktop')}
         </nav>
 
         <div className={cn('space-y-2 border-t border-border', sidebarHidden ? 'p-2' : 'p-3')}>

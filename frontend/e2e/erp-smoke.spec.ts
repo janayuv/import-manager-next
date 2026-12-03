@@ -217,14 +217,17 @@ test.describe('Import Manager Desktop WebView UI E2E', () => {
     await expect(page.getByText('Import Manager')).toBeVisible();
     await expect(page.getByText('11 / 11')).toBeVisible();
 
+    await page.getByRole('button', { name: /Master Data/i }).click();
     await page.getByRole('link', { name: 'Suppliers' }).click();
     await expect(page).toHaveURL(/#\/suppliers$/);
     await expect(page.getByRole('cell', { name: 'Global Components Ltd' }).first()).toBeVisible();
 
+    await page.getByRole('button', { name: /Import Shipment/i }).click();
     await page.getByRole('link', { name: 'Shipments' }).click();
     await expect(page).toHaveURL(/#\/shipments$/);
     await expect(page.getByText('INV-E2E-100')).toBeVisible();
 
+    await page.getByRole('button', { name: /Automation & Ops/i }).click();
     await page.getByRole('link', { name: 'Operations Center' }).click();
     await expect(page).toHaveURL(/#\/admin\/operations-center$/);
     await expect(page.getByRole('cell', { name: 'OVERDUE_ETA' })).toBeVisible();

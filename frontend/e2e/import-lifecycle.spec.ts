@@ -216,17 +216,20 @@ test.describe('Import Lifecycle E2E (Shipments -> BOE -> Landed Cost -> Backups 
     await expect(page.getByText('Primary Company')).toBeVisible();
 
     // 1. Shipments
+    await page.getByRole('button', { name: /Import Shipment/i }).click();
     await page.getByRole('link', { name: 'Shipments' }).click();
     await expect(page).toHaveURL(/#\/shipments$/);
     await expect(page.getByText('INV-LC-2026')).toBeVisible();
 
     // 2. BOE Registry
+    await page.getByRole('button', { name: /Customs/i }).click();
     await page.getByRole('link', { name: 'BOE Registry' }).click();
     await expect(page).toHaveURL(/#\/boe$/);
     await page.getByRole('tab', { name: /BE Challan Registry/i }).click();
     await expect(page.getByText('BE-778899')).toBeVisible();
 
     // 3. Landed Cost Report
+    await page.getByRole('button', { name: /Expenses & Reports/i }).click();
     await page.getByRole('link', { name: 'Landed Cost' }).click();
     await expect(page).toHaveURL(/#\/reports\/landed-cost$/);
     await expect(page.getByText('BRG-6205')).toBeVisible();

@@ -417,9 +417,8 @@ describe('GmailAgentBridge & Navigation', () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Email AI Inbox/i })).toBeInTheDocument();
-    });
+    const importShipmentBtn = await screen.findByRole('button', { name: /Import Shipment/i });
+    expect(importShipmentBtn).toHaveAttribute('aria-expanded', 'false');
 
     await waitFor(() => {
       expect(screen.getByText('3')).toBeInTheDocument();
@@ -430,6 +429,12 @@ describe('GmailAgentBridge & Navigation', () => {
     });
 
     await waitFor(() => {
+      expect(screen.getByText('5')).toBeInTheDocument();
+    });
+
+    fireEvent.click(importShipmentBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Email AI Inbox/i })).toBeInTheDocument();
       expect(screen.getByText('5')).toBeInTheDocument();
     });
   });

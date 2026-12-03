@@ -193,11 +193,14 @@ describe('Stage 3 Auth & Shell', () => {
 
     await waitFor(() => {
       expect(securityService.authenticate).toHaveBeenCalledWith('admin', 'StrongPass1', false);
-      expect(screen.getByText('Security Center')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Security & Diagnostics/i })).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: /Security & Diagnostics/i }));
+    expect(screen.getByText('Security Center')).toBeInTheDocument();
   });
 
-  it('toggles sidebar hide/unhide and switches Light/System/Dark mode', async () => {
+  it('toggles sidebar hide/unhide, expands/collapses categories, persists state, and switches Light/System/Dark mode', async () => {
     window.localStorage.clear();
     vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
       needsSetup: false,
@@ -209,7 +212,7 @@ describe('Stage 3 Auth & Shell', () => {
       userId: 'admin',
       username: 'admin',
       role: 'administrator',
-      permissions: ['data.read', 'data.write'],
+      permissions: ['data.read', 'data.write', 'backup.create', 'recycle_bin.view', 'automation.view', 'security.session_read'],
       rememberMe: false,
       createdAt: '',
       lastActive: '',
@@ -243,10 +246,38 @@ describe('Stage 3 Auth & Shell', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }));
     expect(screen.getByRole('complementary', { name: 'Sidebar' })).toHaveAttribute('data-collapsed', 'false');
-    expect(screen.getByText('Core Operations')).toBeInTheDocument();
-    expect(screen.getByText('RoDTEP & CEPA')).toBeInTheDocument();
+
+    // Dashboard is pinned; all 8 categories start collapsed
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument();
+    const expectedCategories = [
+      'Import Shipment',
+      'Procurement & Payments',
+      'Customs',
+      'Expenses & Reports',
+      'Master Data',
+      'Data & System',
+      'Automation & Ops',
+      'Security & Diagnostics',
+    ];
+    for (const category of expectedCategories) {
+      expect(screen.getByRole('button', { name: new RegExp(category, 'i') })).toHaveAttribute('aria-expanded', 'false');
+    }
+    expect(screen.queryByRole('link', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
+
+    // Expanding Customs reveals its items and persists state
+    const customsToggle = screen.getByRole('button', { name: /Customs/i });
+    fireEvent.click(customsToggle);
+    expect(customsToggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'CEPA Savings Details' })).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem('im_sidebar_expanded_groups') || '{}')).toMatchObject({
+      customs: true,
+    });
+
+    // Collapsing Customs hides its items again
+    fireEvent.click(customsToggle);
+    expect(customsToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('link', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Dark mode' }));
     await waitFor(() => {
@@ -257,5 +288,48 @@ describe('Stage 3 Auth & Shell', () => {
     await waitFor(() => {
       expect(applyThemeProfile).toHaveBeenCalledWith({ theme: 'default', mode: 'light' });
     });
+  });
+
+  it('auto-expands the active route category and handles corrupted sidebar storage safely', async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem('im_sidebar_expanded_groups', '{not-valid-json');
+    window.location.hash = '#/rodtep';
+
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+    });
+    vi.mocked(securityService.getMySession).mockResolvedValue({
+      sessionId: 'sess-4',
+      userId: 'admin',
+      username: 'admin',
+      role: 'administrator',
+      permissions: ['data.read', 'data.write'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+    vi.mocked(settingsService.getProfile).mockResolvedValue({
+      schemaVersion: 1,
+      theme: 'default',
+      mode: 'system',
+      lineTotalDecimals: 2,
+      invoiceTotalDecimals: 2,
+      numberFormat: 'en-IN',
+      dateFormat: 'DD/MM/YYYY',
+      textFormat: 'preserve',
+      modules: {},
+      updatedAt: '',
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Customs/i })).toHaveAttribute('aria-expanded', 'true');
+    });
+    expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Import Shipment/i })).toHaveAttribute('aria-expanded', 'false');
   });
 });
