@@ -239,6 +239,33 @@ async function prepareSingleAttachment(
   };
 }
 
+function attachmentPriorityScore(filename: string): number {
+  const lower = filename.trim().toLowerCase();
+  if (
+    lower.includes('invoice') ||
+    lower.includes('inv') ||
+    lower.includes('commercial') ||
+    lower.includes('proforma') ||
+    lower.includes('_ci') ||
+    lower.startsWith('ci_') ||
+    lower.startsWith('ci-') ||
+    lower.includes(' ci')
+  ) {
+    return 0;
+  }
+  if (
+    lower.includes('bl') ||
+    lower.includes('hbl') ||
+    lower.includes('mbl') ||
+    lower.includes('awb') ||
+    lower.includes('lading') ||
+    lower.includes('waybill')
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
 function capEmailVisionImages(standaloneImages: string[], pdfPageLists: string[][]): string[] {
   const capped: string[] = [];
   for (const img of standaloneImages) {
@@ -312,7 +339,11 @@ export function GmailAgentBridge(): null {
           const standaloneImages: string[] = [];
           const pdfPageLists: string[][] = [];
 
-          for (const att of attachments) {
+          const sortedAttachments = [...attachments].sort(
+            (a, b) => attachmentPriorityScore(a.filename) - attachmentPriorityScore(b.filename),
+          );
+
+          for (const att of sortedAttachments) {
             if (!mountedRef.current) {
               return;
             }

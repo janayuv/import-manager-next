@@ -45,6 +45,7 @@ vi.mock('@/services/gmail-agent-service', () => ({
     getPendingCount: vi.fn(),
     recheckMasters: vi.fn(),
     recheckMastersWithSupplier: vi.fn(),
+    reAnalyzeProposal: vi.fn(),
     approveProposal: vi.fn(),
     rejectProposal: vi.fn(),
     ignoreProposal: vi.fn(),
@@ -1426,5 +1427,181 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Verify & Approve/i })).toBeEnabled();
     });
+  });
+
+  it('triggers Re-Analyze AI and updates extracted Part Number and Invoice Value', async () => {
+    const staleSummary = makeSummary({
+      id: 'PRP-STALE-1',
+      approvalStatus: 'NEEDS_MASTER_DATA',
+      invoiceNumber: 'ICKK-CHEN261203',
+      hasMissingMasters: true,
+    });
+    const staleDetail = makeDetail({
+      summary: staleSummary,
+      extracted: {
+        ...makeDetail().extracted,
+        invoiceNumber: 'ICKK-CHEN261203',
+        totalValue: 0,
+        lines: [
+          {
+            partNumber: '25630-04650',
+            description: 'WTCA(KAPPA 1.0 JD,2PIN)',
+            unit: 'NOS',
+            quantity: 0,
+            unitPrice: 0,
+            matched: false,
+            itemId: '',
+            masterItemDescription: '',
+            masterUnit: '',
+            hsnCode: '',
+            dutyPercent: 0,
+            swsPercent: 0,
+            igstPercent: 0,
+            masterUnitPrice: 0,
+            priceDiverged: false,
+          },
+        ],
+      },
+      missingMasters: {
+        hasMissing: true,
+        invoiceNumber: 'ICKK-CHEN261203',
+        missingSupplier: false,
+        missingSupplierName: '',
+        missingParts: [{ partNumber: '25630-04650', description: 'WTCA', invoiceNumber: 'ICKK-CHEN261203' }],
+        message: 'Missing part',
+      },
+    });
+    const refreshedDetail = makeDetail({
+      summary: {
+        ...staleSummary,
+        approvalStatus: 'PENDING_REVIEW',
+        hasMissingMasters: false,
+      },
+      extracted: {
+        ...makeDetail().extracted,
+        invoiceNumber: 'ICKK-CHEN261203',
+        totalValue: 47117.38,
+        lines: [
+          {
+            partNumber: '56275361',
+            description: 'WTCA(Kappa 1.0 JD,2pin;25630-04650)',
+            unit: 'PCS',
+            quantity: 2592,
+            unitPrice: 18.178,
+            matched: true,
+            itemId: 'ITM-562',
+            masterItemDescription: 'WTCA',
+            masterUnit: 'PCS',
+            hsnCode: '84818090',
+            dutyPercent: 7.5,
+            swsPercent: 10,
+            igstPercent: 18,
+            masterUnitPrice: 18.178,
+            priceDiverged: false,
+          },
+        ],
+      },
+      missingMasters: {
+        hasMissing: false,
+        invoiceNumber: 'ICKK-CHEN261203',
+        missingSupplier: false,
+        missingSupplierName: '',
+        missingParts: [],
+        message: '',
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([staleSummary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValueOnce(staleDetail);
+    vi.mocked(gmailAgentService.reAnalyzeProposal).mockResolvedValueOnce(refreshedDetail);
+
+    renderPage();
+
+    const invValInput = (await screen.findByLabelText('Invoice Value')) as HTMLInputElement;
+    expect(invValInput.value).toBe('0');
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-Analyze AI/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.reAnalyzeProposal).toHaveBeenCalledWith('PRP-STALE-1');
+    });
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Invoice Value') as HTMLInputElement).value).toBe('47117.38');
+      expect(screen.getByText('56275361')).toBeInTheDocument();
+    });
+  });
+
+  it('prioritizes Commercial Invoice PDFs ahead of BL and Packing List during GmailAgentBridge prep', async () => {
+    vi.mocked(gmailAgentService.listPendingAttachmentPreps).mockResolvedValueOnce([
+      {
+        id: 'ATT-BL-1',
+        emailId: 'EML-ORD',
+        filename: 'HBL_LOGIBIN2612001.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-PL-2',
+        emailId: 'EML-ORD',
+        filename: 'Packing_List.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-OTH-3',
+        emailId: 'EML-ORD',
+        filename: 'COO_Certificate.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-OTH-4',
+        emailId: 'EML-ORD',
+        filename: 'Insurance.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+      {
+        id: 'ATT-CI-5',
+        emailId: 'EML-ORD',
+        filename: 'Commercial_Invoice_ICKK.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+        prepStatus: 'PENDING',
+      },
+    ]);
+
+    vi.mocked(gmailAgentService.getAttachmentPayload).mockImplementation(async (attId: string) => ({
+      id: attId,
+      emailId: 'EML-ORD',
+      filename: `${attId}.pdf`,
+      mimeType: 'application/pdf',
+      sizeBytes: 1000,
+      base64Data: encodeBase64(`%PDF-${attId}`),
+      prepStatus: 'PENDING',
+    }));
+
+    vi.mocked(extractTextFromPdf).mockResolvedValue('PDF text');
+    vi.mocked(renderPdfPagesToDataUrls).mockImplementation(async (bytes) => {
+      const text = new TextDecoder().decode(bytes as Uint8Array);
+      return [`data:image/jpeg;base64,${text}`];
+    });
+    vi.mocked(gmailAgentService.submitPreparedEmail).mockResolvedValueOnce(makeDetail());
+
+    render(<GmailAgentBridge />);
+
+    await waitFor(() => {
+      expect(gmailAgentService.submitPreparedEmail).toHaveBeenCalledTimes(1);
+    });
+
+    const call = vi.mocked(gmailAgentService.submitPreparedEmail).mock.calls[0];
+    expect(call?.[1]?.[0]?.attachmentId).toBe('ATT-CI-5');
+    expect(call?.[2]?.[0]).toContain('ATT-CI-5');
+    expect(call?.[2]).toHaveLength(4);
   });
 });

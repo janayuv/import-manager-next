@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1620,36 +1623,105 @@ func (s *Service) GenerateTechnicalWriteUp(in models.AITechnicalWriteUpInput) (m
 	}, nil
 }
 
+const (
+	maxLogisticsPromptCharacters = 28000
+	maxLogisticsBodyWithAtts     = 3500
+)
+
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" || s == "-" {
+			*f = 0
+			return nil
+		}
+		var b strings.Builder
+		for _, r := range s {
+			if (r >= '0' && r <= '9') || r == '.' || r == '-' {
+				b.WriteRune(r)
+			}
+		}
+		cleaned := b.String()
+		if cleaned == "" || cleaned == "-" || cleaned == "." {
+			*f = 0
+			return nil
+		}
+		v, err := strconv.ParseFloat(cleaned, 64)
+		if err != nil {
+			return err
+		}
+		*f = flexFloat(v)
+		return nil
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return err
+	}
+	*f = flexFloat(v)
+	return nil
+}
+
+type rawLogisticsExtractLine struct {
+	PartNumber  string    `json:"partNumber"`
+	Description string    `json:"description"`
+	Unit        string    `json:"unit"`
+	Quantity    flexFloat `json:"quantity"`
+	UnitPrice   flexFloat `json:"unitPrice"`
+}
+
 type rawLogisticsExtractResponse struct {
-	DocCategory   string                            `json:"docCategory"`
-	SupplierName  string                            `json:"supplierName"`
-	GoodsCategory string                            `json:"goodsCategory"`
-	Incoterm      string                            `json:"incoterm"`
-	ShipmentMode  string                            `json:"shipmentMode"`
-	ShipmentType  string                            `json:"shipmentType"`
-	Status        string                            `json:"status"`
-	InvoiceNumber string                            `json:"invoiceNumber"`
-	InvoiceDate   string                            `json:"invoiceDate"`
-	Currency      string                            `json:"currency"`
-	TotalValue    float64                           `json:"totalValue"`
-	BLAWBNumber   string                            `json:"blAwbNumber"`
-	BLAWBDate     string                            `json:"blAwbDate"`
-	VesselName    string                            `json:"vesselName"`
-	ForwarderName string                            `json:"forwarderName"`
-	CHAName       string                            `json:"chaName"`
-	DONumber      string                            `json:"doNumber"`
-	DOReleaseDate string                            `json:"doReleaseDate"`
-	DOStatus      string                            `json:"doStatus"`
-	ETD           string                            `json:"etd"`
-	ETA           string                            `json:"eta"`
-	RevisedETA    string                            `json:"revisedEta"`
-	ActualETD     string                            `json:"actualEtd"`
-	ActualETA     string                            `json:"actualEta"`
-	GrossWeightKg float64                           `json:"grossWeightKg"`
-	Containers    []models.AIExtractedContainer     `json:"containers"`
-	Lines         []models.AIExtractedLogisticsLine `json:"lines"`
-	Notes         string                            `json:"notes"`
-	Confidence    string                            `json:"confidence"`
+	DocCategory   string                        `json:"docCategory"`
+	SupplierName  string                        `json:"supplierName"`
+	GoodsCategory string                        `json:"goodsCategory"`
+	Incoterm      string                        `json:"incoterm"`
+	ShipmentMode  string                        `json:"shipmentMode"`
+	ShipmentType  string                        `json:"shipmentType"`
+	Status        string                        `json:"status"`
+	InvoiceNumber string                        `json:"invoiceNumber"`
+	InvoiceDate   string                        `json:"invoiceDate"`
+	Currency      string                        `json:"currency"`
+	TotalValue    flexFloat                     `json:"totalValue"`
+	BLAWBNumber   string                        `json:"blAwbNumber"`
+	BLAWBDate     string                        `json:"blAwbDate"`
+	VesselName    string                        `json:"vesselName"`
+	ForwarderName string                        `json:"forwarderName"`
+	CHAName       string                        `json:"chaName"`
+	DONumber      string                        `json:"doNumber"`
+	DOReleaseDate string                        `json:"doReleaseDate"`
+	DOStatus      string                        `json:"doStatus"`
+	ETD           string                        `json:"etd"`
+	ETA           string                        `json:"eta"`
+	RevisedETA    string                        `json:"revisedEta"`
+	ActualETD     string                        `json:"actualEtd"`
+	ActualETA     string                        `json:"actualEta"`
+	GrossWeightKg flexFloat                     `json:"grossWeightKg"`
+	Containers    []models.AIExtractedContainer `json:"containers"`
+	Lines         []rawLogisticsExtractLine     `json:"lines"`
+	Notes         string                        `json:"notes"`
+	Confidence    string                        `json:"confidence"`
+}
+
+func attachmentPriorityScore(filename string) int {
+	lower := strings.ToLower(strings.TrimSpace(filename))
+	switch {
+	case strings.Contains(lower, "invoice") || strings.Contains(lower, "inv") || strings.Contains(lower, "commercial") || strings.Contains(lower, "proforma") || strings.Contains(lower, "_ci") || strings.HasPrefix(lower, "ci_") || strings.HasPrefix(lower, "ci-") || strings.Contains(lower, " ci"):
+		return 0
+	case strings.Contains(lower, "bl") || strings.Contains(lower, "hbl") || strings.Contains(lower, "mbl") || strings.Contains(lower, "awb") || strings.Contains(lower, "lading") || strings.Contains(lower, "waybill"):
+		return 1
+	default:
+		return 2
+	}
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -1744,8 +1816,8 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 	sanitizedFrom := redact(fromHeader)
 	sanitizedForwardedFrom := redact(forwardedFrom)
 	sanitizedBody := redact(bodyText)
-	if hasAttachmentText && len(sanitizedBody) > MaxPromptCharacters/2 {
-		sanitizedBody = truncateUTF8(sanitizedBody, MaxPromptCharacters/2)
+	if hasAttachmentText && len(sanitizedBody) > maxLogisticsBodyWithAtts {
+		sanitizedBody = truncateUTF8(sanitizedBody, maxLogisticsBodyWithAtts)
 	}
 
 	var promptBuilder strings.Builder
@@ -1767,10 +1839,36 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		promptBuilder.WriteString(sanitizedBody)
 		promptBuilder.WriteString("\n")
 	}
-	for i, att := range in.Attachments {
+
+	sortedAtts := make([]models.AIExtractedLogisticsAttachment, 0, len(in.Attachments))
+	for _, att := range in.Attachments {
+		if strings.TrimSpace(att.ExtractedText) != "" {
+			sortedAtts = append(sortedAtts, att)
+		}
+	}
+	sort.SliceStable(sortedAtts, func(i, j int) bool {
+		return attachmentPriorityScore(sortedAtts[i].Filename) < attachmentPriorityScore(sortedAtts[j].Filename)
+	})
+
+	for i, att := range sortedAtts {
 		attText := redact(strings.TrimSpace(att.ExtractedText))
 		if attText == "" {
 			continue
+		}
+		remainingBudget := maxLogisticsPromptCharacters - promptBuilder.Len()
+		if remainingBudget <= 250 {
+			break
+		}
+		remainingAtts := len(sortedAtts) - i
+		perAttBudget := remainingBudget / remainingAtts
+		if perAttBudget < 4500 && remainingBudget >= 4500 {
+			perAttBudget = 4500
+		}
+		if perAttBudget > remainingBudget-120 {
+			perAttBudget = remainingBudget - 120
+		}
+		if perAttBudget > 0 && len(attText) > perAttBudget {
+			attText = truncateUTF8(attText, perAttBudget)
 		}
 		filename := strings.TrimSpace(att.Filename)
 		if filename == "" {
@@ -1783,7 +1881,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 	if userPrompt == "" {
 		userPrompt = "Extract logistics shipment, BL/AWB, container, and commercial invoice fields from the attached document image(s)."
 	} else {
-		userPrompt = truncateUTF8(userPrompt, MaxPromptCharacters)
+		userPrompt = truncateUTF8(userPrompt, maxLogisticsPromptCharacters)
 	}
 
 	cacheParts := []string{userPrompt}
@@ -1791,7 +1889,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		sum := sha256.Sum256([]byte(img))
 		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
 	}
-	cacheKey := computeCacheKey("extract_logistics_email", cacheParts...)
+	cacheKey := computeCacheKey("extract_logistics_email_v2", cacheParts...)
 	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
 		var cachedRes models.AIExtractedLogisticsResult
 		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && cachedRes.DocCategory != "" {
@@ -1811,8 +1909,10 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		`{"docCategory":"PRE_ALERT|UPCOMING_SHIPMENT|COMMERCIAL_INVOICE|BL_DETAILS|MIXED|UNRELATED","supplierName":string,"goodsCategory":string,"incoterm":string,"shipmentMode":"SEA|AIR|","shipmentType":"FCL|LCL|AIR|","status":string,"invoiceNumber":string,"invoiceDate":"YYYY-MM-DD","currency":string,"totalValue":number,"blAwbNumber":string,"blAwbDate":"YYYY-MM-DD","vesselName":string,"forwarderName":string,"chaName":string,"doNumber":string,"doReleaseDate":"YYYY-MM-DD","doStatus":string,"etd":"YYYY-MM-DD","eta":"YYYY-MM-DD","revisedEta":"YYYY-MM-DD","actualEtd":"YYYY-MM-DD","actualEta":"YYYY-MM-DD","grossWeightKg":number,"containers":[{"containerNumber":string,"containerSizeType":string}],"lines":[{"partNumber":string,"description":string,"unit":string,"quantity":number,"unitPrice":number}],"notes":string,"confidence":"HIGH|MEDIUM|LOW"}. ` +
 		"Important rules: " +
 		"(1) If the email is forwarded (Fwd:, Forwarded message, or Original Message), identify the original supplier/shipper and forwarder/CHA from the forwarded content and headers, NOT the user's own outer forwarding address. " +
-		"(2) Do NOT extract or return HSN / HS / tariff codes from commercial invoices or attachments; omit HSN codes completely from line items. " +
-		"(3) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) and YYYY-MM-DD dates. Use empty string \"\" or 0 for absent fields. Never invent values."
+		"(2) When an email contains multiple attachments (e.g., BL/HBL + Packing List + Commercial Invoice), merge shipping/BL/vessel/ETD/ETA/weight from the BL/pre-alert WITH invoiceNumber, invoiceDate, currency, totalValue, and line items from the Commercial Invoice, and set docCategory to \"MIXED\". " +
+		"(3) For lines[].partNumber, ALWAYS extract the explicit \"Part No.\" / \"Part Number\" / \"Item No.\" / \"Material Code\" column from the Commercial Invoice (e.g., \"56275361\"), NOT OEM/model reference codes embedded inside \"Description of goods\" (e.g., \"WTCA(Kappa 1.0 JD,2pin;25630-04650)\"). Always extract Commercial Invoice totalValue (grand total/amount), unit, quantity, and unitPrice as plain JSON numbers without commas (never leave totalValue, quantity, or unitPrice as 0 when shown on the Commercial Invoice). " +
+		"(4) Do NOT extract or return HSN / HS / tariff codes from commercial invoices or attachments; omit HSN codes completely from line items. " +
+		"(5) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) and YYYY-MM-DD dates. Use empty string \"\" or 0 for absent fields. Never invent values."
 
 	completion, modelUsed, err := s.executeMultimodalCompletion(callCtx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 3072)
 	if err != nil {
@@ -1837,17 +1937,30 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 	}
 
 	cleanLines := make([]models.AIExtractedLogisticsLine, 0, len(parsed.Lines))
-	for _, ln := range parsed.Lines {
-		ln.PartNumber = strings.ReplaceAll(strings.TrimSpace(ln.PartNumber), "\t", " ")
-		ln.Description = strings.ReplaceAll(strings.TrimSpace(ln.Description), "\t", " ")
-		ln.Unit = strings.TrimSpace(ln.Unit)
+	computedTotal := 0.0
+	for _, rawLn := range parsed.Lines {
+		ln := models.AIExtractedLogisticsLine{
+			PartNumber:  strings.ReplaceAll(strings.TrimSpace(rawLn.PartNumber), "\t", " "),
+			Description: strings.ReplaceAll(strings.TrimSpace(rawLn.Description), "\t", " "),
+			Unit:        strings.TrimSpace(rawLn.Unit),
+			Quantity:    float64(rawLn.Quantity),
+			UnitPrice:   float64(rawLn.UnitPrice),
+		}
 		if ln.Unit == "" {
 			ln.Unit = "NOS"
 		}
 		if ln.PartNumber == "" && ln.Description == "" {
 			continue
 		}
+		if ln.Quantity > 0 && ln.UnitPrice > 0 {
+			computedTotal += ln.Quantity * ln.UnitPrice
+		}
 		cleanLines = append(cleanLines, ln)
+	}
+
+	totalValue := float64(parsed.TotalValue)
+	if totalValue <= 0 && computedTotal > 0 {
+		totalValue = math.Round(computedTotal*100) / 100
 	}
 
 	hasLogisticsData := strings.TrimSpace(parsed.InvoiceNumber) != "" ||
@@ -1866,7 +1979,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		InvoiceNumber: strings.TrimSpace(parsed.InvoiceNumber),
 		InvoiceDate:   strings.TrimSpace(parsed.InvoiceDate),
 		Currency:      strings.ToUpper(strings.TrimSpace(parsed.Currency)),
-		TotalValue:    parsed.TotalValue,
+		TotalValue:    totalValue,
 		BLAWBNumber:   strings.TrimSpace(parsed.BLAWBNumber),
 		BLAWBDate:     strings.TrimSpace(parsed.BLAWBDate),
 		VesselName:    strings.TrimSpace(parsed.VesselName),
@@ -1880,7 +1993,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		RevisedETA:    strings.TrimSpace(parsed.RevisedETA),
 		ActualETD:     strings.TrimSpace(parsed.ActualETD),
 		ActualETA:     strings.TrimSpace(parsed.ActualETA),
-		GrossWeightKg: parsed.GrossWeightKg,
+		GrossWeightKg: float64(parsed.GrossWeightKg),
 		Containers:    cleanContainers,
 		Lines:         cleanLines,
 		Notes:         strings.TrimSpace(parsed.Notes),

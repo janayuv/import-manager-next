@@ -3,7 +3,9 @@ package ai_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -754,5 +756,130 @@ func TestExtractLogisticsEmail_PreservesShippingRefsWithRedaction(t *testing.T) 
 	}
 	if !cachedRes.Cached || callCount != callsBefore {
 		t.Fatalf("expected cached hit without HTTP call, cached=%v callsBefore=%d callCount=%d", cachedRes.Cached, callsBefore, callCount)
+	}
+}
+
+func TestExtractLogisticsEmail_PrioritizesInvoiceAttachmentAndParsesCommaNumbers(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	var capturedUserPrompt string
+	var capturedSystemPrompt string
+	callNum := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(bodyBytes, &req)
+		if msgs, ok := req["messages"].([]any); ok {
+			if len(msgs) > 0 {
+				if sysMsg, ok := msgs[0].(map[string]any); ok {
+					capturedSystemPrompt, _ = sysMsg["content"].(string)
+				}
+			}
+			if len(msgs) > 1 {
+				if userMsg, ok := msgs[1].(map[string]any); ok {
+					capturedUserPrompt, _ = userMsg["content"].(string)
+				}
+			}
+		}
+
+		callNum++
+		totalVal := `"47,117.38"`
+		if callNum > 1 {
+			totalVal = `0`
+		}
+		respJSON := fmt.Sprintf(`{
+			"docCategory": "MIXED",
+			"supplierName": "INZI CONTROLS CO.,LTD.",
+			"incoterm": "CIF",
+			"shipmentMode": "SEA",
+			"shipmentType": "LCL",
+			"invoiceNumber": "ICKK-CHEN261203",
+			"invoiceDate": "2026-12-03",
+			"currency": "USD",
+			"totalValue": %s,
+			"blAwbNumber": "LOGIBIN2612001",
+			"lines": [
+				{
+					"partNumber": "56275361",
+					"description": "WTCA(Kappa 1.0 JD,2pin;25630-04650)",
+					"unit": "PCS",
+					"quantity": "2,592",
+					"unitPrice": "18.178"
+				}
+			],
+			"confidence": "HIGH"
+		}`, totalVal)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "qwen/qwen-2.5-72b-instruct:free",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": respJSON}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	rt.AI.BaseURL = server.URL
+	if _, err := rt.AI.SaveAPIKey("sk-or-v1-test-key-9999"); err != nil {
+		t.Fatalf("SaveAPIKey: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		FallbackModels:      []string{"qwen/qwen-2.5-72b-instruct:free"},
+		DailyCallLimit:      50,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	longBody := strings.Repeat("Pre-alert email thread filler line.\n", 260) // ~9,360 bytes
+	longBL := "HBL: LOGIBIN2612001 Description: WTCA(KAPPA 1.0 JD,2PIN) 25630-04650\n" + strings.Repeat("BL terms and clauses.\n", 320)
+	longPL := "Packing list details.\n" + strings.Repeat("Carton item 25630-04650.\n", 200)
+	invoiceText := "COMMERCIAL INVOICE ICKK-CHEN261203\nDescription of goods: WTCA(Kappa 1.0 JD,2pin;25630-04650) | HSCODE: 8481.80-1030 | Part No.: 56275361 | Quantity: 2,592 | Unit: PCS | Unit-price USD: 18.178 | Amount USD: 47,117.38\nTOTAL 2,592.00 PCS 47,117.38"
+
+	input := models.AIExtractedLogisticsInput{
+		Subject:       "Fwd: || SEA IMPORT || SHIPR- INZI CONTROLS CO.,LTD || HBL : LOGIBIN2612001",
+		FromHeader:    "user@company.com",
+		ForwardedFrom: "ops@forwarder.com",
+		ReceivedAt:    "2026-12-03T13:52:15Z",
+		BodyText:      longBody,
+		Attachments: []models.AIExtractedLogisticsAttachment{
+			{Filename: "HBL_LOGIBIN2612001.pdf", MimeType: "application/pdf", ExtractedText: longBL},
+			{Filename: "Packing_List.pdf", MimeType: "application/pdf", ExtractedText: longPL},
+			{Filename: "Commercial_Invoice_ICKK-CHEN261203.pdf", MimeType: "application/pdf", ExtractedText: invoiceText},
+		},
+	}
+
+	res, err := rt.AI.ExtractLogisticsEmail(context.Background(), input)
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail failed: %v", err)
+	}
+
+	for _, mustContain := range []string{"Commercial_Invoice_ICKK-CHEN261203.pdf", "56275361", "47,117.38", "18.178"} {
+		if !strings.Contains(capturedUserPrompt, mustContain) {
+			t.Fatalf("expected %q in outgoing OpenRouter user prompt (len=%d)", mustContain, len(capturedUserPrompt))
+		}
+	}
+	if !strings.Contains(strings.ToLower(capturedSystemPrompt), "part no") {
+		t.Fatalf("expected explicit Part No column guidance in system prompt, got %q", capturedSystemPrompt)
+	}
+	if res.TotalValue != 47117.38 {
+		t.Fatalf("expected TotalValue=47117.38, got %v", res.TotalValue)
+	}
+	if len(res.Lines) != 1 || res.Lines[0].PartNumber != "56275361" || res.Lines[0].Quantity != 2592 || res.Lines[0].UnitPrice != 18.178 || res.Lines[0].Unit != "PCS" {
+		t.Fatalf("unexpected extracted lines: %+v", res.Lines)
+	}
+
+	// Verify computed TotalValue fallback when LLM returns totalValue=0 with valid line qty*unitPrice.
+	inputFallback := input
+	inputFallback.Subject = "Fwd: Second Invoice Test"
+	res2, err := rt.AI.ExtractLogisticsEmail(context.Background(), inputFallback)
+	if err != nil {
+		t.Fatalf("second ExtractLogisticsEmail failed: %v", err)
+	}
+	if math.Abs(res2.TotalValue-47117.38) > 0.01 {
+		t.Fatalf("expected computed TotalValue fallback ~47117.38, got %v", res2.TotalValue)
 	}
 }

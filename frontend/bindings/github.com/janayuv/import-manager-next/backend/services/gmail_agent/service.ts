@@ -131,6 +131,16 @@ export function ProcessPendingAIEmails(): $CancellablePromise<void> {
 }
 
 /**
+ * ReAnalyzeProposal resets a non-approved staged email so attachment prep and/or OpenRouter AI extraction
+ * can run again from scratch while preserving the existing proposal ID.
+ */
+export function ReAnalyzeProposal(proposalID: string): $CancellablePromise<models$0.GmailProposalDetail> {
+    return $Call.ByID(405148135, proposalID).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
  * fields from item_master and transitioning NEEDS_MASTER_DATA -> PENDING_REVIEW once all masters exist.
  */

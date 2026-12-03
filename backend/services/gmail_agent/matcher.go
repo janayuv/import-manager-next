@@ -167,7 +167,9 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 		if existingApproval == approvalApproved {
 			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
 		}
-		return loadProposalDetail(ctx, db, existingPropID)
+		if currentStatus == emailStatusProcessed {
+			return loadProposalDetail(ctx, db, existingPropID)
+		}
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
@@ -179,12 +181,18 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 	defer s.releaseEmailAI(cleanEmailID)
 
 	// Re-check after acquiring per-email lock in case a concurrent worker just staged the proposal.
+	err = db.QueryRowContext(ctx, `SELECT processing_status FROM gmail_agent_emails WHERE id = ?`, cleanEmailID).Scan(&currentStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("reload staged email", err)
+	}
 	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
 	if err == nil && existingPropID != "" {
 		if existingApproval == approvalApproved {
 			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
 		}
-		return loadProposalDetail(ctx, db, existingPropID)
+		if currentStatus == emailStatusProcessed {
+			return loadProposalDetail(ctx, db, existingPropID)
+		}
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
@@ -383,6 +391,127 @@ func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail,
 // Supplier and Item Master lookups for a staged proposal.
 func (s *Service) RecheckMastersWithSupplier(proposalID, supplierID string) (models.GmailProposalDetail, error) {
 	return s.recheckMastersInternal(proposalID, supplierID)
+}
+
+// ReAnalyzeProposal resets a non-approved staged email so attachment prep and/or OpenRouter AI extraction
+// can run again from scratch while preserving the existing proposal ID.
+func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDetail, error) {
+	sess, err := s.security.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return models.GmailProposalDetail{}, err
+	}
+	if s.isRestoring() {
+		return models.GmailProposalDetail{}, connection.ErrRestoreInProgress
+	}
+
+	cleanID := strings.TrimSpace(proposalID)
+	if cleanID == "" {
+		return models.GmailProposalDetail{}, gmailErr("proposalId is required", nil)
+	}
+	db := s.activeDB()
+	companyID := s.activeCompanyID()
+	if db == nil {
+		return models.GmailProposalDetail{}, gmailErr("database handle unavailable", nil)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gmailAIExtractTimeout)
+	defer cancel()
+
+	var emailID, approvalStatus string
+	err = db.QueryRowContext(ctx, `
+		SELECT email_id, approval_status
+		FROM gmail_agent_proposals
+		WHERE id = ?`, cleanID,
+	).Scan(&emailID, &approvalStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.GmailProposalDetail{}, gmailErr("proposal not found", nil)
+	}
+	if err != nil {
+		return models.GmailProposalDetail{}, gmailErr("load proposal", err)
+	}
+	if approvalStatus == approvalApproved {
+		return models.GmailProposalDetail{}, gmailErr("approved proposals cannot be re-analyzed", nil)
+	}
+
+	if !s.tryAcquireEmailAI(emailID) {
+		return models.GmailProposalDetail{}, gmailErr("AI extraction is already in progress for this email", nil)
+	}
+	defer s.releaseEmailAI(emailID)
+
+	var binaryCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM gmail_agent_attachments
+		WHERE email_id = ?
+		  AND LENGTH(COALESCE(encrypted_payload, X'')) > 0
+		  AND (
+			LOWER(filename) LIKE '%.pdf'
+			OR LOWER(filename) LIKE '%.xlsx'
+			OR LOWER(filename) LIKE '%.png'
+			OR LOWER(filename) LIKE '%.jpg'
+			OR LOWER(filename) LIKE '%.jpeg'
+			OR LOWER(filename) LIKE '%.webp'
+		  )`, emailID,
+	).Scan(&binaryCount); err != nil {
+		return models.GmailProposalDetail{}, gmailErr("check attachment payloads", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if binaryCount > 0 {
+		if err := transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
+			if _, attErr := tx.ExecContext(ctx, `
+				UPDATE gmail_agent_attachments
+				SET prep_status = 'PENDING', prep_error = ''
+				WHERE email_id = ?
+				  AND LENGTH(COALESCE(encrypted_payload, X'')) > 0
+				  AND (
+					LOWER(filename) LIKE '%.pdf'
+					OR LOWER(filename) LIKE '%.xlsx'
+					OR LOWER(filename) LIKE '%.png'
+					OR LOWER(filename) LIKE '%.jpg'
+					OR LOWER(filename) LIKE '%.jpeg'
+					OR LOWER(filename) LIKE '%.webp'
+				  )`, emailID,
+			); attErr != nil {
+				return fmt.Errorf("reset attachments for re-prep: %w", attErr)
+			}
+			if _, emlErr := tx.ExecContext(ctx, `
+				UPDATE gmail_agent_emails
+				SET processing_status = ?, error_message = '', updated_at = ?
+				WHERE id = ?`,
+				emailStatusPendingPrep, now, emailID,
+			); emlErr != nil {
+				return fmt.Errorf("reset email to PENDING_PREP: %w", emlErr)
+			}
+			return nil
+		}); err != nil {
+			return models.GmailProposalDetail{}, gmailErr("re-queue proposal for attachment prep", err)
+		}
+		s.emitEvent(eventGmailPrepNeeded, map[string]any{"emailId": emailID, "proposalId": cleanID})
+		s.emitEvent(eventGmailProposalsUpdated, map[string]any{"proposalId": cleanID, "action": "reanalyze_queued"})
+		return loadProposalDetail(ctx, db, cleanID)
+	}
+
+	extractor := s.getAIExtractor(false)
+	if extractor == nil {
+		return models.GmailProposalDetail{}, gmailErr("AI extractor is not configured", nil)
+	}
+
+	if _, updErr := db.ExecContext(ctx, `
+		UPDATE gmail_agent_emails
+		SET processing_status = ?, error_message = '', updated_at = ?
+		WHERE id = ?`,
+		emailStatusPendingAI, now, emailID,
+	); updErr != nil {
+		return models.GmailProposalDetail{}, gmailErr("reset email to PENDING_AI", updErr)
+	}
+
+	detail, extErr := s.extractAndStageProposal(ctx, db, companyID, emailID, sess.UserID, nil, extractor)
+	if extErr != nil {
+		return models.GmailProposalDetail{}, extErr
+	}
+	s.emitEvent(eventGmailProposalsUpdated, map[string]any{"proposalId": detail.Summary.ID, "action": "reanalyzed"})
+	return detail, nil
 }
 
 func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string) (models.GmailProposalDetail, error) {
@@ -688,7 +817,19 @@ func (s *Service) extractAndStageProposal(
 				matched_shipment_id, match_reason, resolved_supplier_id,
 				extracted_json, diff_json, missing_masters_json,
 				approval_status, model_used, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(email_id) DO UPDATE SET
+				proposal_action = excluded.proposal_action,
+				doc_category = excluded.doc_category,
+				matched_shipment_id = excluded.matched_shipment_id,
+				match_reason = excluded.match_reason,
+				resolved_supplier_id = excluded.resolved_supplier_id,
+				extracted_json = excluded.extracted_json,
+				diff_json = excluded.diff_json,
+				missing_masters_json = excluded.missing_masters_json,
+				approval_status = excluded.approval_status,
+				model_used = excluded.model_used,
+				updated_at = excluded.updated_at`,
 			proposalID,
 			emailID,
 			proposalAction,
@@ -704,7 +845,11 @@ func (s *Service) extractAndStageProposal(
 			now,
 			now,
 		); insErr != nil {
-			return fmt.Errorf("insert proposal: %w", insErr)
+			return fmt.Errorf("upsert proposal: %w", insErr)
+		}
+
+		if scanErr := tx.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ?`, emailID).Scan(&proposalID); scanErr != nil {
+			return fmt.Errorf("resolve persisted proposal id: %w", scanErr)
 		}
 
 		if _, updErr := tx.ExecContext(ctx, `

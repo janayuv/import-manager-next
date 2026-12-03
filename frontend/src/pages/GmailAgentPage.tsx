@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Settings2,
   ShieldAlert,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -447,6 +448,7 @@ export function GmailAgentPage() {
 
   const [syncing, setSyncing] = React.useState(false);
   const [rechecking, setRechecking] = React.useState(false);
+  const [reanalyzing, setReanalyzing] = React.useState(false);
   const [approving, setApproving] = React.useState(false);
   const [ignoring, setIgnoring] = React.useState(false);
   const [rejectOpen, setRejectOpen] = React.useState(false);
@@ -760,6 +762,26 @@ export function GmailAgentPage() {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setRechecking(false);
+    }
+  };
+
+  const handleReAnalyze = async () => {
+    if (!detail || !canWrite || isTerminalProposal) return;
+    setReanalyzing(true);
+    try {
+      const updated = await gmailAgentService.reAnalyzeProposal(detail.summary.id);
+      setDetail(updated);
+      setForm(buildInitialForm(updated));
+      await Promise.all([loadHeaderAndCounts(), loadProposals(queueFilter, true)]);
+      if (updated.attachments?.some((a) => a.prepStatus === 'PENDING')) {
+        toast.info('Re-extracting attachments & AI details...');
+      } else {
+        toast.success('AI extraction refreshed!');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReanalyzing(false);
     }
   };
 
@@ -2136,6 +2158,20 @@ export function GmailAgentPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!canWrite || isTerminalProposal || reanalyzing}
+                    onClick={() => void handleReAnalyze()}
+                  >
+                    {reanalyzing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    Re-Analyze AI
+                  </Button>
                   <Button
                     type="button"
                     size="sm"

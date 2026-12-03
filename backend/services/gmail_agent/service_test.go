@@ -3182,3 +3182,86 @@ func TestRecheckMastersWithSupplier_ResolvesManualSelection(t *testing.T) {
 		t.Fatalf("expected SUP-INZI & PENDING_REVIEW, got %s / %s", rechecked.Summary.ResolvedSupplierID, rechecked.Summary.ApprovalStatus)
 	}
 }
+
+func TestReAnalyzeProposal_ReExtractsUpdatedValuesAndRequeuesBinaryAttachments(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-INZI", "INZI Controls Co Ltd")
+	seedTestItem(t, env.db, "ITM-INZI-562", "56275361", "WTCA(Kappa 1.0 JD,2pin;25630-04650)", "PCS", "84818090", 18.178, "7.5", "10", "18")
+
+	// Case 1: Text-only email re-runs AI synchronously and overwrites old Part No / 0 total.
+	seedTestStagedEmail(t, env.db, "EML-REAN-1", "gm-rean-1", "Fwd: INV ICKK-CHEN261203", "Body", "PENDING_AI", "", "")
+	pass := 0
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			pass++
+			if pass == 1 {
+				return models.AIExtractedLogisticsResult{
+					DocCategory:   "BL_DETAILS",
+					SupplierName:  "INZI CONTROLS CO.,LTD.",
+					InvoiceNumber: "ICKK-CHEN261203",
+					InvoiceDate:   "2026-12-03",
+					Currency:      "USD",
+					TotalValue:    0,
+					Lines: []models.AIExtractedLogisticsLine{
+						{PartNumber: "25630-04650", Description: "WTCA", Unit: "NOS", Quantity: 0, UnitPrice: 0},
+					},
+					ModelUsed: "openrouter/free",
+				}, nil
+			}
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "MIXED",
+				SupplierName:  "INZI CONTROLS CO.,LTD.",
+				InvoiceNumber: "ICKK-CHEN261203",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				TotalValue:    47117.38,
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "56275361", Description: "WTCA(Kappa 1.0 JD,2pin;25630-04650)", Unit: "PCS", Quantity: 2592, UnitPrice: 18.178},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	})
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("ProcessPendingAIEmails: %v", err)
+	}
+	var propID string
+	if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = 'EML-REAN-1'`).Scan(&propID); err != nil {
+		t.Fatalf("query proposal: %v", err)
+	}
+
+	reanalyzed, err := env.svc.ReAnalyzeProposal(propID)
+	if err != nil {
+		t.Fatalf("ReAnalyzeProposal: %v", err)
+	}
+	if reanalyzed.Summary.ID != propID {
+		t.Fatalf("expected same proposal ID %s, got %s", propID, reanalyzed.Summary.ID)
+	}
+	if reanalyzed.Extracted.TotalValue != 47117.38 || len(reanalyzed.Extracted.Lines) != 1 || reanalyzed.Extracted.Lines[0].PartNumber != "56275361" {
+		t.Fatalf("expected refreshed Part 56275361 and total 47117.38, got %+v", reanalyzed.Extracted)
+	}
+	if reanalyzed.Summary.ApprovalStatus != "PENDING_REVIEW" || reanalyzed.MissingMasters.HasMissing {
+		t.Fatalf("expected PENDING_REVIEW after re-analyze, got %s / %+v", reanalyzed.Summary.ApprovalStatus, reanalyzed.MissingMasters)
+	}
+
+	// Case 2: Email with encrypted binary PDF resets attachment to PENDING and email to PENDING_PREP.
+	seedTestStagedEmail(t, env.db, "EML-REAN-2", "gm-rean-2", "Fwd: PDF Invoice", "Body", "PROCESSED", "ATT-PDF-1", "Commercial_Invoice.pdf")
+	if _, err := env.db.Exec(`UPDATE gmail_agent_attachments SET encrypted_payload = X'010203', prep_status = 'READY' WHERE id = 'ATT-PDF-1'`); err != nil {
+		t.Fatalf("seed encrypted payload: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO gmail_agent_proposals (
+			id, email_id, proposal_action, doc_category, extracted_json, diff_json, missing_masters_json, approval_status, created_at, updated_at
+		) VALUES ('PRP-REAN-2', 'EML-REAN-2', 'CREATE_SHIPMENT', 'BL_DETAILS', '{}', '{}', '{}', 'NEEDS_MASTER_DATA', '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')`); err != nil {
+		t.Fatalf("seed proposal 2: %v", err)
+	}
+	if _, err := env.svc.ReAnalyzeProposal("PRP-REAN-2"); err != nil {
+		t.Fatalf("ReAnalyzeProposal(PRP-REAN-2): %v", err)
+	}
+	var emailSt, attSt string
+	_ = env.db.QueryRow(`SELECT processing_status FROM gmail_agent_emails WHERE id = 'EML-REAN-2'`).Scan(&emailSt)
+	_ = env.db.QueryRow(`SELECT prep_status FROM gmail_agent_attachments WHERE id = 'ATT-PDF-1'`).Scan(&attSt)
+	if emailSt != "PENDING_PREP" || attSt != "PENDING" {
+		t.Fatalf("expected PENDING_PREP & PENDING after re-queue, got email=%q att=%q", emailSt, attSt)
+	}
+}
