@@ -105,6 +105,11 @@ const POLLING_OPTIONS = [
   { value: 60, label: 'Every 60 mins' },
 ];
 
+interface EditableProposalLine extends Omit<GmailExtractedLine, 'quantity' | 'unitPrice'> {
+  quantity: string;
+  unitPrice: string;
+}
+
 interface EditableProposalForm {
   supplierId: string;
   goodsCategory: string;
@@ -131,7 +136,7 @@ interface EditableProposalForm {
   actualEta: string;
   grossWeightKg: string;
   containers: GmailExtractedContainer[];
-  lines: GmailExtractedLine[];
+  lines: EditableProposalLine[];
   selectedDiffFields: string[];
   createDraftInvoice: boolean;
 }
@@ -181,7 +186,11 @@ function buildInitialForm(detail: GmailProposalDetail): EditableProposalForm {
       ? ext.containers.map((c) => ({ ...c }))
       : (diff.addContainers ?? []).map((c) => ({ ...c }));
 
-  const lines: GmailExtractedLine[] = (ext.lines ?? []).map((ln) => ({ ...ln }));
+  const lines: EditableProposalLine[] = (ext.lines ?? []).map((ln) => ({
+    ...ln,
+    quantity: ln.quantity !== undefined && ln.quantity !== null ? String(ln.quantity) : '0',
+    unitPrice: ln.unitPrice !== undefined && ln.unitPrice !== null ? String(ln.unitPrice) : '0',
+  }));
 
   const shouldCreateInvoice =
     !diff.invoiceAlreadyExists &&
@@ -1686,7 +1695,7 @@ export function GmailAgentPage() {
                                     disabled={isReadOnlyForm}
                                     value={ln.quantity}
                                     onChange={(e) => {
-                                      const val = Number(e.target.value) || 0;
+                                      const val = e.target.value;
                                       setForm((prev) =>
                                         prev
                                           ? {
@@ -1709,7 +1718,7 @@ export function GmailAgentPage() {
                                     disabled={isReadOnlyForm}
                                     value={ln.unitPrice}
                                     onChange={(e) => {
-                                      const val = Number(e.target.value) || 0;
+                                      const val = e.target.value;
                                       setForm((prev) =>
                                         prev
                                           ? {

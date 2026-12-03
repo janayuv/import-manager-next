@@ -1123,4 +1123,37 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
       expect(gmailAgentService.ignoreProposal).toHaveBeenCalledWith('PRP-ACT-1');
     });
   });
+
+  it('preserves cleared and decimal values in Qty and Unit Price inputs and submits parsed numbers on approve', async () => {
+    const summary = makeSummary({ id: 'PRP-DEC-1' });
+    const detail = makeDetail({ summary });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(detail);
+
+    renderPage();
+
+    const qtyInput = (await screen.findByLabelText('Quantity line 1')) as HTMLInputElement;
+    const priceInput = screen.getByLabelText('Unit Price line 1') as HTMLInputElement;
+
+    fireEvent.change(qtyInput, { target: { value: '' } });
+    expect(qtyInput.value).toBe('');
+
+    fireEvent.change(priceInput, { target: { value: '' } });
+    expect(priceInput.value).toBe('');
+
+    fireEvent.change(qtyInput, { target: { value: '12.5' } });
+    fireEvent.change(priceInput, { target: { value: '0.25' } });
+    expect(qtyInput.value).toBe('12.5');
+    expect(priceInput.value).toBe('0.25');
+    expect(screen.getByText('3.13')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify & Approve/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.approveProposal).toHaveBeenCalledTimes(1);
+    });
+    const submitted = vi.mocked(gmailAgentService.approveProposal).mock.calls[0]?.[0];
+    expect(submitted?.invoiceLines[0]?.quantity).toBe(12.5);
+    expect(submitted?.invoiceLines[0]?.unitPrice).toBe(0.25);
+  });
 });
