@@ -29,20 +29,20 @@ import (
 )
 
 const (
-	gmailMaxResults         = 50
-	maxAttachmentBytes      = 15 * 1024 * 1024
-	gmailSyncTimeout        = 3 * time.Minute
-	eventGmailPrepNeeded    = "gmail:prep_needed"
-	eventGmailSyncUpdated   = "gmail:sync_updated"
-	syncStatusSuccess       = "SUCCESS"
-	syncStatusPartial       = "PARTIAL"
-	syncStatusFailed        = "FAILED"
-	emailStatusPendingPrep  = "PENDING_PREP"
-	emailStatusPendingAI    = "PENDING_AI"
-	attPrepPending          = "PENDING"
-	attPrepReady            = "READY"
-	attPrepUnsupported      = "UNSUPPORTED"
-	attPrepFailed           = "FAILED"
+	gmailMaxResults        = 50
+	maxAttachmentBytes     = 15 * 1024 * 1024
+	gmailSyncTimeout       = 3 * time.Minute
+	eventGmailPrepNeeded   = "gmail:prep_needed"
+	eventGmailSyncUpdated  = "gmail:sync_updated"
+	syncStatusSuccess      = "SUCCESS"
+	syncStatusPartial      = "PARTIAL"
+	syncStatusFailed       = "FAILED"
+	emailStatusPendingPrep = "PENDING_PREP"
+	emailStatusPendingAI   = "PENDING_AI"
+	attPrepPending         = "PENDING"
+	attPrepReady           = "READY"
+	attPrepUnsupported     = "UNSUPPORTED"
+	attPrepFailed          = "FAILED"
 )
 
 var (
@@ -369,11 +369,34 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 		return res, connection.ErrRestoreInProgress
 	}
 
+	if s.getAIExtractor(actorUserID == "scheduler") != nil {
+		processed, procErr := s.processPendingAIEmails(ctx, actorUserID)
+		res.ProcessedCount = processed
+		if processed > 0 {
+			if res.PendingAICount >= processed {
+				res.PendingAICount -= processed
+			} else {
+				res.PendingAICount = 0
+			}
+		}
+		if procErr != nil {
+			if errors.Is(procErr, connection.ErrRestoreInProgress) {
+				return res, procErr
+			}
+			res.ErrorCount++
+			res.Errors = append(res.Errors, procErr.Error())
+		}
+	}
+
+	if s.isRestoring() {
+		return res, connection.ErrRestoreInProgress
+	}
+
 	syncStatus := syncStatusSuccess
 	syncErrMsg := ""
 	if res.ErrorCount > 0 {
 		syncErrMsg = strings.Join(res.Errors, "; ")
-		if res.NewEmailsCount > 0 {
+		if res.NewEmailsCount > 0 || res.ProcessedCount > 0 {
 			syncStatus = syncStatusPartial
 		} else {
 			syncStatus = syncStatusFailed
@@ -381,13 +404,14 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 	}
 	s.saveSyncMetadataForCompany(db, companyID, syncedAt, syncStatus, syncErrMsg, res.NewEmailsCount)
 
-	if s.audit != nil && res.NewEmailsCount > 0 && s.activeCompanyID() == companyID {
+	if s.audit != nil && (res.NewEmailsCount > 0 || res.ProcessedCount > 0) && s.activeCompanyID() == companyID {
 		_ = s.audit.RecordTableAudit("gmail_agent", "sync", "SYNC", actorUserID, nil, map[string]any{
 			"fetched":          res.FetchedCount,
 			"newEmails":        res.NewEmailsCount,
 			"skipped":          res.SkippedCount,
 			"pendingPrepCount": res.PendingPrepCount,
 			"pendingAiCount":   res.PendingAICount,
+			"processedCount":   res.ProcessedCount,
 		}, nil)
 	}
 
@@ -397,7 +421,7 @@ func (s *Service) executeSync(ctx context.Context, actorUserID string) (models.G
 			"syncedAt":         syncedAt,
 		})
 	}
-	if res.NewEmailsCount > 0 {
+	if res.NewEmailsCount > 0 || res.ProcessedCount > 0 {
 		s.emitEvent(eventGmailSyncUpdated, res)
 	}
 

@@ -23,6 +23,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/database/migrations"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/ai"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/gmail_agent"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -1282,5 +1283,669 @@ func TestSync_UnnamedAttachmentsWithAttachmentID(t *testing.T) {
 	}
 	if binRow, ok := byMime["application/octet-stream"]; !ok || binRow.prepStatus != "UNSUPPORTED" || binRow.prepError == "" {
 		t.Fatalf("expected unnamed application/octet-stream attachment UNSUPPORTED with prepError, got %+v", binRow)
+	}
+}
+
+type mockAIExtractor struct {
+	mu      sync.Mutex
+	calls   []models.AIExtractedLogisticsInput
+	handler func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error)
+}
+
+func (m *mockAIExtractor) ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, in)
+	h := m.handler
+	m.mu.Unlock()
+	if h != nil {
+		return h(ctx, in)
+	}
+	return models.AIExtractedLogisticsResult{}, nil
+}
+
+func seedTestSupplier(t *testing.T, db *sql.DB, id, name string) {
+	t.Helper()
+	if _, err := db.Exec(`
+		INSERT INTO suppliers (id, supplier_name, short_name, country, email, phone, is_active)
+		VALUES (?, ?, ?, 'Germany', 'supplier@example.com', '+49123456', 1)`,
+		id, name, name,
+	); err != nil {
+		t.Fatalf("seed supplier %s: %v", id, err)
+	}
+}
+
+func seedTestItem(t *testing.T, db *sql.DB, id, partNo, desc, unit, hsn string, unitPrice float64, bcd, sws, igst string) {
+	t.Helper()
+	if _, err := db.Exec(`
+		INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, is_active, bcd, sws, igst)
+		VALUES (?, ?, ?, ?, 'USD', ?, ?, 1, ?, ?, ?)`,
+		id, partNo, desc, unit, unitPrice, hsn, bcd, sws, igst,
+	); err != nil {
+		t.Fatalf("seed item %s: %v", id, err)
+	}
+}
+
+func seedTestStagedEmail(t *testing.T, db *sql.DB, emailID, msgID, subject, body, status string, attID, attName string) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := db.Exec(`
+		INSERT INTO gmail_agent_emails (
+			id, gmail_message_id, gmail_thread_id, from_header, forwarded_from,
+			subject, received_at, snippet, body_text, processing_status, created_at, updated_at
+		) VALUES (?, ?, 'thr-test', 'ops@company.com', 'Forwarder <fwd@logistics.com>', ?, ?, 'snippet', ?, ?, ?, ?)`,
+		emailID, msgID, subject, now, body, status, now, now,
+	); err != nil {
+		t.Fatalf("seed staged email %s: %v", emailID, err)
+	}
+	if attID != "" {
+		if _, err := db.Exec(`
+			INSERT INTO gmail_agent_attachments (
+				id, email_id, gmail_attachment_id, filename, mime_type, size_bytes, prep_status, created_at
+			) VALUES (?, ?, 'g-att-1', ?, 'application/pdf', 1024, 'PENDING', ?)`,
+			attID, emailID, attName, now,
+		); err != nil {
+			t.Fatalf("seed staged attachment %s: %v", attID, err)
+		}
+	}
+}
+
+func diffFieldMap(fields []models.GmailDiffField) map[string]models.GmailDiffField {
+	out := make(map[string]models.GmailDiffField, len(fields))
+	for _, f := range fields {
+		out[f.Field] = f
+	}
+	return out
+}
+
+func TestMatchShipment_ByBLInvoiceContainerAndDiff(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-1", "Bosch GmbH")
+	seedTestItem(t, env.db, "ITM-1", "PRT-100", "Precision Valve", "NOS", "84818090", 50.0, "7.5", "10", "18")
+
+	// Shipment A: matched by BL/AWB# (even if email also mentions Shipment B's invoice)
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, vessel_name, etd, eta, revised_eta, status, is_frozen
+		) VALUES (
+			'SHP-A', 'SUP-1', 'INV-A-001', '2026-11-10', 'Machinery',
+			1000.0, 'USD', 'FOB', 'SEA', 'FCL',
+			'MAEU-998877', 'MV OLD VESSEL', '2026-11-12', '2026-12-01', '2026-12-01', 'in-transit', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-A: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-A-1', 'SHP-A', 'MSCU1111111', '40HC')`); err != nil {
+		t.Fatalf("insert CONT-A-1: %v", err)
+	}
+
+	// Shipment B: has an active Draft invoice and a container for Invoice# & Container# matching tests
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, vessel_name, etd, eta, status, is_frozen
+		) VALUES (
+			'SHP-B', 'SUP-1', 'INV-B-002', '2026-11-15', 'Electronics',
+			2000.0, 'EUR', 'CIF', 'SEA', 'FCL',
+			'HLCU-555555', 'MV BETA', '2026-11-16', '2026-12-10', 'in-transit', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-B: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-B-1', 'SHP-B', 'TEMU2222222', '20GP')`); err != nil {
+		t.Fatalf("insert CONT-B-1: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO invoices (id, shipment_id, status)
+		VALUES ('INVREC-B', 'SHP-B', 'Draft')`); err != nil {
+		t.Fatalf("insert invoice for SHP-B: %v", err)
+	}
+
+	var eventsMu sync.Mutex
+	propEvents := 0
+	env.svc.SetEventEmitter(func(name string, _ any) {
+		if name == "gmail:proposals_updated" {
+			eventsMu.Lock()
+			propEvents++
+			eventsMu.Unlock()
+		}
+	})
+
+	aiMock := &mockAIExtractor{}
+	env.svc.SetAIExtractor(aiMock)
+
+	// 1. Priority test: BL matches SHP-A even though InvoiceNumber matches SHP-B.
+	//    Also tests scalar diff (RevisedETA, VesselName, empty ForwarderName), new container ADD_CONTAINER, and ADD_INVOICE.
+	seedTestStagedEmail(t, env.db, "EML-1", "gm-1", "Pre-Alert MAEU-998877", "Body 1", "PENDING_PREP", "ATT-1", "bl.pdf")
+	aiMock.handler = func(_ context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		if len(in.ImageDataURLs) != 1 || len(in.Attachments) != 1 || !strings.Contains(in.Attachments[0].ExtractedText, "MAEU998877") {
+			t.Fatalf("expected prepared attachment text and image data url passed to AI, got %+v", in)
+		}
+		return models.AIExtractedLogisticsResult{
+			DocCategory:   "MIXED",
+			SupplierName:  "Bosch GmbH",
+			GoodsCategory: "Spares", // non-live populated field must NOT overwrite SHP-A's 'Machinery'
+			Incoterm:      "CIF",    // non-live populated field must NOT overwrite SHP-A's 'FOB'
+			InvoiceNumber: "INV-B-002",
+			InvoiceDate:   "2026-11-10",
+			Currency:      "USD",
+			TotalValue:    1000.0,
+			BLAWBNumber:   "maeu998877", // normalized match to MAEU-998877
+			BLAWBDate:     "2026-11-12", // empty in DB -> should appear in diff
+			VesselName:    "MV NEW HORIZON",
+			ForwarderName: "Kuehne+Nagel",
+			RevisedETA:    "2026-12-08",
+			GrossWeightKg: 1450.5,
+			Containers: []models.AIExtractedContainer{
+				{ContainerNumber: "MSCU1111111", ContainerSizeType: "40HC"}, // existing
+				{ContainerNumber: "MSCU9999999", ContainerSizeType: "40HC"}, // new
+			},
+			Lines: []models.AIExtractedLogisticsLine{
+				{PartNumber: "PRT-100", Description: "Precision Valve", Unit: "NOS", Quantity: 20, UnitPrice: 50.0},
+			},
+			ModelUsed: "openrouter/free",
+		}, nil
+	}
+
+	detail1, err := env.svc.SubmitPreparedEmail("EML-1", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-1", ExtractedText: "BL MAEU998877 Vessel MV NEW HORIZON", PrepStatus: "READY"},
+	}, []string{"data:image/jpeg;base64,/9j/4AAQ=="})
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-1 failed: %v", err)
+	}
+	if detail1.Summary.ProposalAction != "UPDATE_SHIPMENT" || detail1.Summary.MatchedShipmentID != "SHP-A" {
+		t.Fatalf("expected BL match to SHP-A (higher priority than Invoice SHP-B), got action=%s matched=%s", detail1.Summary.ProposalAction, detail1.Summary.MatchedShipmentID)
+	}
+	if !strings.Contains(detail1.Summary.MatchReason, "BL/AWB") {
+		t.Fatalf("expected MatchReason mentioning BL/AWB, got %q", detail1.Summary.MatchReason)
+	}
+	if detail1.Diff.InvoiceAction != "ADD_INVOICE" || detail1.Diff.InvoiceAlreadyExists {
+		t.Fatalf("expected ADD_INVOICE and InvoiceAlreadyExists=false for SHP-A, got %+v", detail1.Diff)
+	}
+	if len(detail1.Diff.AddContainers) != 1 || detail1.Diff.AddContainers[0].ContainerNumber != "MSCU9999999" {
+		t.Fatalf("expected 1 new AddContainer MSCU9999999, got %+v", detail1.Diff.AddContainers)
+	}
+	fMap := diffFieldMap(detail1.Diff.Fields)
+	if fMap["revisedEta"].OldValue != "2026-12-01" || fMap["revisedEta"].NewValue != "2026-12-08" {
+		t.Fatalf("expected revisedEta diff 2026-12-01 -> 2026-12-08, got %+v", fMap["revisedEta"])
+	}
+	if fMap["vesselName"].OldValue != "MV OLD VESSEL" || fMap["vesselName"].NewValue != "MV NEW HORIZON" {
+		t.Fatalf("expected vesselName diff, got %+v", fMap["vesselName"])
+	}
+	if fMap["forwarderName"].NewValue != "Kuehne+Nagel" || fMap["blAwbDate"].NewValue != "2026-11-12" {
+		t.Fatalf("expected empty DB fields forwarderName and blAwbDate in diff, got %+v", fMap)
+	}
+	if _, exists := fMap["goodsCategory"]; exists {
+		t.Fatalf("expected non-empty non-live field goodsCategory NOT in diff, got %+v", fMap["goodsCategory"])
+	}
+	if _, exists := fMap["incoterm"]; exists {
+		t.Fatalf("expected non-empty non-live field incoterm NOT in diff, got %+v", fMap["incoterm"])
+	}
+
+	// 2. Invoice# match -> SHP-B (which already has invoice INVREC-B -> invoiceAlreadyExists=true)
+	seedTestStagedEmail(t, env.db, "EML-2", "gm-2", "Invoice INV-B-002", "Body 2", "PENDING_PREP", "ATT-2", "inv.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory:   "COMMERCIAL_INVOICE",
+			SupplierName:  "Bosch GmbH",
+			InvoiceNumber: "inv-b-002",
+			InvoiceDate:   "2026-11-15",
+			Currency:      "EUR",
+			TotalValue:    2000.0,
+			BLAWBNumber:   "UNMATCHED-BL-999",
+			Lines: []models.AIExtractedLogisticsLine{
+				{PartNumber: "PRT-100", Description: "Precision Valve", Unit: "NOS", Quantity: 10, UnitPrice: 50.0},
+			},
+			ModelUsed: "openrouter/free",
+		}, nil
+	}
+	detail2, err := env.svc.SubmitPreparedEmail("EML-2", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-2", ExtractedText: "Invoice INV-B-002", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-2 failed: %v", err)
+	}
+	if detail2.Summary.ProposalAction != "UPDATE_SHIPMENT" || detail2.Summary.MatchedShipmentID != "SHP-B" {
+		t.Fatalf("expected Invoice match to SHP-B, got action=%s matched=%s", detail2.Summary.ProposalAction, detail2.Summary.MatchedShipmentID)
+	}
+	if !strings.Contains(detail2.Summary.MatchReason, "Invoice") {
+		t.Fatalf("expected MatchReason mentioning Invoice, got %q", detail2.Summary.MatchReason)
+	}
+	if !detail2.Diff.InvoiceAlreadyExists || detail2.Diff.InvoiceAction != "NONE" || detail2.Diff.ExistingInvoiceID != "INVREC-B" || detail2.Diff.ExistingInvoiceStatus != "Draft" {
+		t.Fatalf("expected invoiceAlreadyExists=true for SHP-B, got %+v", detail2.Diff)
+	}
+
+	// 3. Container# match -> SHP-B when BL & Invoice don't match
+	seedTestStagedEmail(t, env.db, "EML-3", "gm-3", "Arrival Notice", "Body 3", "PENDING_PREP", "ATT-3", "an.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory:   "PRE_ALERT",
+			ForwarderName: "DHL Global",
+			RevisedETA:    "2026-12-14",
+			Containers: []models.AIExtractedContainer{
+				{ContainerNumber: "TEMU2222222", ContainerSizeType: "20GP"},
+			},
+			ModelUsed: "openrouter/free",
+		}, nil
+	}
+	detail3, err := env.svc.SubmitPreparedEmail("EML-3", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-3", ExtractedText: "Container TEMU2222222 Revised ETA 2026-12-14", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-3 failed: %v", err)
+	}
+	if detail3.Summary.ProposalAction != "UPDATE_SHIPMENT" || detail3.Summary.MatchedShipmentID != "SHP-B" {
+		t.Fatalf("expected Container match to SHP-B, got action=%s matched=%s", detail3.Summary.ProposalAction, detail3.Summary.MatchedShipmentID)
+	}
+	if !strings.Contains(detail3.Summary.MatchReason, "Container") {
+		t.Fatalf("expected MatchReason mentioning Container, got %q", detail3.Summary.MatchReason)
+	}
+	if detail3.Summary.ResolvedSupplierID != "SUP-1" || detail3.Summary.ApprovalStatus != "PENDING_REVIEW" {
+		t.Fatalf("expected supplier inherited from matched shipment and PENDING_REVIEW, got supplier=%q status=%q", detail3.Summary.ResolvedSupplierID, detail3.Summary.ApprovalStatus)
+	}
+
+	eventsMu.Lock()
+	if propEvents != 3 {
+		eventsMu.Unlock()
+		t.Fatalf("expected 3 gmail:proposals_updated events, got %d", propEvents)
+	}
+	eventsMu.Unlock()
+}
+
+func TestMatchShipment_FlagsFrozenOrReconciledBOE(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-FZ", "Frozen Supplier Ltd")
+
+	// 1. Frozen shipment
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, bl_awb_number, status, is_frozen
+		) VALUES (
+			'SHP-FROZEN', 'SUP-FZ', 'INV-FZ-1', '2026-10-01', 'Parts',
+			5000.0, 'USD', 'CIF', 'BL-FROZEN-1', 'delivered', 1
+		)`); err != nil {
+		t.Fatalf("insert frozen shipment: %v", err)
+	}
+
+	// 2. Unfrozen shipment with reconciled BOE calculation
+	if _, err := env.db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+		VALUES ('BOE-REC-1', 'BE-REC-1', '2026-10-05', 'INMAA4', 400000, 75000, 75000, 'FINAL_COPY')`); err != nil {
+		t.Fatalf("insert BOE-REC-1: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, bl_awb_number, boe_id, status, is_frozen
+		) VALUES (
+			'SHP-BOE-REC', 'SUP-FZ', 'INV-BOE-1', '2026-10-02', 'Parts',
+			6000.0, 'USD', 'CIF', 'BL-BOE-REC-1', 'BOE-REC-1', 'ready-dly', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-BOE-REC: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-REC-1', 'SHP-BOE-REC', 'BOE-REC-1', 'Frozen Supplier Ltd', 'INV-BOE-1', 'Reconciled', '{}', '[]', '{}')`); err != nil {
+		t.Fatalf("insert boe_calculations: %v", err)
+	}
+
+	// 3. Unfrozen shipment with FIRST_COPY unpaid BOE (must NOT be blocked)
+	if _, err := env.db.Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+		VALUES ('BOE-FC-1', 'BE-FC-1', '2026-11-20', 'INMAA4', 200000, 35000, 0, 'FIRST_COPY')`); err != nil {
+		t.Fatalf("insert BOE-FC-1: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, bl_awb_number, boe_id, status, is_frozen
+		) VALUES (
+			'SHP-BOE-FC', 'SUP-FZ', 'INV-FC-1', '2026-11-18', 'Parts',
+			3000.0, 'USD', 'CIF', 'BL-BOE-FC-1', 'BOE-FC-1', 'customs-clearance', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-BOE-FC: %v", err)
+	}
+
+	aiMock := &mockAIExtractor{}
+	env.svc.SetAIExtractor(aiMock)
+
+	// Frozen test
+	seedTestStagedEmail(t, env.db, "EML-FZ", "gm-fz", "Update BL-FROZEN-1", "ETA update", "PENDING_PREP", "ATT-FZ", "upd.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory: "BL_DETAILS",
+			BLAWBNumber: "BL-FROZEN-1",
+			RevisedETA:  "2026-12-20",
+			ModelUsed:   "openrouter/free",
+		}, nil
+	}
+	dFrozen, err := env.svc.SubmitPreparedEmail("EML-FZ", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-FZ", ExtractedText: "BL-FROZEN-1", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail frozen failed: %v", err)
+	}
+	if dFrozen.Diff.BlockedReason == "" || dFrozen.Summary.BlockedReason == "" || !strings.Contains(strings.ToLower(dFrozen.Diff.BlockedReason), "frozen") {
+		t.Fatalf("expected BlockedReason mentioning frozen shipment, got diff=%q summary=%q", dFrozen.Diff.BlockedReason, dFrozen.Summary.BlockedReason)
+	}
+
+	// Reconciled BOE test
+	seedTestStagedEmail(t, env.db, "EML-REC", "gm-rec", "Update BL-BOE-REC-1", "Vessel update", "PENDING_PREP", "ATT-REC", "upd2.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory: "BL_DETAILS",
+			BLAWBNumber: "BL-BOE-REC-1",
+			VesselName:  "MV CHANGED",
+			ModelUsed:   "openrouter/free",
+		}, nil
+	}
+	dRec, err := env.svc.SubmitPreparedEmail("EML-REC", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-REC", ExtractedText: "BL-BOE-REC-1", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail reconciled BOE failed: %v", err)
+	}
+	if dRec.Diff.BlockedReason == "" || dRec.Summary.BlockedReason == "" || !strings.Contains(strings.ToLower(dRec.Diff.BlockedReason), "boe") {
+		t.Fatalf("expected BlockedReason mentioning reconciled/final BOE, got diff=%q summary=%q", dRec.Diff.BlockedReason, dRec.Summary.BlockedReason)
+	}
+
+	// First Copy BOE should NOT be blocked
+	seedTestStagedEmail(t, env.db, "EML-FC", "gm-fc", "Update BL-BOE-FC-1", "ETA update", "PENDING_PREP", "ATT-FC", "upd3.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory: "BL_DETAILS",
+			BLAWBNumber: "BL-BOE-FC-1",
+			RevisedETA:  "2026-12-22",
+			ModelUsed:   "openrouter/free",
+		}, nil
+	}
+	dFC, err := env.svc.SubmitPreparedEmail("EML-FC", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-FC", ExtractedText: "BL-BOE-FC-1", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail FIRST_COPY BOE failed: %v", err)
+	}
+	if dFC.Diff.BlockedReason != "" || dFC.Summary.BlockedReason != "" {
+		t.Fatalf("expected no BlockedReason for FIRST_COPY BOE, got diff=%q summary=%q", dFC.Diff.BlockedReason, dFC.Summary.BlockedReason)
+	}
+}
+
+func TestValidateMasters_MissingSupplierAndPartsAndRecheck(t *testing.T) {
+	env := setupGmailEnv(t)
+
+	// Seed only one of the two parts; supplier 'Shenzhen Precision Co., Ltd.' and 'PRT-NEW-99' are missing.
+	seedTestItem(t, env.db, "ITM-EX-1", "PRT-EXIST-01", "Existing Relay", "PCS", "85364900", 12.0, "7.5", "10", "18")
+
+	// Use SyncNow with a plain-text + CSV email (PENDING_AI) to verify ProcessPendingAIEmails hook too.
+	csvBytes := []byte("part,qty,price\nPRT-EXIST-01,10,12.00\nPRT-NEW-99,5,45.00\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "val-token",
+				"refresh_token": "val-refresh",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "inbox@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{{"id": "msg-masters-1", "threadId": "thr-m1"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-masters-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-masters-1",
+				"threadId": "thr-m1",
+				"payload": map[string]any{
+					"mimeType": "multipart/mixed",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Fwd: Invoice INV-2026-777"},
+					},
+					"parts": []map[string]any{
+						{
+							"mimeType": "text/plain",
+							"body":     map[string]any{"data": b64url([]byte("Please book INV-2026-777 from Shenzhen Precision Co., Ltd."))},
+						},
+						{
+							"filename": "lines.csv",
+							"mimeType": "text/csv",
+							"body":     map[string]any{"data": b64url(csvBytes), "size": len(csvBytes)},
+						},
+					},
+				},
+			})
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	seedConnectedGmailAccount(t, env, srv)
+
+	aiMock := &mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "Shenzhen Precision Co., Ltd.",
+				GoodsCategory: "Electronics",
+				Incoterm:      "CIF",
+				ShipmentMode:  "AIR",
+				ShipmentType:  "AIR",
+				InvoiceNumber: "INV-2026-777",
+				InvoiceDate:   "2026-12-01",
+				Currency:      "USD",
+				TotalValue:    345.0,
+				BLAWBNumber:   "17699887766",
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "PRT-EXIST-01", Description: "Existing Relay", Unit: "PCS", Quantity: 10, UnitPrice: 12.0},
+					{PartNumber: "PRT-NEW-99", Description: "New Sensor Module", Unit: "PCS", Quantity: 5, UnitPrice: 45.0},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	}
+	env.svc.SetAIExtractor(aiMock)
+
+	syncRes, err := env.svc.SyncNow()
+	if err != nil {
+		t.Fatalf("SyncNow failed: %v", err)
+	}
+	if syncRes.ProcessedCount != 1 {
+		t.Fatalf("expected ProcessPendingAIEmails to process 1 PENDING_AI email, got ProcessedCount=%d", syncRes.ProcessedCount)
+	}
+
+	var propID, approvalStatus, missingJSON, extractedJSON string
+	err = env.db.QueryRow(`
+		SELECT p.id, p.approval_status, p.missing_masters_json, p.extracted_json
+		FROM gmail_agent_proposals p
+		JOIN gmail_agent_emails e ON e.id = p.email_id
+		WHERE e.gmail_message_id = 'msg-masters-1'`).
+		Scan(&propID, &approvalStatus, &missingJSON, &extractedJSON)
+	if err != nil {
+		t.Fatalf("query proposal failed: %v", err)
+	}
+	if approvalStatus != "NEEDS_MASTER_DATA" {
+		t.Fatalf("expected NEEDS_MASTER_DATA, got %q", approvalStatus)
+	}
+
+	var alert models.GmailMissingMastersAlert
+	if err := json.Unmarshal([]byte(missingJSON), &alert); err != nil {
+		t.Fatalf("unmarshal missing_masters_json: %v", err)
+	}
+	if !alert.HasMissing || !alert.MissingSupplier || alert.InvoiceNumber != "INV-2026-777" {
+		t.Fatalf("unexpected missing masters alert: %+v", alert)
+	}
+	if len(alert.MissingParts) != 1 || alert.MissingParts[0].PartNumber != "PRT-NEW-99" || alert.MissingParts[0].InvoiceNumber != "INV-2026-777" {
+		t.Fatalf("expected missing part PRT-NEW-99 for INV-2026-777, got %+v", alert.MissingParts)
+	}
+	if !strings.Contains(alert.Message, "INV-2026-777") || !strings.Contains(alert.Message, "Shenzhen Precision Co., Ltd.") || !strings.Contains(alert.Message, "PRT-NEW-99") {
+		t.Fatalf("expected alert message to name Invoice No, Supplier, and missing Part No, got %q", alert.Message)
+	}
+
+	// Verify HSN Rule: matched line gets item_master HSN/duty rates; unmatched line keeps empty HSN/0 rates.
+	var stagedPayload models.GmailExtractedPayload
+	if err := json.Unmarshal([]byte(extractedJSON), &stagedPayload); err != nil {
+		t.Fatalf("unmarshal extracted_json: %v", err)
+	}
+	if len(stagedPayload.Lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d", len(stagedPayload.Lines))
+	}
+	if !stagedPayload.Lines[0].Matched || stagedPayload.Lines[0].HSNCode != "85364900" || stagedPayload.Lines[0].DutyPercent != 7.5 || stagedPayload.Lines[0].SWSPercent != 10 || stagedPayload.Lines[0].IGSTPercent != 18 {
+		t.Fatalf("expected matched line 0 populated from item_master, got %+v", stagedPayload.Lines[0])
+	}
+	if stagedPayload.Lines[1].Matched || stagedPayload.Lines[1].HSNCode != "" || stagedPayload.Lines[1].DutyPercent != 0 || stagedPayload.Lines[1].SWSPercent != 0 || stagedPayload.Lines[1].IGSTPercent != 0 {
+		t.Fatalf("expected unmatched line 1 to have empty HSN and 0 duty rates, got %+v", stagedPayload.Lines[1])
+	}
+
+	// Now create missing Supplier (normalized name match without 'Co., Ltd.') and missing Item in DB, then RecheckMasters.
+	seedTestSupplier(t, env.db, "SUP-SZ-1", "Shenzhen Precision")
+	seedTestItem(t, env.db, "ITM-NEW-99", "PRT-NEW-99", "New Sensor Module", "PCS", "90318000", 40.0, "10.0", "10", "18")
+
+	rechecked, err := env.svc.RecheckMasters(propID)
+	if err != nil {
+		t.Fatalf("RecheckMasters failed: %v", err)
+	}
+	if rechecked.Summary.ApprovalStatus != "PENDING_REVIEW" {
+		t.Fatalf("expected PENDING_REVIEW after RecheckMasters, got %q (missing=%+v)", rechecked.Summary.ApprovalStatus, rechecked.MissingMasters)
+	}
+	if rechecked.MissingMasters.HasMissing || len(rechecked.MissingMasters.MissingParts) != 0 || rechecked.MissingMasters.MissingSupplier {
+		t.Fatalf("expected empty missing masters after recheck, got %+v", rechecked.MissingMasters)
+	}
+	if rechecked.Summary.ResolvedSupplierID != "SUP-SZ-1" || rechecked.Summary.ResolvedSupplierName != "Shenzhen Precision" {
+		t.Fatalf("expected resolved supplier SUP-SZ-1, got id=%q name=%q", rechecked.Summary.ResolvedSupplierID, rechecked.Summary.ResolvedSupplierName)
+	}
+	if len(rechecked.Extracted.Lines) != 2 {
+		t.Fatalf("expected 2 lines after recheck, got %d", len(rechecked.Extracted.Lines))
+	}
+	ln1 := rechecked.Extracted.Lines[1]
+	if !ln1.Matched || ln1.ItemID != "ITM-NEW-99" || ln1.HSNCode != "90318000" || ln1.DutyPercent != 10.0 || ln1.SWSPercent != 10.0 || ln1.IGSTPercent != 18.0 || !ln1.PriceDiverged {
+		t.Fatalf("expected rechecked line 1 populated strictly from item_master with PriceDiverged=true (45 vs 40), got %+v", ln1)
+	}
+}
+
+func TestRunScheduledSync_ProcessesPendingAIWithoutUserSession(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-SYS", "Alpine Logistics GmbH")
+	seedTestItem(t, env.db, "ITM-SYS", "PRT-SYS-1", "Hydraulic Seal", "NOS", "40169320", 15.0, "10", "10", "18")
+
+	// Mock Gmail + OpenRouter HTTP servers
+	gmailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "sched-ai-token",
+				"refresh_token": "sched-ai-refresh",
+				"expires_in":    3600,
+				"scope":         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "sched-ai@company.com"})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]string{{"id": "msg-sched-ai", "threadId": "thr-sa"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-sched-ai":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "msg-sched-ai",
+				"threadId": "thr-sa",
+				"payload": map[string]any{
+					"mimeType": "text/plain",
+					"headers": []map[string]string{
+						{"name": "From", "value": "ops@company.com"},
+						{"name": "Subject", "value": "Pre-alert INV-SYS-01"},
+					},
+					"body": map[string]any{"data": b64url([]byte("Supplier Alpine Logistics GmbH, Invoice INV-SYS-01, Part PRT-SYS-1 x 10 @ 15.00 USD"))},
+				},
+			})
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer gmailSrv.Close()
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := `{
+			"docCategory": "PRE_ALERT",
+			"supplierName": "Alpine Logistics GmbH",
+			"goodsCategory": "Spares",
+			"incoterm": "CIF",
+			"shipmentMode": "AIR",
+			"shipmentType": "AIR",
+			"invoiceNumber": "INV-SYS-01",
+			"invoiceDate": "2026-12-02",
+			"currency": "USD",
+			"totalValue": 150.0,
+			"blAwbNumber": "17655443322",
+			"lines": [{"partNumber":"PRT-SYS-1","description":"Hydraulic Seal","unit":"NOS","quantity":10,"unitPrice":15.0}]
+		}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "openrouter/free",
+			"choices": []map[string]any{{"message": map[string]any{"content": payload}}},
+		})
+	}))
+	defer aiSrv.Close()
+
+	seedConnectedGmailAccount(t, env, gmailSrv)
+
+	aiSvc := ai.NewService(env.db, env.sec, env.aud, env.secrets)
+	aiSvc.BaseURL = aiSrv.URL
+	if _, err := aiSvc.SaveAPIKey("sk-or-v1-schedtestkey1234567890"); err != nil {
+		t.Fatalf("SaveAPIKey failed: %v", err)
+	}
+	if _, err := aiSvc.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      25,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	env.svc.SetAIExtractor(aiSvc)
+	env.svc.SetScheduledAIExtractor(ai.NewSystemLogisticsExtractor(aiSvc))
+
+	// Log out user session so scheduler runs unauthenticated.
+	if err := env.sec.Logout(); err != nil {
+		t.Fatalf("Logout failed: %v", err)
+	}
+
+	if err := env.svc.RunScheduledSync(context.Background()); err != nil {
+		t.Fatalf("RunScheduledSync unauthenticated failed: %v", err)
+	}
+
+	var propAction, approvalStatus, supplierID string
+	err := env.db.QueryRow(`
+		SELECT p.proposal_action, p.approval_status, COALESCE(p.resolved_supplier_id, '')
+		FROM gmail_agent_proposals p
+		JOIN gmail_agent_emails e ON e.id = p.email_id
+		WHERE e.gmail_message_id = 'msg-sched-ai'`).
+		Scan(&propAction, &approvalStatus, &supplierID)
+	if err != nil {
+		t.Fatalf("expected proposal staged by RunScheduledSync without session, err=%v", err)
+	}
+	if propAction != "CREATE_SHIPMENT" || approvalStatus != "PENDING_REVIEW" || supplierID != "SUP-SYS" {
+		t.Fatalf("unexpected proposal staged: action=%s status=%s sup=%s", propAction, approvalStatus, supplierID)
+	}
+
+	// Verify RBAC gates on interactive methods while logged out / viewer.
+	if _, err := env.svc.SubmitPreparedEmail("EML-X", nil, nil); err == nil {
+		t.Fatalf("expected unauthenticated SubmitPreparedEmail to fail")
+	}
+	if _, err := env.svc.RecheckMasters("PRP-X"); err == nil {
+		t.Fatalf("expected unauthenticated RecheckMasters to fail")
+	}
+	switchSessionRole(t, env, "viewer")
+	if _, err := env.svc.SubmitPreparedEmail("EML-X", nil, nil); err == nil {
+		t.Fatalf("expected viewer SubmitPreparedEmail to fail")
+	}
+	if _, err := env.svc.RecheckMasters("PRP-X"); err == nil {
+		t.Fatalf("expected viewer RecheckMasters to fail")
 	}
 }

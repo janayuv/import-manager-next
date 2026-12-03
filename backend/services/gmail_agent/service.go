@@ -1,6 +1,7 @@
 package gmail_agent
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -27,20 +28,27 @@ const (
 	maxPollingInterval     = 1440
 )
 
+// AIExtractor abstracts multimodal logistics email extraction (satisfied by *ai.Service).
+type AIExtractor interface {
+	ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error)
+}
+
 // Service manages per-company Gmail OAuth2 authorization, polling configuration, and staging workflows.
 type Service struct {
-	db          *sql.DB
-	security    *security.Service
-	audit       *audit.Service
-	secrets     crypto.SecretStore
-	restoreCtrl *connection.RestoreControl
-	companyID   string
-	dbKey       string
-	httpClient  *http.Client
-	AuthBaseURL string
-	TokenURL    string
-	APIBaseURL  string
-	RedirectURI string
+	db                   *sql.DB
+	security             *security.Service
+	audit                *audit.Service
+	secrets              crypto.SecretStore
+	restoreCtrl          *connection.RestoreControl
+	aiExtractor          AIExtractor
+	scheduledAIExtractor AIExtractor
+	companyID            string
+	dbKey                string
+	httpClient           *http.Client
+	AuthBaseURL          string
+	TokenURL             string
+	APIBaseURL           string
+	RedirectURI          string
 
 	mu           sync.Mutex
 	syncMu       sync.Mutex
@@ -107,6 +115,30 @@ func (s *Service) SetEventEmitter(fn func(name string, data any)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.eventEmitter = fn
+}
+
+// SetAIExtractor attaches the logistics AI extractor used for interactive and sync extraction.
+func (s *Service) SetAIExtractor(ai AIExtractor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.aiExtractor = ai
+}
+
+// SetScheduledAIExtractor attaches an optional scheduler-facing AI extractor (e.g. *ai.SystemLogisticsExtractor)
+// used during unauthenticated background polling, falling back to SetAIExtractor when unset.
+func (s *Service) SetScheduledAIExtractor(ai AIExtractor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scheduledAIExtractor = ai
+}
+
+func (s *Service) getAIExtractor(scheduled bool) AIExtractor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if scheduled && s.scheduledAIExtractor != nil {
+		return s.scheduledAIExtractor
+	}
+	return s.aiExtractor
 }
 
 func (s *Service) emitEvent(name string, data any) {

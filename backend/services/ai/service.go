@@ -1675,6 +1675,25 @@ func normalizeLogisticsDocCategory(raw string, hasLogisticsData bool) string {
 	}
 }
 
+// SystemLogisticsExtractor adapts *Service for internal background scheduler execution
+// without exposing an unauthenticated Wails IPC method on ai.Service.
+type SystemLogisticsExtractor struct {
+	svc *Service
+}
+
+// NewSystemLogisticsExtractor creates a scheduler-facing logistics extraction adapter.
+func NewSystemLogisticsExtractor(svc *Service) *SystemLogisticsExtractor {
+	return &SystemLogisticsExtractor{svc: svc}
+}
+
+// ExtractLogisticsEmail runs logistics email extraction on behalf of the background scheduler.
+func (e *SystemLogisticsExtractor) ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+	if e == nil || e.svc == nil {
+		return models.AIExtractedLogisticsResult{}, errors.New("ai service is not initialized")
+	}
+	return e.svc.extractLogisticsEmailInternal(ctx, "scheduler", in)
+}
+
 // ExtractLogisticsEmail classifies an import logistics email and extracts shipment, BL/AWB, container,
 // and invoice header/line fields from email metadata, body text, prepared attachments, and rendered images.
 // Shipping-safe PII redaction is applied when configured, and supplier HSN codes are deliberately excluded.
@@ -1683,6 +1702,10 @@ func (s *Service) ExtractLogisticsEmail(ctx context.Context, in models.AIExtract
 	if err != nil {
 		return models.AIExtractedLogisticsResult{}, err
 	}
+	return s.extractLogisticsEmailInternal(ctx, sess.UserID, in)
+}
+
+func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID string, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
 	cleanImages, err := validateImageDataURLs(in.ImageDataURLs)
 	if err != nil {
 		return models.AIExtractedLogisticsResult{}, err
@@ -1874,7 +1897,7 @@ func (s *Service) ExtractLogisticsEmail(ctx context.Context, in models.AIExtract
 		if entityID == "" {
 			entityID = res.BLAWBNumber
 		}
-		_ = s.audit.RecordUserActivity(sess.UserID, "AI_EXTRACT_LOGISTICS_EMAIL", "gmail_email", entityID, "SUCCESS", "INFO", map[string]any{
+		_ = s.audit.RecordUserActivity(actorUserID, "AI_EXTRACT_LOGISTICS_EMAIL", "gmail_email", entityID, "SUCCESS", "INFO", map[string]any{
 			"model":          modelUsed,
 			"docCategory":    res.DocCategory,
 			"containerCount": len(cleanContainers),
