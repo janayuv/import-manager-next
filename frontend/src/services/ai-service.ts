@@ -49,8 +49,14 @@ export const aiService = {
   getSettings: (): Promise<AISettings> => AIBindings.GetSettings(),
   saveSettings: (input: SaveAISettingsInput): Promise<AISettings> => AIBindings.SaveSettings(input),
   saveAPIKey: (apiKey: string): Promise<AISettings> => AIBindings.SaveAPIKey(apiKey),
+  saveProviderAPIKey: (provider: string, apiKey: string): Promise<AISettings> =>
+    AIBindings.SaveProviderAPIKey(provider, apiKey),
   deleteAPIKey: (): Promise<AISettings> => AIBindings.DeleteAPIKey(),
+  deleteProviderAPIKey: (provider: string): Promise<AISettings> =>
+    AIBindings.DeleteProviderAPIKey(provider),
   listFreeModels: (): Promise<AIFreeModelOption[]> => AIBindings.ListFreeModels(),
+  listProviderModels: (provider: string): Promise<AIFreeModelOption[]> =>
+    AIBindings.ListProviderModels(provider),
   testConnection: (): Promise<AIConnectionTestResult> => AIBindings.TestConnection(),
   explainError: (errorId: string): Promise<AIErrorExplanationResult> =>
     AIBindings.ExplainError(errorId),

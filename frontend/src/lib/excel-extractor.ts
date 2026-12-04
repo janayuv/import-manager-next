@@ -269,9 +269,11 @@ export function parseFlexibleNumber(raw: string): number | null {
   if (!trimmed || trimmed === '-' || trimmed === '—' || trimmed === 'N/A' || trimmed === 'NaN') {
     return null;
   }
-  // Strip leading/trailing currency symbols or ISO codes
+  // Strip leading/trailing currency symbols or ISO codes (including prefixed US$, S$, Rs., etc.)
   let s = trimmed
-    .replace(/\b(USD|EUR|GBP|INR|JPY|KRW|CNY|RMB|SGD|AED|CHF|AUD|CAD|THB|MYR|VND|TWD|HKD)\b/gi, '')
+    .replace(/(?:US|U\.S\.|CA|AU|SG|HK|NT|NZ|S)\s*\$/gi, '')
+    .replace(/\b(USD|EUR|GBP|INR|JPY|KRW|CNY|RMB|SGD|AED|CHF|AUD|CAD|THB|MYR|VND|TWD|HKD|WON|YEN)\b/gi, '')
+    .replace(/\bRS\.?\s*/gi, '')
     .replace(/[$€£₹₩¥]/g, '')
     .trim();
   if (!s) return null;
@@ -1121,6 +1123,223 @@ function detectTablesInPanel(
   return tables;
 }
 
+function isPunctuationDivider(raw: string): boolean {
+  const trimmed = normalizeWhitespace(raw);
+  return trimmed === '' || /^[/\\\-_=*.#~|]+$/.test(trimmed);
+}
+
+function isKnownUomToken(raw: string): boolean {
+  const s = normalizeWhitespace(raw).toUpperCase().replace(/\./g, '');
+  return /^(EA|EACH|PCS|PC|NOS|NO|SET|SETS|KG|KGS|GM|GMS|MT|MTS|M|MTR|MTRS|MM|CM|FT|BOX|BOXES|CTN|CTNS|PLT|PLTS|PALLET|PALLETS|ROLL|ROLLS|LOT|LOTS|BAG|BAGS|DRUM|DRUMS|UNIT|UNITS|PAIR|PAIRS|PRS|SHEET|SHEETS|CAN|CANS|TUBE|TUBES|BTL|BTLS|PKT|PKTS|PACK|PACKS)$/.test(
+    s,
+  );
+}
+
+function isLikelyPartNumberToken(raw: string): boolean {
+  const s = normalizeWhitespace(raw);
+  if (!s || /\s/.test(s) || s.length < 3 || s.length > 32) return false;
+  // Exclude pure small integer sequence numbers (1..999) or decimals/prices
+  if (/^\d{1,3}$/.test(s) || /^\d+\.\d+$/.test(s)) return false;
+  if (isKnownUomToken(s) || isPunctuationDivider(s)) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]*\d[A-Za-z0-9._/-]*$/.test(s);
+}
+
+function refineInvoiceTableColumns(
+  rows: GridCell[][],
+  table: TableHeaderInfo,
+  rowLimit: number,
+): void {
+  const sampleRows: GridCell[][] = [];
+  for (let r = table.headerEndRow + 1; r <= rowLimit && sampleRows.length < 30; r++) {
+    const row = rows[r];
+    if (!row) continue;
+    const texts: string[] = [];
+    let hasNum = false;
+    for (let c = table.colStart; c <= table.colEnd; c++) {
+      const cell = row[c];
+      if (cell && cell.text && !isPunctuationDivider(cell.text)) {
+        texts.push(cell.text);
+        if (cell.num !== null) hasNum = true;
+      }
+    }
+    if (texts.length === 0) continue;
+    if (isTableEndBoundary(row, table.colStart, table.colEnd)) break;
+    if (isTotalOrSummaryRow(row, table.colStart, table.colEnd, -1, -1, -1)) break;
+    // Skip single-banner category sub-header rows (e.g. "SUBSIDIARY MATERIAL FOR AUTOMOBILE PARTS")
+    if (!hasNum && texts.length <= 2) continue;
+    sampleRows.push(row);
+  }
+  if (sampleRows.length === 0) return;
+
+  const colStats = (offset: number) => {
+    const absCol = table.colStart + offset;
+    let nonEmpty = 0;
+    let numCount = 0;
+    let smallIntCount = 0;
+    let partLikeCount = 0;
+    let uomCount = 0;
+    let currencyOnlyCount = 0;
+    let totalLen = 0;
+    let alphaWordCount = 0;
+
+    for (const row of sampleRows) {
+      const cell = row[absCol];
+      if (!cell || !cell.text || isPunctuationDivider(cell.text)) continue;
+      nonEmpty++;
+      const t = cell.text;
+      totalLen += t.length;
+      if (cell.num !== null) {
+        numCount++;
+        if (Number.isInteger(cell.num) && cell.num >= 1 && cell.num <= 999 && /^\d{1,3}$/.test(t.trim())) {
+          smallIntCount++;
+        }
+      } else {
+        if (isKnownUomToken(t)) uomCount++;
+        if (isLikelyPartNumberToken(t)) partLikeCount++;
+        if (detectCurrency(t, '') !== '' && t.replace(/[$€£₹₩¥A-Za-z.\s]/g, '') === '') {
+          currencyOnlyCount++;
+        }
+        if (/[A-Za-z]{3,}/.test(t)) alphaWordCount++;
+      }
+    }
+
+    return {
+      nonEmpty,
+      numCount,
+      smallIntCount,
+      partLikeCount,
+      uomCount,
+      currencyOnlyCount,
+      avgLen: nonEmpty > 0 ? totalLen / nonEmpty : 0,
+      alphaWordCount,
+    };
+  };
+
+  // 1. Disambiguate wide merged 'description' spans (e.g. Goods description spanning [Sl No | Part No | Description])
+  let hasSerial = table.roles.includes('serialNo');
+  let hasPart = table.roles.some((r) => r === 'partNo' || r === 'supplierPartNo' || r === 'customerPartNo');
+  const descOffsets: number[] = [];
+  table.roles.forEach((role, idx) => {
+    if (role === 'description') descOffsets.push(idx);
+  });
+
+  if (descOffsets.length >= 2) {
+    const statsList = descOffsets.map((off) => ({ off, st: colStats(off) }));
+
+    // Reclassify small integer sequence column (1, 2, 3...) to serialNo
+    if (!hasSerial) {
+      for (const item of statsList) {
+        if (
+          item.st.nonEmpty > 0 &&
+          item.st.smallIntCount >= Math.ceil(item.st.nonEmpty * 0.6) &&
+          item.st.alphaWordCount === 0
+        ) {
+          table.roles[item.off] = 'serialNo';
+          hasSerial = true;
+          break;
+        }
+      }
+    }
+
+    // Among remaining description columns, promote compact alphanumeric code column to partNo if missing
+    if (!hasPart) {
+      const remainingDesc = statsList.filter((item) => table.roles[item.off] === 'description' && item.st.nonEmpty > 0);
+      if (remainingDesc.length >= 2) {
+        const partCandidate = remainingDesc.find(
+          (item) => item.st.partLikeCount >= Math.ceil(item.st.nonEmpty * 0.6),
+        );
+        const longestDesc = [...remainingDesc].sort((a, b) => b.st.avgLen - a.st.avgLen)[0];
+        if (partCandidate && longestDesc && partCandidate.off !== longestDesc.off) {
+          table.roles[partCandidate.off] = 'partNo';
+          hasPart = true;
+        }
+      }
+    }
+
+    // Keep the most descriptive remaining 'description' column primary, demote empty/sparse ones
+    const finalDesc = statsList.filter((item) => table.roles[item.off] === 'description');
+    if (finalDesc.length >= 2) {
+      finalDesc.sort((a, b) => {
+        if (b.st.nonEmpty !== a.st.nonEmpty) return b.st.nonEmpty - a.st.nonEmpty;
+        return b.st.avgLen - a.st.avgLen;
+      });
+      for (let i = 1; i < finalDesc.length; i++) {
+        const extra = finalDesc[i];
+        if (extra) table.roles[extra.off] = 'unknown';
+      }
+    }
+  }
+
+  // 2. Disambiguate Quantity vs Unit sub-columns (e.g. Quantity merged over [3,000 | EA])
+  const hasUnit = table.roles.includes('unit');
+  const qtyOffsets: number[] = [];
+  table.roles.forEach((role, idx) => {
+    if (role === 'qty') qtyOffsets.push(idx);
+  });
+  if (qtyOffsets.length >= 1) {
+    const candidateOffsets = [...qtyOffsets];
+    const lastQty = qtyOffsets[qtyOffsets.length - 1]!;
+    if (!hasUnit && lastQty + 1 < table.roles.length && table.roles[lastQty + 1] === 'unknown') {
+      candidateOffsets.push(lastQty + 1);
+    }
+    let pickedQty = false;
+    let pickedUnit = hasUnit;
+    for (const off of candidateOffsets) {
+      const st = colStats(off);
+      if (st.nonEmpty === 0) continue;
+      if (st.numCount >= Math.ceil(st.nonEmpty * 0.6)) {
+        if (!pickedQty) {
+          table.roles[off] = 'qty';
+          pickedQty = true;
+        }
+      } else if (!pickedUnit && st.uomCount >= Math.ceil(st.nonEmpty * 0.6)) {
+        table.roles[off] = 'unit';
+        pickedUnit = true;
+      } else if (table.roles[off] === 'qty') {
+        table.roles[off] = 'unknown';
+      }
+    }
+  }
+
+  // 3. Disambiguate currency-symbol prefix columns inside merged Unit Price / Amount spans (e.g. ["US$" | 3.383])
+  for (const targetRole of ['unitPrice', 'amount'] as const) {
+    const roleOffsets: number[] = [];
+    table.roles.forEach((role, idx) => {
+      if (role === targetRole) roleOffsets.push(idx);
+    });
+    if (roleOffsets.length === 0) continue;
+
+    const candidates = [...roleOffsets];
+    const lastOff = roleOffsets[roleOffsets.length - 1]!;
+    if (lastOff + 1 < table.roles.length && table.roles[lastOff + 1] === 'unknown') {
+      candidates.push(lastOff + 1);
+    }
+
+    let numericOff = -1;
+    for (const off of candidates) {
+      const st = colStats(off);
+      if (st.currencyOnlyCount > 0 && !table.currencyHint) {
+        for (const row of sampleRows) {
+          const cur = detectCurrency(row[table.colStart + off]?.text ?? '', '');
+          if (cur) {
+            table.currencyHint = cur;
+            break;
+          }
+        }
+      }
+      if (numericOff < 0 && st.numCount > 0) {
+        numericOff = off;
+      }
+    }
+    if (numericOff >= 0) {
+      for (const off of roleOffsets) {
+        if (off !== numericOff) table.roles[off] = 'unknown';
+      }
+      table.roles[numericOff] = targetRole;
+    }
+  }
+}
+
 function isTotalOrSummaryRow(
   row: GridCell[],
   colStart: number,
@@ -1143,7 +1362,7 @@ function isTotalOrSummaryRow(
   if (hasPartNo && hasUnitPrice) return false;
 
   const labelPattern =
-    /^(sub\s*-?\s*total|subtotal|grand\s*total|invoice\s*total|net\s*total|total(\s+(amount|value|qty|quantity|pcs|nos|units|price|fob|cif|invoice|wt|weight))?|합계|총계)\s*:?$/i;
+    /^(?:[gs]\s*[./-]?\s*total|sub\s*-?\s*total|subtotal|grand\s*total|invoice\s*total|net\s*total|total(?:\s+(?:amount|value|qty|quantity|pcs|nos|ea|units?|price|fob|cif|invoice|wt|weight|net|gross))?|ttl|합계|총계|소계)\s*:?$/i;
 
   for (let c = colStart; c <= colEnd; c++) {
     const t = row[c]?.text ?? '';
@@ -1154,7 +1373,11 @@ function isTotalOrSummaryRow(
   // Fallback: if no unitPrice and no partNumber, check description/leftmost cell for total phrase
   if (!hasUnitPrice && !hasPartNo) {
     const descText = (descCol >= 0 ? row[descCol]?.text : '') || texts[0] || '';
-    if (/\b(sub\s*-?\s*total|subtotal|grand\s*total|invoice\s*total|net\s*total)\b|합계|총계/i.test(descText)) {
+    if (
+      /\b(?:[gs]\s*[./-]\s*total|sub\s*-?\s*total|subtotal|grand\s*total|invoice\s*total|net\s*total)\b|합계|총계|소계/i.test(
+        descText,
+      )
+    ) {
       return true;
     }
   }
@@ -1401,6 +1624,7 @@ function processInvoiceTable(
   rowLimit: number,
   summary: ExtractedExcelSummary,
 ): { markdown: string; endRow: number; lineCount: number } {
+  refineInvoiceTableColumns(rows, table, rowLimit);
   const { primaryCol, altCol } = choosePartNumberColumns(
     table,
     rows.slice(table.headerEndRow + 1, Math.min(rows.length, table.headerEndRow + 25)),
@@ -1440,7 +1664,7 @@ function processInvoiceTable(
       const txt = row[c]?.text;
       if (txt) nonEmptyTexts.push(txt);
     }
-    if (nonEmptyTexts.length === 0) {
+    if (nonEmptyTexts.length === 0 || nonEmptyTexts.every(isPunctuationDivider)) {
       consecutiveBlanks++;
       if (consecutiveBlanks >= 2 && extractedLines.length > 0) break;
       continue;
@@ -1533,7 +1757,8 @@ function processInvoiceTable(
       qty <= 0 &&
       unitPrice <= 0 &&
       amount <= 0 &&
-      descVal
+      descVal &&
+      !isPunctuationDivider(descVal)
     ) {
       const prev = extractedLines[extractedLines.length - 1];
       if (prev) {

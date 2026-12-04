@@ -36,8 +36,11 @@ vi.mock('@/services/ai-service', () => ({
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     saveAPIKey: vi.fn(),
+    saveProviderAPIKey: vi.fn(),
     deleteAPIKey: vi.fn(),
+    deleteProviderAPIKey: vi.fn(),
     listFreeModels: vi.fn(),
+    listProviderModels: vi.fn(),
     testConnection: vi.fn(),
     explainError: vi.fn(),
     parseExpenseLines: vi.fn(),
@@ -352,5 +355,82 @@ describe('OpenRouter AI UI integrations', () => {
     expect(onApplyExtracted).toHaveBeenCalledWith(
       expect.objectContaining({ beNumber: '7788991', challanNumber: 'CH-9090' }),
     );
+  });
+
+  it('switches AI provider to ChatGPT/Google/DeepSeek/Claude, saves provider key, and tests connection', async () => {
+    const initialSettings = {
+      enabled: true,
+      provider: 'openrouter',
+      primaryModel: 'openrouter/free',
+      fallbackModels: ['meta-llama/llama-3.3-70b-instruct:free'],
+      dailyCallLimit: 45,
+      redactSensitiveData: true,
+      hasApiKey: true,
+      apiKeyHint: 'sk-or-••••cdef',
+      configuredProviders: { openrouter: 'sk-or-••••cdef' },
+      callsUsedToday: 1,
+      quotaDateUtc: '2026-12-04',
+    };
+    const afterSaveGoogleKey = {
+      ...initialSettings,
+      configuredProviders: { openrouter: 'sk-or-••••cdef', google: 'AIza••••5678' },
+    };
+    const afterSaveGoogleSettings = {
+      ...afterSaveGoogleKey,
+      provider: 'google',
+      primaryModel: 'gemini-2.5-flash',
+      fallbackModels: [],
+      apiKeyHint: 'AIza••••5678',
+    };
+
+    vi.mocked(aiService.getSettings)
+      .mockResolvedValueOnce(initialSettings)
+      .mockResolvedValueOnce(afterSaveGoogleSettings);
+    vi.mocked(aiService.saveProviderAPIKey).mockResolvedValueOnce(afterSaveGoogleKey);
+    vi.mocked(aiService.saveSettings).mockResolvedValueOnce(afterSaveGoogleSettings);
+    vi.mocked(aiService.testConnection).mockResolvedValueOnce({
+      success: true,
+      modelUsed: 'gemini-2.5-flash',
+      message: 'Connected (OK)',
+      latencyMs: 95,
+    });
+
+    render(
+      <AuthProvider>
+        <OpenRouterAISettingsCard />
+      </AuthProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Google Gemini/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole('button', { name: /ChatGPT \(OpenAI\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /DeepSeek/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Claude \(Anthropic\)/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Google Gemini/i }));
+    await waitFor(() =>
+      expect(screen.getByText('Google Gemini AI Assistant')).toBeInTheDocument(),
+    );
+
+    const keyInput = screen.getByLabelText(/Google Gemini API Key/i);
+    fireEvent.change(keyInput, { target: { value: 'AIza-secret-gemini-5678' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Key/i }));
+
+    await waitFor(() =>
+      expect(aiService.saveProviderAPIKey).toHaveBeenCalledWith('google', 'AIza-secret-gemini-5678'),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
+    await waitFor(() => {
+      expect(aiService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'google',
+          primaryModel: 'gemini-2.5-flash',
+        }),
+      );
+      expect(aiService.testConnection).toHaveBeenCalled();
+    });
+    expect(await screen.findByText(/Connected \(OK\) • gemini-2\.5-flash/)).toBeInTheDocument();
   });
 });

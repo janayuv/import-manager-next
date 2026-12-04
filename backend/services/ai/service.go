@@ -32,6 +32,7 @@ const (
 
 type persistedAIConfig struct {
 	Enabled             bool     `json:"enabled"`
+	Provider            string   `json:"provider"`
 	PrimaryModel        string   `json:"primaryModel"`
 	FallbackModels      []string `json:"fallbackModels"`
 	DailyCallLimit      int      `json:"dailyCallLimit"`
@@ -43,31 +44,34 @@ type dailyUsageState struct {
 	Count   int    `json:"count"`
 }
 
-// Service provides opt-in OpenRouter (:free) AI assistance backed by Windows Credential Manager and app_settings.
+// Service provides opt-in multi-provider AI assistance (OpenRouter, OpenAI, Google Gemini, DeepSeek, Anthropic Claude)
+// backed by Windows Credential Manager and app_settings.
 type Service struct {
-	db         *sql.DB
-	security   *security.Service
-	audit      *audit.Service
-	secrets    crypto.SecretStore
-	BaseURL    string
-	httpClient *http.Client
-	nowFn      func() time.Time
+	db               *sql.DB
+	security         *security.Service
+	audit            *audit.Service
+	secrets          crypto.SecretStore
+	BaseURL          string
+	ProviderBaseURLs map[string]string
+	httpClient       *http.Client
+	nowFn            func() time.Time
 
 	dbMu          sync.RWMutex
 	rateMu        sync.Mutex
 	rpmTimestamps []time.Time
 }
 
-// NewService creates an OpenRouter AI service.
+// NewService creates a multi-provider AI service defaulting to OpenRouter.
 func NewService(db *sql.DB, sec *security.Service, aud *audit.Service, secrets crypto.SecretStore) *Service {
 	return &Service{
-		db:         db,
-		security:   sec,
-		audit:      aud,
-		secrets:    secrets,
-		BaseURL:    DefaultBaseURL,
-		httpClient: &http.Client{Timeout: DefaultHTTPTimeout},
-		nowFn:      func() time.Time { return time.Now().UTC() },
+		db:               db,
+		security:         sec,
+		audit:            aud,
+		secrets:          secrets,
+		BaseURL:          DefaultBaseURL,
+		ProviderBaseURLs: map[string]string{},
+		httpClient:       &http.Client{Timeout: DefaultHTTPTimeout},
+		nowFn:            func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -83,6 +87,7 @@ func defaultPersistedConfig() persistedAIConfig {
 	copy(fallbacks, DefaultFallbackModels)
 	return persistedAIConfig{
 		Enabled:             false,
+		Provider:            DefaultProvider,
 		PrimaryModel:        DefaultPrimaryModel,
 		FallbackModels:      fallbacks,
 		DailyCallLimit:      DefaultDailyCallLimit,
@@ -91,9 +96,10 @@ func defaultPersistedConfig() persistedAIConfig {
 }
 
 func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
+	cfg.Provider = normalizeProvider(cfg.Provider)
 	cfg.PrimaryModel = strings.TrimSpace(cfg.PrimaryModel)
 	if cfg.PrimaryModel == "" {
-		cfg.PrimaryModel = DefaultPrimaryModel
+		cfg.PrimaryModel = providerDefaultModel(cfg.Provider)
 	}
 
 	seen := map[string]bool{cfg.PrimaryModel: true}
@@ -105,7 +111,7 @@ func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
 			cleanFallbacks = append(cleanFallbacks, trimmed)
 		}
 	}
-	if len(cleanFallbacks) == 0 {
+	if len(cleanFallbacks) == 0 && cfg.Provider == ProviderOpenRouter {
 		for _, m := range DefaultFallbackModels {
 			if !seen[m] {
 				seen[m] = true
@@ -121,6 +127,19 @@ func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
 		cfg.DailyCallLimit = MaxDailyCallLimit
 	}
 	return cfg
+}
+
+func (s *Service) resolveBaseURL(provider string) string {
+	norm := normalizeProvider(provider)
+	if s.ProviderBaseURLs != nil {
+		if u := strings.TrimSpace(s.ProviderBaseURLs[norm]); u != "" {
+			return u
+		}
+	}
+	if strings.TrimSpace(s.BaseURL) != "" && strings.TrimSpace(s.BaseURL) != DefaultBaseURL {
+		return strings.TrimSpace(s.BaseURL)
+	}
+	return providerDefaultBaseURL(norm)
 }
 
 func (s *Service) getDB() (*sql.DB, error) {
@@ -209,7 +228,7 @@ func (s *Service) incrementUsage() error {
 	return s.writeAppSetting(usageSettingsKey, string(raw))
 }
 
-func (s *Service) checkAndReserveRateSlot(dailyLimit int) error {
+func (s *Service) checkAndReserveRateSlot(provider string, dailyLimit int) error {
 	s.rateMu.Lock()
 	defer s.rateMu.Unlock()
 
@@ -221,6 +240,7 @@ func (s *Service) checkAndReserveRateSlot(dailyLimit int) error {
 		return fmt.Errorf("daily AI call limit reached (%d/%d UTC); resets at 00:00 UTC or adjust limit in Settings", usage.Count, dailyLimit)
 	}
 
+	maxRPM := providerMaxRPM(provider)
 	now := s.nowFn()
 	cutoff := now.Add(-1 * time.Minute)
 	kept := s.rpmTimestamps[:0]
@@ -229,28 +249,42 @@ func (s *Service) checkAndReserveRateSlot(dailyLimit int) error {
 			kept = append(kept, ts)
 		}
 	}
-	if len(kept) >= FreeTierMaxRPM {
-		return fmt.Errorf("per-minute AI rate limit reached (%d requests/min for OpenRouter free tier); wait a few seconds and retry", FreeTierMaxRPM)
+	if len(kept) >= maxRPM {
+		return fmt.Errorf("per-minute AI rate limit reached (%d requests/min for %s); wait a few seconds and retry", maxRPM, providerDisplayName(provider))
 	}
 	s.rpmTimestamps = append(kept, now)
 	return nil
 }
 
-func (s *Service) resolveAPIKey() (string, error) {
+func (s *Service) resolveAPIKeyForProvider(provider string) (string, error) {
 	if s.secrets == nil {
 		return "", errors.New("credential store unavailable")
 	}
-	key, err := s.secrets.GetSecret(crypto.OpenRouterAPIKeyAccount)
+	norm := normalizeProvider(provider)
+	key, err := s.secrets.GetSecret(providerKeyAccount(norm))
 	if err != nil {
 		if errors.Is(err, crypto.ErrSecretNotFound) {
 			return "", nil
 		}
-		return "", fmt.Errorf("read OpenRouter API key: %w", err)
+		return "", fmt.Errorf("read %s API key: %w", providerDisplayName(norm), err)
 	}
 	return strings.TrimSpace(key), nil
 }
 
-// GetSettings returns the current OpenRouter AI settings, masked key hint, and today's call usage.
+func (s *Service) configuredProviderHints() map[string]string {
+	hints := make(map[string]string, len(SupportedProviders))
+	if s.secrets == nil {
+		return hints
+	}
+	for _, p := range SupportedProviders {
+		if k, err := s.resolveAPIKeyForProvider(p); err == nil && k != "" {
+			hints[p] = MaskAPIKeyHint(k)
+		}
+	}
+	return hints
+}
+
+// GetSettings returns the current AI settings, active provider key status, per-provider key hints, and today's call usage.
 func (s *Service) GetSettings() (models.AISettings, error) {
 	if _, err := s.security.RequirePermission(security.PermDataRead); err != nil {
 		return models.AISettings{}, err
@@ -263,24 +297,26 @@ func (s *Service) GetSettings() (models.AISettings, error) {
 	if err != nil {
 		return models.AISettings{}, err
 	}
-	key, err := s.resolveAPIKey()
+	key, err := s.resolveAPIKeyForProvider(cfg.Provider)
 	if err != nil {
 		return models.AISettings{}, err
 	}
 	return models.AISettings{
 		Enabled:             cfg.Enabled,
+		Provider:            cfg.Provider,
 		PrimaryModel:        cfg.PrimaryModel,
 		FallbackModels:      cfg.FallbackModels,
 		DailyCallLimit:      cfg.DailyCallLimit,
 		RedactSensitiveData: cfg.RedactSensitiveData,
 		HasAPIKey:           key != "",
 		APIKeyHint:          MaskAPIKeyHint(key),
+		ConfiguredProviders: s.configuredProviderHints(),
 		CallsUsedToday:      usage.Count,
 		QuotaDateUTC:        usage.DateUTC,
 	}, nil
 }
 
-// SaveSettings persists OpenRouter AI preferences in app_settings.
+// SaveSettings persists multi-provider AI preferences in app_settings.
 func (s *Service) SaveSettings(in models.SaveAISettingsInput) (models.AISettings, error) {
 	sess, err := s.security.RequireAnyPermission(
 		security.PermAdminSystemTools,
@@ -292,6 +328,7 @@ func (s *Service) SaveSettings(in models.SaveAISettingsInput) (models.AISettings
 	}
 	cfg := normalizeConfig(persistedAIConfig{
 		Enabled:             in.Enabled,
+		Provider:            in.Provider,
 		PrimaryModel:        in.PrimaryModel,
 		FallbackModels:      in.FallbackModels,
 		DailyCallLimit:      in.DailyCallLimit,
@@ -310,8 +347,17 @@ func (s *Service) SaveSettings(in models.SaveAISettingsInput) (models.AISettings
 	return s.GetSettings()
 }
 
-// SaveAPIKey stores the OpenRouter API key securely in Windows Credential Manager (never in SQLite).
+// SaveAPIKey stores the API key for the active AI provider securely in Windows Credential Manager.
 func (s *Service) SaveAPIKey(apiKey string) (models.AISettings, error) {
+	cfg, err := s.loadConfig()
+	if err != nil {
+		cfg = defaultPersistedConfig()
+	}
+	return s.SaveProviderAPIKey(cfg.Provider, apiKey)
+}
+
+// SaveProviderAPIKey stores an API key for the specified AI provider securely in Windows Credential Manager.
+func (s *Service) SaveProviderAPIKey(provider string, apiKey string) (models.AISettings, error) {
 	sess, err := s.security.RequireAnyPermission(
 		security.PermAdminSystemTools,
 		security.PermAutomationSystemAgent,
@@ -330,19 +376,31 @@ func (s *Service) SaveAPIKey(apiKey string) (models.AISettings, error) {
 	if s.secrets == nil {
 		return models.AISettings{}, errors.New("credential store unavailable")
 	}
-	if err := s.secrets.SetSecret(crypto.OpenRouterAPIKeyAccount, trimmed); err != nil {
-		return models.AISettings{}, fmt.Errorf("store OpenRouter API key: %w", err)
+	norm := normalizeProvider(provider)
+	account := providerKeyAccount(norm)
+	if err := s.secrets.SetSecret(account, trimmed); err != nil {
+		return models.AISettings{}, fmt.Errorf("store %s API key: %w", providerDisplayName(norm), err)
 	}
 	if s.audit != nil {
-		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_SAVED", "credential", crypto.OpenRouterAPIKeyAccount, "SUCCESS", "SECURITY", map[string]any{
-			"hint": MaskAPIKeyHint(trimmed),
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_SAVED", "credential", account, "SUCCESS", "SECURITY", map[string]any{
+			"provider": norm,
+			"hint":     MaskAPIKeyHint(trimmed),
 		})
 	}
 	return s.GetSettings()
 }
 
-// DeleteAPIKey removes the stored OpenRouter API key from Windows Credential Manager.
+// DeleteAPIKey removes the stored API key for the active AI provider from Windows Credential Manager.
 func (s *Service) DeleteAPIKey() (models.AISettings, error) {
+	cfg, err := s.loadConfig()
+	if err != nil {
+		cfg = defaultPersistedConfig()
+	}
+	return s.DeleteProviderAPIKey(cfg.Provider)
+}
+
+// DeleteProviderAPIKey removes the stored API key for the specified AI provider from Windows Credential Manager.
+func (s *Service) DeleteProviderAPIKey(provider string) (models.AISettings, error) {
 	sess, err := s.security.RequireAnyPermission(
 		security.PermAdminSystemTools,
 		security.PermAutomationSystemAgent,
@@ -354,23 +412,41 @@ func (s *Service) DeleteAPIKey() (models.AISettings, error) {
 	if s.secrets == nil {
 		return models.AISettings{}, errors.New("credential store unavailable")
 	}
-	if err := s.secrets.DeleteSecret(crypto.OpenRouterAPIKeyAccount); err != nil {
-		return models.AISettings{}, fmt.Errorf("delete OpenRouter API key: %w", err)
+	norm := normalizeProvider(provider)
+	account := providerKeyAccount(norm)
+	if err := s.secrets.DeleteSecret(account); err != nil {
+		return models.AISettings{}, fmt.Errorf("delete %s API key: %w", providerDisplayName(norm), err)
 	}
 	if s.audit != nil {
-		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_DELETED", "credential", crypto.OpenRouterAPIKeyAccount, "SUCCESS", "SECURITY", map[string]any{})
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_API_KEY_DELETED", "credential", account, "SUCCESS", "SECURITY", map[string]any{
+			"provider": norm,
+		})
 	}
 	return s.GetSettings()
 }
 
 // ListFreeModels fetches live zero-cost text chat models from OpenRouter's /models catalog.
 func (s *Service) ListFreeModels() ([]models.AIFreeModelOption, error) {
+	return s.ListProviderModels(ProviderOpenRouter)
+}
+
+// ListProviderModels fetches live chat models for the specified AI provider.
+func (s *Service) ListProviderModels(provider string) ([]models.AIFreeModelOption, error) {
 	if _, err := s.security.RequirePermission(security.PermDataRead); err != nil {
 		return nil, err
 	}
+	norm := normalizeProvider(provider)
+	var apiKey string
+	if norm != ProviderOpenRouter {
+		var err error
+		apiKey, err = s.resolveAPIKeyForProvider(norm)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
 	defer cancel()
-	return fetchOpenRouterFreeModels(ctx, s.httpClient, s.BaseURL)
+	return fetchProviderModels(ctx, s.httpClient, norm, s.resolveBaseURL(norm), apiKey)
 }
 
 func (s *Service) executeCompletion(
@@ -393,7 +469,7 @@ func (s *Service) executeMultimodalCompletion(
 	imageDataURLs []string,
 	maxTokens int,
 ) (string, string, error) {
-	if err := s.checkAndReserveRateSlot(cfg.DailyCallLimit); err != nil {
+	if err := s.checkAndReserveRateSlot(cfg.Provider, cfg.DailyCallLimit); err != nil {
 		return "", "", err
 	}
 
@@ -409,25 +485,26 @@ func (s *Service) executeMultimodalCompletion(
 		modelsToTry = append(modelsToTry, m)
 	}
 	if len(modelsToTry) == 0 {
-		return "", "", errors.New("selected model is an embedding model and does not support chat completions; choose a text :free model or openrouter/free")
+		return "", "", errors.New("selected model is an embedding model and does not support chat completions; choose a text chat model")
 	}
 
+	baseURL := s.resolveBaseURL(cfg.Provider)
 	var lastErr error
 	for _, modelID := range modelsToTry {
 		_ = s.incrementUsage()
-		text, resolvedModel, err := callOpenRouter(ctx, s.httpClient, s.BaseURL, apiKey, modelID, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+		text, resolvedModel, err := callProviderChat(ctx, s.httpClient, cfg.Provider, baseURL, apiKey, modelID, systemPrompt, userPrompt, imageDataURLs, maxTokens)
 		if err == nil {
 			return text, resolvedModel, nil
 		}
 		lastErr = err
-		var apiErr *openRouterAPIError
+		var apiErr *providerAPIError
 		if errors.As(err, &apiErr) && apiErr.isRetryableFallback() {
 			continue
 		}
 		return "", "", err
 	}
 	if lastErr == nil {
-		lastErr = errors.New("no OpenRouter model succeeded")
+		lastErr = fmt.Errorf("no %s model succeeded", providerDisplayName(cfg.Provider))
 	}
 	return "", "", lastErr
 }
@@ -438,19 +515,19 @@ func (s *Service) requireReady(allowWhenDisabled bool) (persistedAIConfig, strin
 		return cfg, "", err
 	}
 	if !allowWhenDisabled && !cfg.Enabled {
-		return cfg, "", errors.New("OpenRouter AI assistant is disabled; enable it in Application Settings first")
+		return cfg, "", fmt.Errorf("%s AI assistant is disabled; enable it in Application Settings first", providerDisplayName(cfg.Provider))
 	}
-	apiKey, err := s.resolveAPIKey()
+	apiKey, err := s.resolveAPIKeyForProvider(cfg.Provider)
 	if err != nil {
 		return cfg, "", err
 	}
 	if apiKey == "" {
-		return cfg, "", errors.New("OpenRouter API key is not configured; save your API key in Application Settings")
+		return cfg, "", fmt.Errorf("%s API key is not configured; save your API key in Application Settings", providerDisplayName(cfg.Provider))
 	}
 	return cfg, apiKey, nil
 }
 
-// TestConnection verifies the saved OpenRouter API key and primary/fallback free model configuration.
+// TestConnection verifies the saved active AI provider key and primary/fallback model configuration.
 func (s *Service) TestConnection() (models.AIConnectionTestResult, error) {
 	sess, err := s.security.RequireAnyPermission(
 		security.PermAdminSystemTools,
@@ -480,8 +557,9 @@ func (s *Service) TestConnection() (models.AIConnectionTestResult, error) {
 	latency := time.Since(start).Milliseconds()
 	if callErr != nil {
 		if s.audit != nil {
-			_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", "openrouter", "FAILED", "WARNING", map[string]any{
-				"error": callErr.Error(),
+			_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", cfg.Provider, "FAILED", "WARNING", map[string]any{
+				"provider": cfg.Provider,
+				"error":    callErr.Error(),
 			})
 		}
 		return models.AIConnectionTestResult{
@@ -492,7 +570,8 @@ func (s *Service) TestConnection() (models.AIConnectionTestResult, error) {
 	}
 
 	if s.audit != nil {
-		_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", "openrouter", "SUCCESS", "INFO", map[string]any{
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_CONNECTION_TEST", "ai_provider", cfg.Provider, "SUCCESS", "INFO", map[string]any{
+			"provider":  cfg.Provider,
 			"model":     modelUsed,
 			"latencyMs": latency,
 		})
@@ -1907,12 +1986,12 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		userPrompt = truncateUTF8(userPrompt, maxLogisticsPromptCharacters)
 	}
 
-	cacheParts := []string{userPrompt}
+	cacheParts := []string{cfg.Provider, cfg.PrimaryModel, userPrompt}
 	for _, img := range cleanImages {
 		sum := sha256.Sum256([]byte(img))
 		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
 	}
-	cacheKey := computeCacheKey("extract_logistics_email_v3", cacheParts...)
+	cacheKey := computeCacheKey("extract_logistics_email_v4", cacheParts...)
 	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
 		var cachedRes models.AIExtractedLogisticsResult
 		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && cachedRes.DocCategory != "" {

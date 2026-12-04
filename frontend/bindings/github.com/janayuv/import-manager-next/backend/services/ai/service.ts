@@ -27,10 +27,19 @@ export function AnalyzeCepaOpportunities(cepaSummaryJSON: string): $CancellableP
 }
 
 /**
- * DeleteAPIKey removes the stored OpenRouter API key from Windows Credential Manager.
+ * DeleteAPIKey removes the stored API key for the active provider from Windows Credential Manager.
  */
 export function DeleteAPIKey(): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(484403698).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * DeleteProviderAPIKey removes the stored API key for the specified AI provider from Windows Credential Manager.
+ */
+export function DeleteProviderAPIKey(provider: string): $CancellablePromise<models$0.AISettings> {
+    return $Call.ByID(0, provider).then(($result: any) => {
         return $$createType1($result);
     });
 }
@@ -128,6 +137,15 @@ export function ListFreeModels(): $CancellablePromise<models$0.AIFreeModelOption
 }
 
 /**
+ * ListProviderModels fetches live chat models for the specified AI provider.
+ */
+export function ListProviderModels(provider: string): $CancellablePromise<models$0.AIFreeModelOption[]> {
+    return $Call.ByID(0, provider).then(($result: any) => {
+        return $$createType9($result);
+    });
+}
+
+/**
  * MapCsvHeaders aligns uploaded CSV column headers (using only header + 2 sample rows) to expected template headers.
  */
 export function MapCsvHeaders(templateHeaders: string[], sampleCsv: string): $CancellablePromise<models$0.AICsvHeaderMapResult> {
@@ -166,10 +184,19 @@ export function ParseExpenseLines(rawText: string): $CancellablePromise<models$0
 }
 
 /**
- * SaveAPIKey stores the OpenRouter API key securely in Windows Credential Manager (never in SQLite).
+ * SaveAPIKey stores the active provider API key securely in Windows Credential Manager (never in SQLite).
  */
 export function SaveAPIKey(apiKey: string): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(710258984, apiKey).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * SaveProviderAPIKey stores an API key for the specified AI provider securely in Windows Credential Manager.
+ */
+export function SaveProviderAPIKey(provider: string, apiKey: string): $CancellablePromise<models$0.AISettings> {
+    return $Call.ByID(0, provider, apiKey).then(($result: any) => {
         return $$createType1($result);
     });
 }

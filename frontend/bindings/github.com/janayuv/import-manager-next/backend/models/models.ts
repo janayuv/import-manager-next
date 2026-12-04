@@ -971,12 +971,14 @@ export class AIParsedExpenseLine {
  */
 export class AISettings {
     "enabled": boolean;
+    "provider"?: string;
     "primaryModel": string;
     "fallbackModels": string[];
     "dailyCallLimit": number;
     "redactSensitiveData": boolean;
     "hasApiKey": boolean;
     "apiKeyHint": string;
+    "configuredProviders"?: { [key: string]: string };
     "callsUsedToday": number;
     "quotaDateUtc": string;
 
@@ -14677,6 +14679,7 @@ export class RuleVersionSummary {
  */
 export class SaveAISettingsInput {
     "enabled": boolean;
+    "provider"?: string;
     "primaryModel": string;
     "fallbackModels": string[];
     "dailyCallLimit": number;

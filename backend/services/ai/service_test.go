@@ -883,3 +883,193 @@ func TestExtractLogisticsEmail_PrioritizesInvoiceAttachmentAndParsesCommaNumbers
 		t.Fatalf("expected computed TotalValue fallback ~47117.38, got %v", res2.TotalValue)
 	}
 }
+
+func TestMultiProviderSupport_OpenAIGoogleDeepSeekAnthropic(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	// One test server routing each provider's native endpoint & auth header cleanly.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/openai/models":
+			if r.Header.Get("Authorization") != "Bearer sk-openai-testkey123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "gpt-4o-mini"}, {"id": "gpt-4o"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/openai/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer sk-openai-testkey123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": "OK"}},
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/google/models":
+			if r.Header.Get("x-goog-api-key") != "AIza-gemini-testkey123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{
+						"name":                       "models/gemini-2.5-flash",
+						"displayName":                "Gemini 2.5 Flash",
+						"inputTokenLimit":            1048576,
+						"supportedGenerationMethods": []string{"generateContent"},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/google/models/gemini-2.5-flash:generateContent":
+			if r.Header.Get("x-goog-api-key") != "AIza-gemini-testkey123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			rawBody, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(rawBody), "inlineData") {
+				t.Fatalf("expected inlineData image block in Gemini request, got %s", string(rawBody))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-flash",
+				"candidates": []map[string]any{
+					{"content": map[string]any{"parts": []map[string]any{{"text": `{"docCategory":"COMMERCIAL_INVOICE","supplierName":"Gemini Export","invoiceNumber":"GEM-1","currency":"USD","totalValue":500,"lines":[{"partNumber":"PN-G1","description":"Sensor","unit":"PCS","quantity":10,"unitPrice":50}]}`}}}},
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/deepseek/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer sk-deepseek-testkey12345" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			rawBody, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(rawBody), "image_url") {
+				t.Fatalf("expected DeepSeek request to omit unsupported image_url blocks, got %s", string(rawBody))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "deepseek-chat",
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": "OK"}},
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/anthropic/models":
+			if r.Header.Get("x-api-key") != "sk-ant-testkey12345678" || r.Header.Get("anthropic-version") == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/anthropic/messages":
+			if r.Header.Get("x-api-key") != "sk-ant-testkey12345678" || r.Header.Get("anthropic-version") == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":   "claude-sonnet-4-20250514",
+				"content": []map[string]any{{"type": "text", "text": "OK"}},
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rt.AI.ProviderBaseURLs = map[string]string{
+		ai.ProviderOpenAI:    srv.URL + "/openai",
+		ai.ProviderGoogle:    srv.URL + "/google",
+		ai.ProviderDeepSeek:  srv.URL + "/deepseek",
+		ai.ProviderAnthropic: srv.URL + "/anthropic",
+	}
+
+	// Save independent keys per provider and verify ConfiguredProviders reports all of them.
+	if _, err := rt.AI.SaveProviderAPIKey("openai", "sk-openai-testkey123456"); err != nil {
+		t.Fatalf("SaveProviderAPIKey openai: %v", err)
+	}
+	if _, err := rt.AI.SaveProviderAPIKey("google", "AIza-gemini-testkey123456"); err != nil {
+		t.Fatalf("SaveProviderAPIKey google: %v", err)
+	}
+	if _, err := rt.AI.SaveProviderAPIKey("deepseek", "sk-deepseek-testkey12345"); err != nil {
+		t.Fatalf("SaveProviderAPIKey deepseek: %v", err)
+	}
+	st, err := rt.AI.SaveProviderAPIKey("anthropic", "sk-ant-testkey12345678")
+	if err != nil {
+		t.Fatalf("SaveProviderAPIKey anthropic: %v", err)
+	}
+	for _, p := range []string{"openai", "google", "deepseek", "anthropic"} {
+		if st.ConfiguredProviders[p] == "" {
+			t.Fatalf("expected configured provider hint for %s, got %+v", p, st.ConfiguredProviders)
+		}
+	}
+
+	// 1. Test OpenAI ChatGPT
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled: true, Provider: "openai", PrimaryModel: "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("SaveSettings openai: %v", err)
+	}
+	openAIModels, err := rt.AI.ListProviderModels("openai")
+	if err != nil || len(openAIModels) != 2 {
+		t.Fatalf("ListProviderModels openai: %v / %+v", err, openAIModels)
+	}
+	if res, err := rt.AI.TestConnection(); err != nil || !res.Success || res.ModelUsed != "gpt-4o-mini" {
+		t.Fatalf("TestConnection openai: %v / %+v", err, res)
+	}
+
+	// 2. Test Google Gemini (including multimodal PNG data URL -> inlineData)
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled: true, Provider: "google", PrimaryModel: "gemini-2.5-flash",
+	}); err != nil {
+		t.Fatalf("SaveSettings google: %v", err)
+	}
+	gemModels, err := rt.AI.ListProviderModels("google")
+	if err != nil || len(gemModels) != 1 || gemModels[0].ID != "gemini-2.5-flash" {
+		t.Fatalf("ListProviderModels google: %v / %+v", err, gemModels)
+	}
+	gemRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), models.AIExtractedLogisticsInput{
+		Subject:       "Gemini Invoice",
+		ImageDataURLs: []string{"data:image/png;base64,iVBORw0KGgo="},
+	})
+	if err != nil || gemRes.InvoiceNumber != "GEM-1" || gemRes.ModelUsed != "gemini-2.5-flash" {
+		t.Fatalf("ExtractLogisticsEmail google: %v / %+v", err, gemRes)
+	}
+
+	// 3. Test DeepSeek
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled: true, Provider: "deepseek", PrimaryModel: "deepseek-chat",
+	}); err != nil {
+		t.Fatalf("SaveSettings deepseek: %v", err)
+	}
+	if res, err := rt.AI.TestConnection(); err != nil || !res.Success || res.ModelUsed != "deepseek-chat" {
+		t.Fatalf("TestConnection deepseek: %v / %+v", err, res)
+	}
+
+	// 4. Test Anthropic Claude
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled: true, Provider: "anthropic", PrimaryModel: "claude-sonnet-4-20250514",
+	}); err != nil {
+		t.Fatalf("SaveSettings anthropic: %v", err)
+	}
+	claudeModels, err := rt.AI.ListProviderModels("anthropic")
+	if err != nil || len(claudeModels) != 1 || claudeModels[0].ID != "claude-sonnet-4-20250514" {
+		t.Fatalf("ListProviderModels anthropic: %v / %+v", err, claudeModels)
+	}
+	if res, err := rt.AI.TestConnection(); err != nil || !res.Success || res.ModelUsed != "claude-sonnet-4-20250514" {
+		t.Fatalf("TestConnection anthropic: %v / %+v", err, res)
+	}
+
+	// 5. Deleting DeepSeek key leaves other provider keys intact.
+	afterDel, err := rt.AI.DeleteProviderAPIKey("deepseek")
+	if err != nil {
+		t.Fatalf("DeleteProviderAPIKey deepseek: %v", err)
+	}
+	if afterDel.ConfiguredProviders["deepseek"] != "" || afterDel.ConfiguredProviders["anthropic"] == "" {
+		t.Fatalf("expected deepseek removed and anthropic preserved, got %+v", afterDel.ConfiguredProviders)
+	}
+}

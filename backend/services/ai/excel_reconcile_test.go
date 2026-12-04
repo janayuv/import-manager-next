@@ -297,3 +297,65 @@ Total Value: 2500
 		t.Fatalf("expected custom-instructed AI values preserved (EUR / PN-CUST-2), got currency=%q lines=%+v", secondRes.Currency, secondRes.Lines)
 	}
 }
+
+func TestExtractLogisticsEmail_SkipsGTotalsAndNumericIndexClobber(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		payload := `{
+			"docCategory": "COMMERCIAL_INVOICE",
+			"supplierName": "DONG YANG CO",
+			"invoiceNumber": "EXP-2026-009",
+			"invoiceDate": "2026-10-01",
+			"currency": "USD",
+			"totalValue": 11729.32,
+			"lines": [
+				{"partNumber": "TF375-65000", "description": "CCS HOUSING_PREMIUM", "unit": "EA", "quantity": 3000, "unitPrice": 3.383},
+				{"partNumber": "TF375-65100", "description": "CCS HOUSING_BASIC", "unit": "EA", "quantity": 600, "unitPrice": 2.632},
+				{"partNumber": "", "description": "G.TOTAL", "unit": "NOS", "quantity": 3600, "unitPrice": 3.258145}
+			],
+			"confidence": "HIGH"
+		}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "openrouter/free",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": payload}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt.AI.BaseURL = srv.URL
+	_, _ = rt.AI.SaveAPIKey("sk-or-v1-testkey123456abcdef")
+	_, _ = rt.AI.SaveSettings(models.SaveAISettingsInput{Enabled: true, PrimaryModel: "openrouter/free"})
+
+	markdown := `[Workbook Summary (Extracted)]
+Invoice No: EXP-2026-009
+Currency: USD
+Total Value: 11729.32
+
+[Sheet: INVOICE]
+| No. | Part No. | Description | Unit | Qty | Unit Price (USD) | Amount (USD) |
+|---|---|---|---|---|---|---|
+| 1 | TF375-65000 | 1 | EA | 3000 | 3.383 | 10150.38 |
+| 2 | TF375-65100 | 2 | EA | 600 | 2.632 | 1578.95 |
+| 3 |  | G.TOTAL | EA | 3600 | 3.258145 | 11729.32 |
+| 4 |  | ///////// |  | 0 | 0 | 0 |`
+
+	res, err := rt.AI.ExtractLogisticsEmail(context.Background(), models.AIExtractedLogisticsInput{
+		Subject: "Invoice EXP-2026-009",
+		Attachments: []models.AIExtractedLogisticsAttachment{
+			{Filename: "inv.xlsx", MimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ExtractedText: markdown},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail: %v", err)
+	}
+	if len(res.Lines) != 2 {
+		t.Fatalf("expected G.TOTAL and divider skipped leaving 2 lines, got %d: %+v", len(res.Lines), res.Lines)
+	}
+	if res.Lines[0].Description != "CCS HOUSING_PREMIUM" || res.Lines[1].Description != "CCS HOUSING_BASIC" {
+		t.Fatalf("expected descriptive AI names preserved instead of '1'/'2', got %+v", res.Lines)
+	}
+}

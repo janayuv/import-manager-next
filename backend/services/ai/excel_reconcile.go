@@ -43,6 +43,40 @@ type deterministicSpreadsheetData struct {
 
 var reHeaderCurrency = regexp.MustCompile(`(?i)\((USD|EUR|GBP|INR|JPY|KRW|CNY|RMB|SGD|AED|CHF|AUD|CAD|THB|MYR|VND|TWD|HKD)\)`)
 
+var reSpreadsheetTotalsLabel = regexp.MustCompile(`(?i)^(?:[gs]\s*[./-]?\s*total|sub\s*-?\s*total|subtotal|grand\s*total|invoice\s*total|net\s*total|total(?:\s+(?:amount|value|qty|quantity|pcs|nos|ea|units?|price|fob|cif|invoice|wt|weight|net|gross))?|ttl|합계|총계|소계)\s*:?$`)
+
+var rePunctuationDivider = regexp.MustCompile(`^[\s/\\\-_=*.#~|]+$`)
+
+func isSpreadsheetTotalsCell(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	return reSpreadsheetTotalsLabel.MatchString(trimmed)
+}
+
+func isSpreadsheetTotalsLine(part, desc string, unitPrice float64) bool {
+	cleanPart := strings.TrimSpace(part)
+	cleanDesc := strings.TrimSpace(desc)
+	if cleanPart != "" && !isSpreadsheetTotalsCell(cleanPart) && unitPrice > 0 {
+		return false
+	}
+	return isSpreadsheetTotalsCell(cleanPart) || (cleanPart == "" && isSpreadsheetTotalsCell(cleanDesc)) || isSpreadsheetTotalsCell(cleanDesc) && unitPrice <= 0
+}
+
+func isPlainSmallIntegerText(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 3 {
+		return false
+	}
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseDeterministicSpreadsheets(texts []string) deterministicSpreadsheetData {
 	var out deterministicSpreadsheetData
 	for _, raw := range texts {
@@ -364,6 +398,9 @@ func parseMarkdownInvoiceTable(lines []string, headers []string, startIdx int) (
 		if part == "" && desc == "" {
 			continue
 		}
+		if rePunctuationDivider.MatchString(part+" "+desc) || isSpreadsheetTotalsLine(part, desc, price) {
+			continue
+		}
 		if qty <= 0 && price <= 0 && amt <= 0 && part == "" {
 			continue
 		}
@@ -447,8 +484,8 @@ func tryParseRawCSV(raw string) (deterministicSpreadsheetData, bool) {
 		}
 		part := get(partCol)
 		desc := get(descCol)
-		if strings.EqualFold(part, "total") || strings.EqualFold(part, "sub total") ||
-			strings.EqualFold(desc, "total") || strings.EqualFold(desc, "sub total") {
+		price, _ := parseLooseFloat(get(priceCol))
+		if isSpreadsheetTotalsLine(part, desc, price) {
 			if totalVal, ok := parseLooseFloat(get(amtCol)); ok && totalVal > 0 {
 				data.TotalValue = totalVal
 			}
@@ -459,7 +496,6 @@ func tryParseRawCSV(raw string) (deterministicSpreadsheetData, bool) {
 			unit = "NOS"
 		}
 		qty, _ := parseLooseFloat(get(qtyCol))
-		price, _ := parseLooseFloat(get(priceCol))
 		amt, _ := parseLooseFloat(get(amtCol))
 		if qty > 0 && price <= 0 && amt > 0 {
 			price = math.Round((amt/qty)*1000000) / 1000000
@@ -670,7 +706,7 @@ func reconcileLineSlices(
 			if merged.PartNumber == "" {
 				merged.PartNumber = strings.TrimSpace(al.PartNumber)
 			}
-			if merged.Description == "" {
+			if merged.Description == "" || (isPlainSmallIntegerText(merged.Description) && strings.TrimSpace(al.Description) != "" && !isPlainSmallIntegerText(al.Description)) {
 				merged.Description = strings.TrimSpace(al.Description)
 			}
 			if (merged.Unit == "" || merged.Unit == "NOS") && strings.TrimSpace(al.Unit) != "" {
@@ -692,7 +728,7 @@ func reconcileLineSlices(
 		if usedAI[aiIdx] {
 			continue
 		}
-		if strings.TrimSpace(al.PartNumber) != "" && (al.Quantity > 0 || al.UnitPrice > 0) {
+		if strings.TrimSpace(al.PartNumber) != "" && !isSpreadsheetTotalsLine(al.PartNumber, al.Description, al.UnitPrice) && (al.Quantity > 0 || al.UnitPrice > 0) {
 			out = append(out, al)
 		}
 	}

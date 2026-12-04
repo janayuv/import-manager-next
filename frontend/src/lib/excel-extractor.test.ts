@@ -391,4 +391,82 @@ ICI,465071,시화창고,73662.460284
       amount: 1125,
     });
   });
+
+  it('disambiguates merged Goods description sub-columns [SlNo | PartNo | Desc], [Qty | EA], [US$ | Price], and skips G.TOTAL', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('INVOICE');
+
+    ws.getCell('A1').value = 'Invoice No:';
+    ws.getCell('B1').value = 'EXP-2026-009';
+
+    // Exact layout from multi-subcolumn commercial invoice screenshot
+    ws.getCell('A3').value = 'Shipping Mark';
+    ws.getCell('B3').value = 'Goods description';
+    ws.mergeCells('B3:D3');
+    ws.getCell('E3').value = 'HS';
+    ws.getCell('F3').value = 'Quantity';
+    ws.mergeCells('F3:G3');
+    ws.getCell('H3').value = 'Unit Price';
+    ws.mergeCells('H3:I3');
+    ws.getCell('J3').value = 'Amount';
+    ws.mergeCells('J3:K3');
+
+    ws.getCell('B4').value = 'SUBSIDIARY MATERIAL FOR AUTOMOBILE PARTS';
+    ws.mergeCells('B4:D4');
+
+    ws.getCell('B5').value = 1;
+    ws.getCell('C5').value = 'TF375-65000';
+    ws.getCell('D5').value = 'CCS HOUSING_PREMIUM';
+    ws.getCell('E5').value = '8507.90';
+    ws.getCell('F5').value = 3000;
+    ws.getCell('G5').value = 'EA';
+    ws.getCell('H5').value = 'US$';
+    ws.getCell('I5').value = 3.383;
+    ws.getCell('J5').value = 'US$';
+    ws.getCell('K5').value = 10150.38;
+
+    ws.getCell('B6').value = 2;
+    ws.getCell('C6').value = 'TF375-65100';
+    ws.getCell('D6').value = 'CCS HOUSING_BASIC';
+    ws.getCell('E6').value = '8507.90';
+    ws.getCell('F6').value = 600;
+    ws.getCell('G6').value = 'EA';
+    ws.getCell('H6').value = 'US$';
+    ws.getCell('I6').value = 2.632;
+    ws.getCell('J6').value = 'US$';
+    ws.getCell('K6').value = 1578.95;
+
+    ws.getCell('B7').value = 'G.TOTAL';
+    ws.mergeCells('B7:D7');
+    ws.getCell('F7').value = 3600;
+    ws.getCell('G7').value = 'EA';
+    ws.getCell('J7').value = 'US$';
+    ws.getCell('K7').value = 11729.32;
+
+    ws.getCell('B8').value = '/////////////////////////////////////////////////////////////////';
+    ws.mergeCells('B8:I8');
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const res = await extractStructuredXlsx(new Uint8Array(buffer as ArrayBuffer));
+
+    expect(res.summary.currency).toBe('USD');
+    expect(res.summary.totalValue).toBe(11729.32);
+    expect(res.summary.lines).toHaveLength(2);
+    expect(res.summary.lines[0]).toMatchObject({
+      partNumber: 'TF375-65000',
+      description: 'CCS HOUSING_PREMIUM',
+      unit: 'EA',
+      quantity: 3000,
+      unitPrice: 3.383,
+      amount: 10150.38,
+    });
+    expect(res.summary.lines[1]).toMatchObject({
+      partNumber: 'TF375-65100',
+      description: 'CCS HOUSING_BASIC',
+      unit: 'EA',
+      quantity: 600,
+      unitPrice: 2.632,
+      amount: 1578.95,
+    });
+  });
 });

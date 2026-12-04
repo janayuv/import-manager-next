@@ -12,20 +12,126 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janayuv/import-manager-next/backend/crypto"
 	"github.com/janayuv/import-manager-next/backend/models"
 )
 
 const (
+	ProviderOpenRouter = "openrouter"
+	ProviderOpenAI     = "openai"
+	ProviderGoogle     = "google"
+	ProviderDeepSeek   = "deepseek"
+	ProviderAnthropic  = "anthropic"
+
+	DefaultProvider        = ProviderOpenRouter
 	DefaultBaseURL         = "https://openrouter.ai/api/v1"
+	OpenAIBaseURL          = "https://api.openai.com/v1"
+	GoogleGeminiBaseURL    = "https://generativelanguage.googleapis.com/v1beta"
+	DeepSeekBaseURL        = "https://api.deepseek.com/v1"
+	AnthropicBaseURL       = "https://api.anthropic.com/v1"
+	AnthropicAPIVersion    = "2023-06-01"
 	DefaultPrimaryModel    = "openrouter/free"
 	DefaultDailyCallLimit  = 45
-	MaxDailyCallLimit      = 1000
+	MaxDailyCallLimit      = 5000
 	FreeTierMaxRPM         = 20
+	PaidProviderMaxRPM     = 60
 	MaxPromptCharacters    = 36000
 	DefaultHTTPTimeout     = 45 * time.Second
 	OpenRouterReferer      = "https://github.com/janayuv/import-manager-next"
 	OpenRouterAppTitle     = "Import Manager ERP"
 )
+
+var SupportedProviders = []string{
+	ProviderOpenRouter,
+	ProviderOpenAI,
+	ProviderGoogle,
+	ProviderDeepSeek,
+	ProviderAnthropic,
+}
+
+func normalizeProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ProviderOpenRouter, "open router":
+		return ProviderOpenRouter
+	case ProviderOpenAI, "chatgpt", "gpt":
+		return ProviderOpenAI
+	case ProviderGoogle, "gemini", "google gemini":
+		return ProviderGoogle
+	case ProviderDeepSeek, "deep seek":
+		return ProviderDeepSeek
+	case ProviderAnthropic, "claude", "anthropic claude":
+		return ProviderAnthropic
+	default:
+		return ProviderOpenRouter
+	}
+}
+
+func providerDisplayName(provider string) string {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
+		return "OpenAI (ChatGPT)"
+	case ProviderGoogle:
+		return "Google Gemini"
+	case ProviderDeepSeek:
+		return "DeepSeek"
+	case ProviderAnthropic:
+		return "Anthropic Claude"
+	default:
+		return "OpenRouter"
+	}
+}
+
+func providerKeyAccount(provider string) string {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
+		return crypto.OpenAIAPIKeyAccount
+	case ProviderGoogle:
+		return crypto.GoogleGeminiAPIKeyAccount
+	case ProviderDeepSeek:
+		return crypto.DeepSeekAPIKeyAccount
+	case ProviderAnthropic:
+		return crypto.AnthropicAPIKeyAccount
+	default:
+		return crypto.OpenRouterAPIKeyAccount
+	}
+}
+
+func providerDefaultBaseURL(provider string) string {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
+		return OpenAIBaseURL
+	case ProviderGoogle:
+		return GoogleGeminiBaseURL
+	case ProviderDeepSeek:
+		return DeepSeekBaseURL
+	case ProviderAnthropic:
+		return AnthropicBaseURL
+	default:
+		return DefaultBaseURL
+	}
+}
+
+func providerDefaultModel(provider string) string {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
+		return "gpt-4o-mini"
+	case ProviderGoogle:
+		return "gemini-2.5-flash"
+	case ProviderDeepSeek:
+		return "deepseek-chat"
+	case ProviderAnthropic:
+		return "claude-sonnet-4-20250514"
+	default:
+		return DefaultPrimaryModel
+	}
+}
+
+func providerMaxRPM(provider string) int {
+	if normalizeProvider(provider) == ProviderOpenRouter {
+		return FreeTierMaxRPM
+	}
+	return PaidProviderMaxRPM
+}
 
 // DefaultFallbackModels lists reliable OpenRouter :free models used when the primary model is throttled or unavailable.
 var DefaultFallbackModels = []string{
@@ -83,10 +189,11 @@ func validateImageDataURLs(urls []string) ([]string, error) {
 }
 
 type chatCompletionRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
+	Model               string        `json:"model"`
+	Messages            []chatMessage `json:"messages"`
+	Temperature         *float64      `json:"temperature,omitempty"`
+	MaxTokens           int           `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int           `json:"max_completion_tokens,omitempty"`
 }
 
 type chatCompletionResponse struct {
@@ -102,20 +209,22 @@ type chatCompletionResponse struct {
 	} `json:"error"`
 }
 
-type openRouterAPIError struct {
+type providerAPIError struct {
+	Provider   string
 	StatusCode int
 	Message    string
 	Retryable  bool
 }
 
-func (e *openRouterAPIError) Error() string {
+func (e *providerAPIError) Error() string {
+	name := normalizeProvider(e.Provider)
 	if e.StatusCode > 0 {
-		return fmt.Sprintf("openrouter API error (%d): %s", e.StatusCode, e.Message)
+		return fmt.Sprintf("%s API error (%d): %s", name, e.StatusCode, e.Message)
 	}
 	return e.Message
 }
 
-func (e *openRouterAPIError) isRetryableFallback() bool {
+func (e *providerAPIError) isRetryableFallback() bool {
 	if e.Retryable {
 		return true
 	}
@@ -124,16 +233,39 @@ func (e *openRouterAPIError) isRetryableFallback() bool {
 		http.StatusNotFound,
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout:
+		http.StatusGatewayTimeout,
+		529:
 		return true
 	default:
 		return false
 	}
 }
 
-func callOpenRouter(
+func splitImageDataURL(dataURL string) (mimeType string, b64 string, ok bool) {
+	trimmed := strings.TrimSpace(dataURL)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return "", "", false
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma <= 5 || comma >= len(trimmed)-1 {
+		return "", "", false
+	}
+	meta := trimmed[5:comma]
+	semi := strings.IndexByte(meta, ';')
+	if semi <= 0 {
+		return "", "", false
+	}
+	mimeType = strings.TrimSpace(meta[:semi])
+	if mimeType == "image/jpg" {
+		mimeType = "image/jpeg"
+	}
+	return mimeType, trimmed[comma+1:], true
+}
+
+func callProviderChat(
 	ctx context.Context,
 	httpClient *http.Client,
+	provider string,
 	baseURL string,
 	apiKey string,
 	model string,
@@ -142,13 +274,42 @@ func callOpenRouter(
 	imageDataURLs []string,
 	maxTokens int,
 ) (string, string, error) {
+	switch normalizeProvider(provider) {
+	case ProviderGoogle:
+		return callGoogleGemini(ctx, httpClient, baseURL, apiKey, model, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+	case ProviderAnthropic:
+		return callAnthropicClaude(ctx, httpClient, baseURL, apiKey, model, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+	default:
+		return callOpenAICompatible(ctx, httpClient, provider, baseURL, apiKey, model, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+	}
+}
+
+func callOpenAICompatible(
+	ctx context.Context,
+	httpClient *http.Client,
+	provider string,
+	baseURL string,
+	apiKey string,
+	model string,
+	systemPrompt string,
+	userPrompt string,
+	imageDataURLs []string,
+	maxTokens int,
+) (string, string, error) {
+	normProvider := normalizeProvider(provider)
+	effectiveImages := imageDataURLs
+	// Standard DeepSeek API chat/reasoner endpoints reject OpenAI image_url content blocks; fall back to extracted text.
+	if normProvider == ProviderDeepSeek {
+		effectiveImages = nil
+	}
+
 	var userContent any = userPrompt
-	if len(imageDataURLs) > 0 {
-		parts := make([]chatContentPart, 0, 1+len(imageDataURLs))
+	if len(effectiveImages) > 0 {
+		parts := make([]chatContentPart, 0, 1+len(effectiveImages))
 		if strings.TrimSpace(userPrompt) != "" {
 			parts = append(parts, chatContentPart{Type: "text", Text: userPrompt})
 		}
-		for _, imgURL := range imageDataURLs {
+		for _, imgURL := range effectiveImages {
 			parts = append(parts, chatContentPart{
 				Type:     "image_url",
 				ImageURL: &chatImageURL{URL: imgURL},
@@ -158,39 +319,50 @@ func callOpenRouter(
 	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/chat/completions"
+	temp := 0.2
 	reqBody := chatCompletionRequest{
 		Model: model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userContent},
 		},
-		Temperature: 0.2,
-		MaxTokens:   maxTokens,
+	}
+
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	isOpenAIReasoning := normProvider == ProviderOpenAI &&
+		(strings.HasPrefix(lowerModel, "o1") || strings.HasPrefix(lowerModel, "o3") || strings.HasPrefix(lowerModel, "o4"))
+	if isOpenAIReasoning {
+		reqBody.MaxCompletionTokens = maxTokens
+	} else {
+		reqBody.Temperature = &temp
+		reqBody.MaxTokens = maxTokens
 	}
 
 	rawReq, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal OpenRouter request: %w", err)
+		return "", "", fmt.Errorf("marshal %s request: %w", providerDisplayName(normProvider), err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return "", "", fmt.Errorf("build OpenRouter request: %w", err)
+		return "", "", fmt.Errorf("build %s request: %w", providerDisplayName(normProvider), err)
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("HTTP-Referer", OpenRouterReferer)
-	req.Header.Set("X-Title", OpenRouterAppTitle)
+	if normProvider == ProviderOpenRouter {
+		req.Header.Set("HTTP-Referer", OpenRouterReferer)
+		req.Header.Set("X-Title", OpenRouterAppTitle)
+	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("call OpenRouter: %w", err)
+		return "", "", fmt.Errorf("call %s: %w", providerDisplayName(normProvider), err)
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("read OpenRouter response: %w", err)
+		return "", "", fmt.Errorf("read %s response: %w", providerDisplayName(normProvider), err)
 	}
 
 	var parsed chatCompletionResponse
@@ -204,17 +376,18 @@ func callOpenRouter(
 		if len(msg) > 240 {
 			msg = msg[:240] + "..."
 		}
-		return "", "", &openRouterAPIError{StatusCode: resp.StatusCode, Message: msg}
+		return "", "", &providerAPIError{Provider: normProvider, StatusCode: resp.StatusCode, Message: msg}
 	}
 
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return "", "", &openRouterAPIError{StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+		return "", "", &providerAPIError{Provider: normProvider, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
 	}
 
 	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
-		return "", "", &openRouterAPIError{
+		return "", "", &providerAPIError{
+			Provider:   normProvider,
 			StatusCode: http.StatusBadGateway,
-			Message:    "openrouter returned an empty completion (model may have exhausted reasoning tokens or returned blank output)",
+			Message:    fmt.Sprintf("%s returned an empty completion (model may have exhausted reasoning tokens or returned blank output)", normProvider),
 			Retryable:  true,
 		}
 	}
@@ -224,6 +397,252 @@ func callOpenRouter(
 		resolvedModel = model
 	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), resolvedModel, nil
+}
+
+func callGoogleGemini(
+	ctx context.Context,
+	httpClient *http.Client,
+	baseURL string,
+	apiKey string,
+	model string,
+	systemPrompt string,
+	userPrompt string,
+	imageDataURLs []string,
+	maxTokens int,
+) (string, string, error) {
+	cleanModel := strings.TrimPrefix(strings.TrimSpace(model), "models/")
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/models/" + cleanModel + ":generateContent"
+
+	parts := make([]map[string]any, 0, 1+len(imageDataURLs))
+	if strings.TrimSpace(userPrompt) != "" {
+		parts = append(parts, map[string]any{"text": userPrompt})
+	}
+	for _, imgURL := range imageDataURLs {
+		if mimeType, b64, ok := splitImageDataURL(imgURL); ok {
+			parts = append(parts, map[string]any{
+				"inlineData": map[string]any{
+					"mimeType": mimeType,
+					"data":     b64,
+				},
+			})
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, map[string]any{"text": "Continue."})
+	}
+
+	reqMap := map[string]any{
+		"contents": []map[string]any{
+			{"role": "user", "parts": parts},
+		},
+		"generationConfig": map[string]any{
+			"temperature":     0.2,
+			"maxOutputTokens": maxTokens,
+		},
+	}
+	if strings.TrimSpace(systemPrompt) != "" {
+		reqMap["systemInstruction"] = map[string]any{
+			"parts": []map[string]any{{"text": systemPrompt}},
+		}
+	}
+
+	rawReq, err := json.Marshal(reqMap)
+	if err != nil {
+		return "", "", fmt.Errorf("marshal Google Gemini request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
+	if err != nil {
+		return "", "", fmt.Errorf("build Google Gemini request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("call Google Gemini: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", "", fmt.Errorf("read Google Gemini response: %w", err)
+	}
+
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+		ModelVersion string `json:"modelVersion"`
+		Error        *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(bodyBytes, &parsed)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(bodyBytes))
+		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+			msg = parsed.Error.Message
+		}
+		if len(msg) > 240 {
+			msg = msg[:240] + "..."
+		}
+		return "", "", &providerAPIError{Provider: ProviderGoogle, StatusCode: resp.StatusCode, Message: msg}
+	}
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+		return "", "", &providerAPIError{Provider: ProviderGoogle, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+	}
+
+	var textParts []string
+	if len(parsed.Candidates) > 0 {
+		for _, p := range parsed.Candidates[0].Content.Parts {
+			if strings.TrimSpace(p.Text) != "" {
+				textParts = append(textParts, p.Text)
+			}
+		}
+	}
+	reply := strings.TrimSpace(strings.Join(textParts, "\n"))
+	if reply == "" {
+		return "", "", &providerAPIError{
+			Provider:   ProviderGoogle,
+			StatusCode: http.StatusBadGateway,
+			Message:    "google gemini returned an empty response",
+			Retryable:  true,
+		}
+	}
+	resolved := strings.TrimSpace(parsed.ModelVersion)
+	if resolved == "" {
+		resolved = cleanModel
+	}
+	return reply, resolved, nil
+}
+
+func callAnthropicClaude(
+	ctx context.Context,
+	httpClient *http.Client,
+	baseURL string,
+	apiKey string,
+	model string,
+	systemPrompt string,
+	userPrompt string,
+	imageDataURLs []string,
+	maxTokens int,
+) (string, string, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/messages"
+
+	contentBlocks := make([]map[string]any, 0, 1+len(imageDataURLs))
+	for _, imgURL := range imageDataURLs {
+		if mimeType, b64, ok := splitImageDataURL(imgURL); ok {
+			contentBlocks = append(contentBlocks, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": mimeType,
+					"data":       b64,
+				},
+			})
+		}
+	}
+	if strings.TrimSpace(userPrompt) != "" {
+		contentBlocks = append(contentBlocks, map[string]any{
+			"type": "text",
+			"text": userPrompt,
+		})
+	}
+	if len(contentBlocks) == 0 {
+		contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": "Continue."})
+	}
+	if maxTokens <= 0 {
+		maxTokens = 1024
+	}
+
+	reqMap := map[string]any{
+		"model":       model,
+		"max_tokens":  maxTokens,
+		"temperature": 0.2,
+		"messages": []map[string]any{
+			{"role": "user", "content": contentBlocks},
+		},
+	}
+	if strings.TrimSpace(systemPrompt) != "" {
+		reqMap["system"] = systemPrompt
+	}
+
+	rawReq, err := json.Marshal(reqMap)
+	if err != nil {
+		return "", "", fmt.Errorf("marshal Anthropic request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
+	if err != nil {
+		return "", "", fmt.Errorf("build Anthropic request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", AnthropicAPIVersion)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("call Anthropic: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", "", fmt.Errorf("read Anthropic response: %w", err)
+	}
+
+	var parsed struct {
+		Model   string `json:"model"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Error *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(bodyBytes, &parsed)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(bodyBytes))
+		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+			msg = parsed.Error.Message
+		}
+		if len(msg) > 240 {
+			msg = msg[:240] + "..."
+		}
+		return "", "", &providerAPIError{Provider: ProviderAnthropic, StatusCode: resp.StatusCode, Message: msg}
+	}
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+		return "", "", &providerAPIError{Provider: ProviderAnthropic, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+	}
+
+	var textParts []string
+	for _, block := range parsed.Content {
+		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+			textParts = append(textParts, block.Text)
+		}
+	}
+	reply := strings.TrimSpace(strings.Join(textParts, "\n"))
+	if reply == "" {
+		return "", "", &providerAPIError{
+			Provider:   ProviderAnthropic,
+			StatusCode: http.StatusBadGateway,
+			Message:    "anthropic claude returned an empty response",
+			Retryable:  true,
+		}
+	}
+	resolved := strings.TrimSpace(parsed.Model)
+	if resolved == "" {
+		resolved = model
+	}
+	return reply, resolved, nil
 }
 
 type openRouterModelsResponse struct {
@@ -345,6 +764,196 @@ func fetchOpenRouterFreeModels(
 		}
 		return strings.ToLower(out[i].ID) < strings.ToLower(out[j].ID)
 	})
+	return out, nil
+}
+
+func defaultProviderModelPresets(provider string) []models.AIFreeModelOption {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
+		return []models.AIFreeModelOption{
+			{ID: "gpt-4o-mini", Name: "GPT-4o mini (Fast & Vision)", ContextLength: 128000, Modality: "text+image->text"},
+			{ID: "gpt-4o", Name: "GPT-4o (High Accuracy + Vision)", ContextLength: 128000, Modality: "text+image->text"},
+			{ID: "gpt-4.1-mini", Name: "GPT-4.1 mini (1M Context + Vision)", ContextLength: 1000000, Modality: "text+image->text"},
+			{ID: "gpt-4.1", Name: "GPT-4.1 (Flagship + Vision)", ContextLength: 1000000, Modality: "text+image->text"},
+			{ID: "o4-mini", Name: "o4-mini (Reasoning + Vision)", ContextLength: 200000, Modality: "text+image->text"},
+		}
+	case ProviderGoogle:
+		return []models.AIFreeModelOption{
+			{ID: "gemini-2.5-flash", Name: "Gemini 2.5 Flash (Fast + Vision)", ContextLength: 1048576, Modality: "text+image->text"},
+			{ID: "gemini-2.5-pro", Name: "Gemini 2.5 Pro (Complex Invoices + Vision)", ContextLength: 1048576, Modality: "text+image->text"},
+			{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", ContextLength: 1048576, Modality: "text+image->text"},
+		}
+	case ProviderDeepSeek:
+		return []models.AIFreeModelOption{
+			{ID: "deepseek-chat", Name: "DeepSeek Chat (V3 — Text/Excel)", ContextLength: 65536, Modality: "text->text"},
+			{ID: "deepseek-reasoner", Name: "DeepSeek Reasoner (R1 — Text/Excel)", ContextLength: 65536, Modality: "text->text"},
+		}
+	case ProviderAnthropic:
+		return []models.AIFreeModelOption{
+			{ID: "claude-sonnet-4-20250514", Name: "Claude Sonnet 4 (Recommended + Vision)", ContextLength: 200000, Modality: "text+image->text"},
+			{ID: "claude-3-7-sonnet-latest", Name: "Claude 3.7 Sonnet (+ Vision)", ContextLength: 200000, Modality: "text+image->text"},
+			{ID: "claude-3-5-haiku-latest", Name: "Claude 3.5 Haiku (Fast)", ContextLength: 200000, Modality: "text+image->text"},
+		}
+	default:
+		return []models.AIFreeModelOption{
+			{ID: "openrouter/free", Name: "openrouter/free (Auto Free Router)", ContextLength: 200000, Modality: "text->text"},
+			{ID: "meta-llama/llama-3.3-70b-instruct:free", Name: "Llama 3.3 70B Instruct (:free)", ContextLength: 131072, Modality: "text->text"},
+			{ID: "qwen/qwen-2.5-72b-instruct:free", Name: "Qwen 2.5 72B Instruct (:free)", ContextLength: 32768, Modality: "text->text"},
+			{ID: "google/gemma-3-27b-it:free", Name: "Gemma 3 27B IT (:free)", ContextLength: 96000, Modality: "text+image->text"},
+		}
+	}
+}
+
+func fetchProviderModels(
+	ctx context.Context,
+	httpClient *http.Client,
+	provider string,
+	baseURL string,
+	apiKey string,
+) ([]models.AIFreeModelOption, error) {
+	normProvider := normalizeProvider(provider)
+	if normProvider == ProviderOpenRouter {
+		return fetchOpenRouterFreeModels(ctx, httpClient, baseURL)
+	}
+	if strings.TrimSpace(apiKey) == "" {
+		return nil, fmt.Errorf("%s API key is required to fetch live models (save key first or pick a preset)", providerDisplayName(normProvider))
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/models"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build %s models request: %w", providerDisplayName(normProvider), err)
+	}
+
+	switch normProvider {
+	case ProviderGoogle:
+		req.Header.Set("x-goog-api-key", apiKey)
+	case ProviderAnthropic:
+		req.Header.Set("x-api-key", apiKey)
+		req.Header.Set("anthropic-version", AnthropicAPIVersion)
+	default:
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s models: %w", providerDisplayName(normProvider), err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read %s models response: %w", providerDisplayName(normProvider), err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%s models API error (%d)", normProvider, resp.StatusCode)
+	}
+
+	if normProvider == ProviderGoogle {
+		var parsed struct {
+			Models []struct {
+				Name                       string   `json:"name"`
+				DisplayName                string   `json:"displayName"`
+				InputTokenLimit            int      `json:"inputTokenLimit"`
+				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+			} `json:"models"`
+		}
+		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+			return nil, fmt.Errorf("decode Google Gemini models: %w", err)
+		}
+		out := make([]models.AIFreeModelOption, 0, len(parsed.Models))
+		seen := map[string]bool{}
+		for _, m := range parsed.Models {
+			supportsGen := false
+			for _, meth := range m.SupportedGenerationMethods {
+				if meth == "generateContent" {
+					supportsGen = true
+					break
+				}
+			}
+			if !supportsGen {
+				continue
+			}
+			id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+			if id == "" || seen[id] || strings.Contains(strings.ToLower(id), "embedding") {
+				continue
+			}
+			seen[id] = true
+			name := strings.TrimSpace(m.DisplayName)
+			if name == "" {
+				name = id
+			}
+			out = append(out, models.AIFreeModelOption{
+				ID:            id,
+				Name:          name,
+				ContextLength: m.InputTokenLimit,
+				Modality:      "text+image->text",
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return strings.ToLower(out[i].ID) < strings.ToLower(out[j].ID)
+		})
+		if len(out) == 0 {
+			return defaultProviderModelPresets(normProvider), nil
+		}
+		return out, nil
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			Name        string `json:"name"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("decode %s models: %w", providerDisplayName(normProvider), err)
+	}
+
+	out := make([]models.AIFreeModelOption, 0, len(parsed.Data))
+	seen := map[string]bool{}
+	for _, item := range parsed.Data {
+		id := strings.TrimSpace(item.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		lower := strings.ToLower(id)
+		if normProvider == ProviderOpenAI {
+			isChat := (strings.HasPrefix(lower, "gpt-") || strings.HasPrefix(lower, "o1") || strings.HasPrefix(lower, "o3") || strings.HasPrefix(lower, "o4")) &&
+				!strings.Contains(lower, "audio") &&
+				!strings.Contains(lower, "realtime") &&
+				!strings.Contains(lower, "tts") &&
+				!strings.Contains(lower, "transcribe") &&
+				!strings.Contains(lower, "image") &&
+				!strings.Contains(lower, "search")
+			if !isChat {
+				continue
+			}
+		}
+		seen[id] = true
+		label := strings.TrimSpace(item.DisplayName)
+		if label == "" {
+			label = strings.TrimSpace(item.Name)
+		}
+		if label == "" {
+			label = id
+		}
+		modality := "text+image->text"
+		if normProvider == ProviderDeepSeek {
+			modality = "text->text"
+		}
+		out = append(out, models.AIFreeModelOption{
+			ID:       id,
+			Name:     label,
+			Modality: modality,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].ID) < strings.ToLower(out[j].ID)
+	})
+	if len(out) == 0 {
+		return defaultProviderModelPresets(normProvider), nil
+	}
 	return out, nil
 }
 

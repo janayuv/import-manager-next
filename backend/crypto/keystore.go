@@ -21,6 +21,10 @@ const (
 	GmailOAuthClientAccountPrefix = "ImportManager_GmailOAuthClient_v1_"
 	GmailOAuthTokensAccountPrefix = "ImportManager_GmailOAuthTokens_v1_"
 	OpenRouterAPIKeyAccount       = "ImportManager_OpenRouterApiKey_v1"
+	OpenAIAPIKeyAccount           = "ImportManager_OpenAIApiKey_v1"
+	GoogleGeminiAPIKeyAccount     = "ImportManager_GoogleGeminiApiKey_v1"
+	DeepSeekAPIKeyAccount         = "ImportManager_DeepSeekApiKey_v1"
+	AnthropicAPIKeyAccount        = "ImportManager_AnthropicApiKey_v1"
 )
 
 // ErrSecretNotFound is returned when a named secret is not present in the credential store.

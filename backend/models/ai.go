@@ -1,21 +1,24 @@
 package models
 
-// AISettings represents persisted OpenRouter AI integration settings and runtime quota status.
+// AISettings represents persisted AI integration settings and runtime quota status across supported providers.
 type AISettings struct {
-	Enabled             bool     `json:"enabled"`
-	PrimaryModel        string   `json:"primaryModel"`
-	FallbackModels      []string `json:"fallbackModels"`
-	DailyCallLimit      int      `json:"dailyCallLimit"`
-	RedactSensitiveData bool     `json:"redactSensitiveData"`
-	HasAPIKey           bool     `json:"hasApiKey"`
-	APIKeyHint          string   `json:"apiKeyHint"`
-	CallsUsedToday      int      `json:"callsUsedToday"`
-	QuotaDateUTC        string   `json:"quotaDateUtc"`
+	Enabled             bool              `json:"enabled"`
+	Provider            string            `json:"provider"`
+	PrimaryModel        string            `json:"primaryModel"`
+	FallbackModels      []string          `json:"fallbackModels"`
+	DailyCallLimit      int               `json:"dailyCallLimit"`
+	RedactSensitiveData bool              `json:"redactSensitiveData"`
+	HasAPIKey           bool              `json:"hasApiKey"`
+	APIKeyHint          string            `json:"apiKeyHint"`
+	ConfiguredProviders map[string]string `json:"configuredProviders,omitempty"`
+	CallsUsedToday      int               `json:"callsUsedToday"`
+	QuotaDateUTC        string            `json:"quotaDateUtc"`
 }
 
-// SaveAISettingsInput updates non-secret OpenRouter AI configuration in app_settings.
+// SaveAISettingsInput updates non-secret AI configuration in app_settings.
 type SaveAISettingsInput struct {
 	Enabled             bool     `json:"enabled"`
+	Provider            string   `json:"provider,omitempty"`
 	PrimaryModel        string   `json:"primaryModel"`
 	FallbackModels      []string `json:"fallbackModels"`
 	DailyCallLimit      int      `json:"dailyCallLimit"`
