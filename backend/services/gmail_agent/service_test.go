@@ -3321,3 +3321,178 @@ func TestExtractAndStage_ResolvesAlternatePartNumberFromExcelTable(t *testing.T)
 		t.Fatalf("expected line matched via alternate part 561327, got %+v", detail.Extracted.Lines)
 	}
 }
+
+func TestRecheckMastersWithOverrides_UpdatesEditedPartNumberAndResolvesMaster(t *testing.T) {
+	env := setupGmailEnv(t)
+	if _, err := env.db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-OVR', 'INZI Controls Co Limited', 'Korea', 'inzi@example.com', 1)`); err != nil {
+		t.Fatalf("seed supplier: %v", err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, is_active) VALUES ('ITM-OVR-1', '56275361', 'WTCA(Kappa 1.0 JD)', 'PCS', 'USD', 18.178, '84818090', 1)`); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+
+	seedTestStagedEmail(t, env.db, "EML-OVR-1", "gm-ovr-1", "Invoice ICK-OVR", "Body", "PENDING_AI", "ATT-OVR-1", "inv.xlsx")
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "INZI CONTROLS CO., LTD.",
+				InvoiceNumber: "ICK-OVR",
+				InvoiceDate:   "2026-09-15",
+				Currency:      "USD",
+				TotalValue:    1817.8,
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "WRONG-PN-99", Description: "WTCA", Unit: "PCS", Quantity: 100, UnitPrice: 18.178},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	})
+
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("ProcessPendingAIEmails: %v", err)
+	}
+	var propID string
+	if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = 'EML-OVR-1'`).Scan(&propID); err != nil {
+		t.Fatalf("query proposal: %v", err)
+	}
+
+	initial, err := env.svc.GetProposalDetail(propID)
+	if err != nil {
+		t.Fatalf("GetProposalDetail: %v", err)
+	}
+	if initial.Summary.ApprovalStatus != "NEEDS_MASTER_DATA" || !initial.MissingMasters.HasMissing {
+		t.Fatalf("expected NEEDS_MASTER_DATA initially, got %s / %+v", initial.Summary.ApprovalStatus, initial.MissingMasters)
+	}
+
+	updated, err := env.svc.RecheckMastersWithOverrides(propID, "SUP-OVR", []models.ApproveGmailInvoiceLineInput{
+		{
+			ItemID:     "",
+			PartNumber: "56275361",
+			Quantity:   100,
+			UnitPrice:  18.178,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RecheckMastersWithOverrides: %v", err)
+	}
+	if updated.Summary.ApprovalStatus != "PENDING_REVIEW" || updated.MissingMasters.HasMissing {
+		t.Fatalf("expected PENDING_REVIEW after override, got %s / %+v", updated.Summary.ApprovalStatus, updated.MissingMasters)
+	}
+	if len(updated.Extracted.Lines) != 1 || !updated.Extracted.Lines[0].Matched || updated.Extracted.Lines[0].ItemID != "ITM-OVR-1" || updated.Extracted.Lines[0].PartNumber != "56275361" {
+		t.Fatalf("expected line matched to ITM-OVR-1 / 56275361, got %+v", updated.Extracted.Lines)
+	}
+}
+
+func TestReAnalyzeProposalWithInstruction_PersistsAndForwardsInstructionThroughPrep(t *testing.T) {
+	env := setupGmailEnv(t)
+	if _, err := env.db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-INS', 'INZI Controls Co Limited', 'Korea', 'inzi@example.com', 1)`); err != nil {
+		t.Fatalf("seed supplier: %v", err)
+	}
+	seedTestStagedEmail(t, env.db, "EML-INS-1", "gm-ins-1", "Fwd: Excel Invoice", "Body", "PROCESSED", "ATT-INS-1", "invoice.xlsx")
+	if _, err := env.db.Exec(`UPDATE gmail_agent_attachments SET encrypted_payload = X'010203', prep_status = 'READY' WHERE id = 'ATT-INS-1'`); err != nil {
+		t.Fatalf("seed encrypted payload: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO gmail_agent_proposals (
+			id, email_id, proposal_action, doc_category, extracted_json, diff_json, missing_masters_json, approval_status, created_at, updated_at
+		) VALUES ('PRP-INS-1', 'EML-INS-1', 'CREATE_SHIPMENT', 'COMMERCIAL_INVOICE', '{}', '{}', '{}', 'NEEDS_MASTER_DATA', '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')`); err != nil {
+		t.Fatalf("seed proposal: %v", err)
+	}
+
+	var capturedInstruction string
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			capturedInstruction = in.CustomInstructions
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "INZI Controls Co Limited",
+				InvoiceNumber: "INV-INS-OK",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				TotalValue:    1500,
+				ModelUsed:     "openrouter/free",
+			}, nil
+		},
+	})
+
+	if _, err := env.svc.ReAnalyzeProposalWithInstruction("PRP-INS-1", "Currency is USD not KRW; ignore packing list totals"); err != nil {
+		t.Fatalf("ReAnalyzeProposalWithInstruction: %v", err)
+	}
+
+	detail, err := env.svc.SubmitPreparedEmail("EML-INS-1", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-INS-1", ExtractedText: "Invoice No: INV-INS-OK"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail: %v", err)
+	}
+	if capturedInstruction != "Currency is USD not KRW; ignore packing list totals" {
+		t.Fatalf("expected persisted instruction forwarded to AI extractor, got %q", capturedInstruction)
+	}
+	if detail.Extracted.InvoiceNumber != "INV-INS-OK" || detail.Extracted.Currency != "USD" {
+		t.Fatalf("unexpected extracted payload after instructed re-analyze: %+v", detail.Extracted)
+	}
+}
+
+func TestApproveProposal_ResolvesItemByEditedPartNumberWhenItemIDEmpty(t *testing.T) {
+	env := setupGmailEnv(t)
+	if _, err := env.db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-AP-PN', 'Acme Logistics', 'Korea', 'acme@example.com', 1)`); err != nil {
+		t.Fatalf("seed supplier: %v", err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, is_active) VALUES ('ITM-AP-PN', 'FIXED-PN-100', 'Valve Assembly', 'PCS', 'USD', 25.0, '84818090', 1)`); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+	seedTestStagedEmail(t, env.db, "EML-AP-PN", "gm-ap-pn", "Invoice", "Body", "PENDING_AI", "ATT-AP-PN", "inv.pdf")
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "Acme Logistics",
+				InvoiceNumber: "INV-AP-PN-1",
+				InvoiceDate:   "2026-12-03",
+				Currency:      "USD",
+				TotalValue:    250,
+				ShipmentMode:  "SEA",
+				ShipmentType:  "LCL",
+				Incoterm:      "CIF",
+				ModelUsed:     "openrouter/free",
+			}, nil
+		},
+	})
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("ProcessPendingAIEmails: %v", err)
+	}
+	var propID string
+	if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = 'EML-AP-PN'`).Scan(&propID); err != nil {
+		t.Fatalf("query proposal: %v", err)
+	}
+
+	switchSessionRole(t, env, "operator")
+	approved, err := env.svc.ApproveProposal(models.ApproveGmailProposalInput{
+		ProposalID:         propID,
+		SupplierID:         "SUP-AP-PN",
+		CreateDraftInvoice: true,
+		GoodsCategory:      "Components",
+		Incoterm:           "CIF",
+		ShipmentMode:       "SEA",
+		ShipmentType:       "LCL",
+		InvoiceNumber:      "INV-AP-PN-1",
+		InvoiceDate:        "2026-12-03",
+		Currency:           "USD",
+		InvoiceValue:       250,
+		InvoiceLines: []models.ApproveGmailInvoiceLineInput{
+			{
+				ItemID:     "", // intentionally blank after operator edited PartNumber directly before approve
+				PartNumber: "fixed-pn-100",
+				Quantity:   10,
+				UnitPrice:  25,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApproveProposal with empty ItemID + valid PartNumber failed: %v", err)
+	}
+	if approved.Summary.ApprovalStatus != "APPROVED" || approved.ApprovedInvoiceID == "" {
+		t.Fatalf("expected APPROVED with invoice ID, got status=%s inv=%q", approved.Summary.ApprovalStatus, approved.ApprovedInvoiceID)
+	}
+}

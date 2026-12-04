@@ -45,7 +45,9 @@ vi.mock('@/services/gmail-agent-service', () => ({
     getPendingCount: vi.fn(),
     recheckMasters: vi.fn(),
     recheckMastersWithSupplier: vi.fn(),
+    recheckMastersWithOverrides: vi.fn(),
     reAnalyzeProposal: vi.fn(),
+    reAnalyzeProposalWithInstruction: vi.fn(),
     approveProposal: vi.fn(),
     rejectProposal: vi.fn(),
     ignoreProposal: vi.fn(),
@@ -1528,7 +1530,7 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
 
     await waitFor(() => {
       expect((screen.getByLabelText('Invoice Value') as HTMLInputElement).value).toBe('47117.38');
-      expect(screen.getByText('56275361')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('56275361')).toBeInTheDocument();
     });
   });
 
@@ -1628,5 +1630,196 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
 
     expect(screen.getByText('Review Queue')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Hide Queue/i })).toBeInTheDocument();
+  });
+
+  it('edits extracted Part Number and calls recheckMastersWithOverrides on Recheck Masters', async () => {
+    const summary = makeSummary({
+      id: 'PRP-EDIT-PART-1',
+      approvalStatus: 'NEEDS_MASTER_DATA',
+      resolvedSupplierId: 'SUP-001',
+      hasMissingMasters: true,
+    });
+    const baseExtracted = makeDetail().extracted;
+    const initialLine = {
+      partNumber: 'WRONG-PART-99',
+      description: 'Actuator Assy',
+      unit: 'NOS',
+      quantity: 10,
+      unitPrice: 50,
+      itemId: 'OLD-ITEM',
+      hsnCode: '84818090',
+      matched: false,
+      dutyPercent: 7.5,
+      swsPercent: 10,
+      igstPercent: 18,
+      masterItemDescription: '',
+      masterUnit: '',
+      masterUnitPrice: 0,
+      priceDiverged: false,
+    };
+    const initialDetail = makeDetail({
+      summary,
+      extracted: {
+        ...baseExtracted,
+        supplierName: 'INZI CONTROLS CO.,LTD',
+        invoiceNumber: 'INV-PART-1',
+        currency: 'USD',
+        totalValue: 500,
+        containers: [],
+        lines: [initialLine],
+      },
+      missingMasters: {
+        hasMissing: true,
+        invoiceNumber: 'INV-PART-1',
+        missingSupplier: false,
+        missingSupplierName: '',
+        missingParts: [
+          { partNumber: 'WRONG-PART-99', description: 'Actuator Assy', invoiceNumber: 'INV-PART-1' },
+        ],
+        message: '1 part number unmatched',
+      },
+    });
+    const matchedDetail = makeDetail({
+      summary: { ...summary, approvalStatus: 'PENDING_REVIEW', hasMissingMasters: false },
+      extracted: {
+        ...initialDetail.extracted,
+        lines: [
+          {
+            ...initialLine,
+            partNumber: 'CORRECT-PART-01',
+            itemId: 'ITM-001',
+            matched: true,
+            masterItemDescription: 'Actuator Assy Master',
+            masterUnit: 'NOS',
+          },
+        ],
+      },
+      missingMasters: {
+        hasMissing: false,
+        invoiceNumber: 'INV-PART-1',
+        missingSupplier: false,
+        missingSupplierName: '',
+        missingParts: [],
+        message: '',
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValueOnce(initialDetail);
+    vi.mocked(gmailAgentService.recheckMastersWithOverrides).mockResolvedValueOnce(matchedDetail);
+
+    renderPage();
+
+    const partInput = (await screen.findByLabelText('Part Number line 1')) as HTMLInputElement;
+    expect(partInput.value).toBe('WRONG-PART-99');
+
+    fireEvent.change(partInput, { target: { value: 'CORRECT-PART-01' } });
+    const recheckButtons = screen.getAllByRole('button', { name: /Recheck Masters/i });
+    fireEvent.click(recheckButtons[recheckButtons.length - 1]!);
+
+    await waitFor(() => {
+      expect(gmailAgentService.recheckMastersWithOverrides).toHaveBeenCalledWith(
+        'PRP-EDIT-PART-1',
+        'SUP-001',
+        [
+          expect.objectContaining({
+            itemId: '',
+            partNumber: 'CORRECT-PART-01',
+            quantity: 10,
+            unitPrice: 50,
+          }),
+        ],
+      );
+    });
+
+    expect(await screen.findByText('Master Matched')).toBeInTheDocument();
+  });
+
+  it('sends operator custom instructions to reAnalyzeProposalWithInstruction when provided', async () => {
+    const summary = makeSummary({ id: 'PRP-INSTR-1', approvalStatus: 'PENDING_REVIEW' });
+    const baseExtracted = makeDetail().extracted;
+    const initialDetail = makeDetail({
+      summary,
+      extracted: {
+        ...baseExtracted,
+        supplierName: 'INZI CONTROLS',
+        invoiceNumber: 'INV-INSTR-1',
+        currency: 'KRW',
+        totalValue: 0,
+        containers: [],
+        lines: [],
+      },
+    });
+    const updatedDetail = makeDetail({
+      summary,
+      extracted: {
+        ...initialDetail.extracted,
+        currency: 'USD',
+        totalValue: 12345.67,
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValueOnce(initialDetail);
+    vi.mocked(gmailAgentService.reAnalyzeProposalWithInstruction).mockResolvedValueOnce(updatedDetail);
+
+    renderPage();
+
+    const instrInput = (await screen.findByLabelText('AI Re-Analyze Instructions')) as HTMLInputElement;
+    fireEvent.change(instrInput, { target: { value: '  Currency is USD not KRW  ' } });
+    fireEvent.click(screen.getByRole('button', { name: /Re-Analyze AI/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.reAnalyzeProposalWithInstruction).toHaveBeenCalledWith(
+        'PRP-INSTR-1',
+        'Currency is USD not KRW',
+      );
+    });
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Invoice Value') as HTMLInputElement).value).toBe('12345.67');
+    });
+  });
+
+  it('refreshes open proposal detail on gmail:proposals_updated unless action is reanalyze_queued', async () => {
+    const summary = makeSummary({ id: 'PRP-LIVE-1', approvalStatus: 'PENDING_REVIEW' });
+    const baseExtracted = makeDetail().extracted;
+    const firstDetail = makeDetail({
+      summary,
+      extracted: {
+        ...baseExtracted,
+        supplierName: 'INZI',
+        invoiceNumber: 'INV-LIVE-1',
+        currency: 'USD',
+        totalValue: 100,
+        containers: [],
+        lines: [],
+      },
+    });
+    const secondDetail = makeDetail({
+      summary,
+      extracted: {
+        ...firstDetail.extracted,
+        totalValue: 9999.5,
+      },
+    });
+
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail)
+      .mockResolvedValueOnce(firstDetail)
+      .mockResolvedValueOnce(secondDetail);
+
+    renderPage();
+
+    expect(((await screen.findByLabelText('Invoice Value')) as HTMLInputElement).value).toBe('100');
+
+    emitWailsEvent('gmail:proposals_updated', { proposalId: 'PRP-LIVE-1', action: 'reanalyze_queued' });
+    expect(gmailAgentService.getProposalDetail).toHaveBeenCalledTimes(1);
+
+    emitWailsEvent('gmail:proposals_updated', { proposalId: 'PRP-LIVE-1', action: 'reanalyzed' });
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Invoice Value') as HTMLInputElement).value).toBe('9999.5');
+    });
   });
 });

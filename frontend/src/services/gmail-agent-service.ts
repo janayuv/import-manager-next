@@ -80,8 +80,16 @@ export const gmailAgentService = {
     GmailAgentBindings.RecheckMasters(proposalId),
   recheckMastersWithSupplier: (proposalId: string, supplierId: string): Promise<GmailProposalDetail> =>
     GmailAgentBindings.RecheckMastersWithSupplier(proposalId, supplierId),
+  recheckMastersWithOverrides: (
+    proposalId: string,
+    supplierId: string,
+    editedLines: ApproveGmailInvoiceLineInput[]
+  ): Promise<GmailProposalDetail> =>
+    GmailAgentBindings.RecheckMastersWithOverrides(proposalId, supplierId, editedLines),
   reAnalyzeProposal: (proposalId: string): Promise<GmailProposalDetail> =>
     GmailAgentBindings.ReAnalyzeProposal(proposalId),
+  reAnalyzeProposalWithInstruction: (proposalId: string, instruction: string): Promise<GmailProposalDetail> =>
+    GmailAgentBindings.ReAnalyzeProposalWithInstruction(proposalId, instruction),
   approveProposal: (input: ApproveGmailProposalInput): Promise<GmailProposalDetail> =>
     GmailAgentBindings.ApproveProposal(input),
   rejectProposal: (proposalId: string, reason: string): Promise<GmailProposalDetail> =>

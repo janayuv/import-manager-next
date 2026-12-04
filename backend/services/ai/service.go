@@ -1890,6 +1890,16 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		promptBuilder.WriteString(fmt.Sprintf("\nAttachment %d (%s):\n%s\n", i+1, filename, attText))
 	}
 
+	customInstr := redact(strings.TrimSpace(in.CustomInstructions))
+	if len(customInstr) > 1500 {
+		customInstr = truncateUTF8(customInstr, 1500)
+	}
+	if customInstr != "" {
+		promptBuilder.WriteString("\nOperator Custom Instructions (FOLLOW STRICTLY):\n")
+		promptBuilder.WriteString(customInstr)
+		promptBuilder.WriteString("\n")
+	}
+
 	userPrompt := strings.TrimSpace(promptBuilder.String())
 	if userPrompt == "" {
 		userPrompt = "Extract logistics shipment, BL/AWB, container, and commercial invoice fields from the attached document image(s)."
@@ -2014,7 +2024,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		ModelUsed:     modelUsed,
 		Cached:        false,
 	}
-	reconcileLogisticsWithSpreadsheet(&res, det)
+	reconcileLogisticsWithSpreadsheet(&res, det, customInstr != "")
 	if res.TotalValue <= 0 {
 		recomputed := 0.0
 		for _, ln := range res.Lines {

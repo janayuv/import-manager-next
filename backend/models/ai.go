@@ -207,13 +207,14 @@ type AIExtractedLogisticsAttachment struct {
 
 // AIExtractedLogisticsInput bundles email metadata, body text, attachment text, and rendered page images for extraction.
 type AIExtractedLogisticsInput struct {
-	Subject       string                           `json:"subject"`
-	FromHeader    string                           `json:"fromHeader"`
-	ForwardedFrom string                           `json:"forwardedFrom"`
-	ReceivedAt    string                           `json:"receivedAt"`
-	BodyText      string                           `json:"bodyText"`
-	Attachments   []AIExtractedLogisticsAttachment `json:"attachments"`
-	ImageDataURLs []string                         `json:"imageDataUrls"`
+	Subject            string                           `json:"subject"`
+	FromHeader         string                           `json:"fromHeader"`
+	ForwardedFrom      string                           `json:"forwardedFrom"`
+	ReceivedAt         string                           `json:"receivedAt"`
+	BodyText           string                           `json:"bodyText"`
+	Attachments        []AIExtractedLogisticsAttachment `json:"attachments"`
+	ImageDataURLs      []string                         `json:"imageDataUrls"`
+	CustomInstructions string                           `json:"customInstructions,omitempty"`
 }
 
 // AIExtractedContainer represents a container number and size/type extracted from a logistics email or attachment.

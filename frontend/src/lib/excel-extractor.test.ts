@@ -336,4 +336,59 @@ ICI,465071,시화창고,73662.460284
     expect(res.formattedText.length).toBeLessThan(5000);
     expect(res.formattedText).not.toContain('1926005.4');
   });
+
+  it('does not duplicate merged slave cells or falsely split wide merged description columns', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Commercial Invoice');
+
+    ws.getCell('A1').value = 'SHIPPER';
+    ws.mergeCells('A1:B1');
+    ws.getCell('C1').value = 'ACME EXPORTS LTD.';
+    ws.mergeCells('C1:F1');
+
+    ws.getCell('A2').value = 'INVOICE NO.';
+    ws.mergeCells('A2:B2');
+    ws.getCell('C2').value = 'ACM-2026-88';
+    ws.mergeCells('C2:F2');
+
+    // Merge DESCRIPTION OF GOODS across 4 columns (B4:E4) and data rows too
+    ws.getCell('A4').value = 'NO.';
+    ws.getCell('B4').value = 'DESCRIPTION OF GOODS';
+    ws.mergeCells('B4:E4');
+    ws.getCell('F4').value = 'PART NO.';
+    ws.getCell('G4').value = 'QTY';
+    ws.getCell('H4').value = 'UNIT';
+    ws.getCell('I4').value = 'UNIT PRICE (USD)';
+    ws.getCell('J4').value = 'AMOUNT (USD)';
+
+    ws.getCell('A5').value = 1;
+    ws.getCell('B5').value = 'HYDRAULIC VALVE ASSEMBLY';
+    ws.mergeCells('B5:E5');
+    ws.getCell('F5').value = 'HV-9001';
+    ws.getCell('G5').value = 50;
+    ws.getCell('H5').value = 'PCS';
+    ws.getCell('I5').value = 22.5;
+    ws.getCell('J5').value = 1125;
+
+    ws.getCell('A6').value = 'TOTAL';
+    ws.mergeCells('A6:F6');
+    ws.getCell('J6').value = 1125;
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const res = await extractStructuredXlsx(new Uint8Array(buffer as ArrayBuffer));
+
+    expect(res.summary.supplierName).toBe('ACME EXPORTS LTD.');
+    expect(res.summary.invoiceNumber).toBe('ACM-2026-88');
+    expect(res.summary.currency).toBe('USD');
+    expect(res.summary.totalValue).toBe(1125);
+    expect(res.summary.lines).toHaveLength(1);
+    expect(res.summary.lines[0]).toMatchObject({
+      partNumber: 'HV-9001',
+      description: 'HYDRAULIC VALVE ASSEMBLY',
+      unit: 'PCS',
+      quantity: 50,
+      unitPrice: 22.5,
+      amount: 1125,
+    });
+  });
 });

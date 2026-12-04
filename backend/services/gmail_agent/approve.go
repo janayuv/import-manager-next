@@ -616,8 +616,9 @@ func validateApproveLinesTx(ctx context.Context, tx *sql.Tx, lines []models.Appr
 	out := make([]validatedApproveLine, 0, len(lines))
 	for i, ln := range lines {
 		itemID := strings.TrimSpace(ln.ItemID)
-		if itemID == "" {
-			return nil, gmailErr(fmt.Sprintf("line %d: itemId is required", i+1), nil)
+		partNo := strings.TrimSpace(ln.PartNumber)
+		if itemID == "" && partNo == "" {
+			return nil, gmailErr(fmt.Sprintf("line %d: itemId or partNumber is required", i+1), nil)
 		}
 		if ln.Quantity <= 0 {
 			return nil, gmailErr(fmt.Sprintf("line %d: quantity must be positive", i+1), nil)
@@ -627,18 +628,36 @@ func validateApproveLinesTx(ctx context.Context, tx *sql.Tx, lines []models.Appr
 		}
 
 		var item itemMasterMatch
-		err := tx.QueryRowContext(ctx, `
-			SELECT id, part_number, item_description, unit, unit_price, hsn_code,
-			       COALESCE(bcd, ''), COALESCE(sws, ''), COALESCE(igst, '')
-			FROM items
-			WHERE id = ? AND deleted_at IS NULL AND is_active = 1
-			LIMIT 1`, itemID,
-		).Scan(
-			&item.ID, &item.PartNumber, &item.Description, &item.Unit, &item.UnitPrice, &item.HSNCode,
-			&item.BCD, &item.SWS, &item.IGST,
-		)
+		var err error
+		if itemID != "" {
+			err = tx.QueryRowContext(ctx, `
+				SELECT id, part_number, item_description, unit, unit_price, hsn_code,
+				       COALESCE(bcd, ''), COALESCE(sws, ''), COALESCE(igst, '')
+				FROM items
+				WHERE id = ? AND deleted_at IS NULL AND is_active = 1
+				LIMIT 1`, itemID,
+			).Scan(
+				&item.ID, &item.PartNumber, &item.Description, &item.Unit, &item.UnitPrice, &item.HSNCode,
+				&item.BCD, &item.SWS, &item.IGST,
+			)
+		} else {
+			err = tx.QueryRowContext(ctx, `
+				SELECT id, part_number, item_description, unit, unit_price, hsn_code,
+				       COALESCE(bcd, ''), COALESCE(sws, ''), COALESCE(igst, '')
+				FROM items
+				WHERE LOWER(TRIM(part_number)) = LOWER(TRIM(?)) AND deleted_at IS NULL AND is_active = 1
+				LIMIT 1`, partNo,
+			).Scan(
+				&item.ID, &item.PartNumber, &item.Description, &item.Unit, &item.UnitPrice, &item.HSNCode,
+				&item.BCD, &item.SWS, &item.IGST,
+			)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, gmailErr(fmt.Sprintf("line %d: item %q not found or inactive in Item Master", i+1, itemID), nil)
+			ref := itemID
+			if ref == "" {
+				ref = partNo
+			}
+			return nil, gmailErr(fmt.Sprintf("line %d: item %q not found or inactive in Item Master", i+1, ref), nil)
 		}
 		if err != nil {
 			return nil, gmailErr(fmt.Sprintf("line %d: lookup item master", i+1), err)

@@ -442,9 +442,13 @@ export function GmailAgentPage() {
   const [proposals, setProposals] = React.useState<GmailProposalSummary[]>([]);
   const [loadingList, setLoadingList] = React.useState(true);
   const [selectedProposalId, setSelectedProposalId] = React.useState<string>('');
+  const selectedProposalIdRef = React.useRef<string>('');
+  selectedProposalIdRef.current = selectedProposalId;
   const [detail, setDetail] = React.useState<GmailProposalDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = React.useState(false);
   const [form, setForm] = React.useState<EditableProposalForm | null>(null);
+  const [linesEdited, setLinesEdited] = React.useState(false);
+  const [aiInstruction, setAiInstruction] = React.useState('');
 
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [lookupOptions, setLookupOptions] = React.useState<Record<string, LookupOption[]>>({});
@@ -534,6 +538,7 @@ export function GmailAgentPage() {
       const next = await gmailAgentService.getProposalDetail(proposalId);
       setDetail(next);
       setForm(buildInitialForm(next));
+      setLinesEdited(false);
       setPreviewAttachment(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -566,13 +571,27 @@ export function GmailAgentPage() {
   }, [queueFilter, loadProposals]);
 
   React.useEffect(() => {
+    setAiInstruction('');
+    setLinesEdited(false);
     void loadDetail(selectedProposalId);
   }, [selectedProposalId, loadDetail]);
 
   React.useEffect(() => {
-    const offProposals = Events.On('gmail:proposals_updated', () => {
+    const offProposals = Events.On('gmail:proposals_updated', (ev) => {
       void loadHeaderAndCounts();
       void loadProposals(queueFilter, true);
+      const rawData = (ev as { data?: unknown } | undefined)?.data ?? ev;
+      const payload = (Array.isArray(rawData) ? rawData[0] : rawData) as
+        | { proposalId?: string; action?: string }
+        | undefined;
+      const activeId = selectedProposalIdRef.current;
+      if (
+        activeId &&
+        payload?.action !== 'reanalyze_queued' &&
+        (!payload?.proposalId || payload.proposalId === activeId)
+      ) {
+        void loadDetail(activeId);
+      }
     });
     const offSync = Events.On('gmail:sync_updated', () => {
       void loadHeaderAndCounts();
@@ -582,7 +601,7 @@ export function GmailAgentPage() {
       offProposals();
       offSync();
     };
-  }, [queueFilter, loadHeaderAndCounts, loadProposals]);
+  }, [queueFilter, loadHeaderAndCounts, loadProposals, loadDetail]);
 
   // Poll OAuth status while browser sign-in flow is pending inside Settings drawer
   React.useEffect(() => {
@@ -749,12 +768,40 @@ export function GmailAgentPage() {
     setRechecking(true);
     try {
       const selectedSupplierId = (form?.supplierId ?? '').trim();
-      const updated =
-        selectedSupplierId && typeof gmailAgentService.recheckMastersWithSupplier === 'function'
-          ? await gmailAgentService.recheckMastersWithSupplier(detail.summary.id, selectedSupplierId)
-          : await gmailAgentService.recheckMasters(detail.summary.id);
+      let updated: GmailProposalDetail;
+      if (
+        linesEdited &&
+        form &&
+        typeof gmailAgentService.recheckMastersWithOverrides === 'function'
+      ) {
+        const editedLines: ApproveGmailInvoiceLineInput[] = form.lines.map((ln) => ({
+          itemId: ln.itemId || '',
+          partNumber: ln.partNumber.trim(),
+          description: ln.masterItemDescription || ln.description,
+          unit: ln.masterUnit || ln.unit,
+          quantity: Number(ln.quantity) || 0,
+          unitPrice: Number(ln.unitPrice) || 0,
+          containerNumber: ln.containerNumber || '',
+        }));
+        updated = await gmailAgentService.recheckMastersWithOverrides(
+          detail.summary.id,
+          selectedSupplierId,
+          editedLines,
+        );
+      } else if (
+        selectedSupplierId &&
+        typeof gmailAgentService.recheckMastersWithSupplier === 'function'
+      ) {
+        updated = await gmailAgentService.recheckMastersWithSupplier(
+          detail.summary.id,
+          selectedSupplierId,
+        );
+      } else {
+        updated = await gmailAgentService.recheckMasters(detail.summary.id);
+      }
       setDetail(updated);
       setForm(buildInitialForm(updated));
+      setLinesEdited(false);
       await Promise.all([loadHeaderAndCounts(), loadProposals(queueFilter, true)]);
       if (updated.missingMasters.hasMissing) {
         toast.warning('Some masters are still missing.');
@@ -772,9 +819,14 @@ export function GmailAgentPage() {
     if (!detail || !canWrite || isTerminalProposal) return;
     setReanalyzing(true);
     try {
-      const updated = await gmailAgentService.reAnalyzeProposal(detail.summary.id);
+      const trimmedInstruction = aiInstruction.trim();
+      const updated =
+        trimmedInstruction && typeof gmailAgentService.reAnalyzeProposalWithInstruction === 'function'
+          ? await gmailAgentService.reAnalyzeProposalWithInstruction(detail.summary.id, trimmedInstruction)
+          : await gmailAgentService.reAnalyzeProposal(detail.summary.id);
       setDetail(updated);
       setForm(buildInitialForm(updated));
+      setLinesEdited(false);
       await Promise.all([loadHeaderAndCounts(), loadProposals(queueFilter, true)]);
       if (updated.attachments?.some((a) => a.prepStatus === 'PENDING')) {
         toast.info('Re-extracting attachments & AI details...');
@@ -794,7 +846,7 @@ export function GmailAgentPage() {
     try {
       const invoiceLines: ApproveGmailInvoiceLineInput[] = form.lines.map((ln) => ({
         itemId: ln.itemId || '',
-        partNumber: ln.partNumber,
+        partNumber: ln.partNumber.trim(),
         description: ln.masterItemDescription || ln.description,
         unit: ln.masterUnit || ln.unit,
         quantity: Number(ln.quantity) || 0,
@@ -836,6 +888,7 @@ export function GmailAgentPage() {
 
       setDetail(updated);
       setForm(buildInitialForm(updated));
+      setLinesEdited(false);
       toast.success(
         updated.approvedInvoiceId
           ? `Approved! Shipment ${updated.approvedShipmentId} & Draft Invoice ${updated.approvedInvoiceId} saved.`
@@ -1912,9 +1965,42 @@ export function GmailAgentPage() {
                           {form.lines.map((ln, idx) => {
                             const lineTotal = (Number(ln.quantity) || 0) * (Number(ln.unitPrice) || 0);
                             return (
-                              <TableRow key={`${ln.partNumber}-${idx}`}>
+                              <TableRow key={idx}>
                                 <TableCell>
-                                  <div className="font-mono text-xs font-medium">{ln.partNumber}</div>
+                                  <Input
+                                    aria-label={`Part Number line ${idx + 1}`}
+                                    placeholder="Part No"
+                                    disabled={isReadOnlyForm}
+                                    value={ln.partNumber}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setLinesEdited(true);
+                                      setForm((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              lines: prev.lines.map((row, i) =>
+                                                i === idx
+                                                  ? {
+                                                      ...row,
+                                                      partNumber: val,
+                                                      matched: false,
+                                                      itemId: '',
+                                                      hsnCode: '',
+                                                      masterItemDescription: '',
+                                                      masterUnit: '',
+                                                      dutyPercent: 0,
+                                                      swsPercent: 0,
+                                                      igstPercent: 0,
+                                                    }
+                                                  : row,
+                                              ),
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className="h-8 min-w-[130px] font-mono text-xs"
+                                  />
                                   <Badge
                                     variant={ln.matched ? 'secondary' : 'destructive'}
                                     className="mt-1 text-[10px]"
@@ -2155,68 +2241,89 @@ export function GmailAgentPage() {
               </Card>
 
               {/* Footer Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3 shadow-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canWrite || isTerminalProposal || ignoring}
-                    onClick={() => void handleIgnore()}
-                  >
-                    {ignoring && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Ignore
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canWrite || isTerminalProposal}
-                    onClick={() => setRejectOpen(true)}
-                  >
-                    <XCircle className="h-3.5 w-3.5 text-destructive" />
-                    Reject
-                  </Button>
-                </div>
+              <div className="space-y-3 rounded-lg border border-border bg-card p-3 shadow-xs">
+                {!isTerminalProposal && (
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                    <Label
+                      htmlFor="ai-reanalyze-instruction"
+                      className="whitespace-nowrap text-xs font-medium text-muted-foreground"
+                    >
+                      AI Instructions (optional)
+                    </Label>
+                    <Input
+                      id="ai-reanalyze-instruction"
+                      aria-label="AI Re-Analyze Instructions"
+                      placeholder="e.g. Currency is USD not KRW, extract part numbers from column B, ignore freight charges"
+                      disabled={!canWrite || reanalyzing}
+                      value={aiInstruction}
+                      onChange={(e) => setAiInstruction(e.target.value)}
+                      className="h-8 flex-1 text-xs"
+                    />
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canWrite || isTerminalProposal || ignoring}
+                      onClick={() => void handleIgnore()}
+                    >
+                      {ignoring && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Ignore
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canWrite || isTerminalProposal}
+                      onClick={() => setRejectOpen(true)}
+                    >
+                      <XCircle className="h-3.5 w-3.5 text-destructive" />
+                      Reject
+                    </Button>
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canWrite || isTerminalProposal || reanalyzing}
-                    onClick={() => void handleReAnalyze()}
-                  >
-                    {reanalyzing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                    Re-Analyze AI
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!canWrite || isTerminalProposal || rechecking}
-                    onClick={() => void handleRecheckMasters()}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${rechecking ? 'animate-spin' : ''}`} />
-                    Recheck Masters
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={approveDisabled}
-                    onClick={() => void handleApprove()}
-                  >
-                    {approving ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    Verify &amp; Approve
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canWrite || isTerminalProposal || reanalyzing}
+                      onClick={() => void handleReAnalyze()}
+                    >
+                      {reanalyzing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      Re-Analyze AI
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!canWrite || isTerminalProposal || rechecking}
+                      onClick={() => void handleRecheckMasters()}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${rechecking ? 'animate-spin' : ''}`} />
+                      Recheck Masters
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={approveDisabled}
+                      onClick={() => void handleApprove()}
+                    >
+                      {approving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      Verify &amp; Approve
+                    </Button>
+                  </div>
                 </div>
               </div>
             </>

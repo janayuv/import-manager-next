@@ -141,11 +141,29 @@ export function ReAnalyzeProposal(proposalID: string): $CancellablePromise<model
 }
 
 /**
+ * ReAnalyzeProposalWithInstruction persists an optional operator instruction and triggers AI re-analysis.
+ */
+export function ReAnalyzeProposalWithInstruction(proposalID: string, instruction: string): $CancellablePromise<models$0.GmailProposalDetail> {
+    return $Call.ByID(0, proposalID, instruction).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
  * fields from item_master and transitioning NEEDS_MASTER_DATA -> PENDING_REVIEW once all masters exist.
  */
 export function RecheckMasters(proposalID: string): $CancellablePromise<models$0.GmailProposalDetail> {
     return $Call.ByID(871569840, proposalID).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * RecheckMastersWithOverrides re-validates Supplier and Item Master lookups using edited proposal lines.
+ */
+export function RecheckMastersWithOverrides(proposalID: string, supplierID: string, editedLines: models$0.ApproveGmailInvoiceLineInput[]): $CancellablePromise<models$0.GmailProposalDetail> {
+    return $Call.ByID(0, proposalID, supplierID, editedLines).then(($result: any) => {
         return $$createType0($result);
     });
 }

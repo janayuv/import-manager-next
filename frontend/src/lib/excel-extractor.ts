@@ -493,7 +493,7 @@ interface WorksheetLike {
         eachCell: (
           opts: { includeEmpty: boolean },
           cellCb: (
-            cell: { text?: string; value?: unknown; numFmt?: string; isMerged?: boolean },
+            cell: { text?: string; value?: unknown; numFmt?: string; isMerged?: boolean; master?: unknown },
             colNumber: number,
           ) => void,
         ) => void;
@@ -528,6 +528,16 @@ function buildWorksheetGrid(ws: WorksheetLike): RawWorksheetGrid {
     row.eachCell({ includeEmpty: true }, (rawCell, colNumber) => {
       if (ws.getColumn?.(colNumber)?.hidden === true) return;
       if (colNumber > maxOrigCol) maxOrigCol = colNumber;
+
+      // ExcelJS repeats the master cell's value/text on every slave cell of a merged range;
+      // clear slave cells so merged headers/descriptions aren't duplicated across columns.
+      if (rawCell.isMerged === true && rawCell.master !== undefined && rawCell.master !== rawCell) {
+        colMap.set(colNumber, {
+          cell: { text: '', num: null, numFmt: '', isDate: false },
+          formula: '',
+        });
+        return;
+      }
 
       const numFmt = typeof rawCell.numFmt === 'string' ? rawCell.numFmt : '';
       const fallbackText = typeof rawCell.text === 'string' ? rawCell.text : '';

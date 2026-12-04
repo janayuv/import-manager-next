@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/janayuv/import-manager-next/backend/models"
@@ -185,5 +186,114 @@ func TestExtractCommercialInvoice_ReconcilesRawCSVAndSpreadsheet(t *testing.T) {
 	}
 	if res.FormattedPasteText == "" {
 		t.Fatalf("expected FormattedPasteText populated after reconciliation")
+	}
+}
+
+func TestExtractLogisticsEmail_CustomInstructionsInPromptCacheAndReconciliation(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	var seenBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBodies = append(seenBodies, string(raw))
+		callIdx := len(seenBodies)
+
+		currency := "KRW"
+		partNo := "PN-AI-1"
+		if callIdx >= 2 {
+			currency = "EUR"
+			partNo = "PN-CUST-2"
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"docCategory":   "COMMERCIAL_INVOICE",
+			"supplierName":  "INZI CONTROLS CO., LTD.",
+			"goodsCategory": "Components",
+			"incoterm":      "CIF",
+			"shipmentMode":  "SEA",
+			"shipmentType":  "LCL",
+			"status":        "in-transit",
+			"invoiceNumber": "INV-INSTR-99",
+			"invoiceDate":   "2026-09-15",
+			"currency":      currency,
+			"totalValue":    2500,
+			"lines": []map[string]any{
+				{
+					"partNumber":  partNo,
+					"description": "Valve Assy",
+					"unit":        "PCS",
+					"quantity":    10,
+					"unitPrice":   250,
+				},
+			},
+			"confidence": "HIGH",
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "openrouter/free",
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": string(payload)}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	rt.AI.BaseURL = srv.URL
+	if _, err := rt.AI.SaveAPIKey("sk-or-v1-testkey123456abcdef"); err != nil {
+		t.Fatalf("SaveAPIKey failed: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:             true,
+		PrimaryModel:        "openrouter/free",
+		DailyCallLimit:      25,
+		RedactSensitiveData: true,
+	}); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	structuredExcelText := `[Workbook Summary (Extracted)]
+Currency: USD
+Total Value: 2500
+
+[Sheet: Invoice]
+| No. | Part No. | Description | Unit | Qty | Unit Price (USD) | Amount (USD) |
+|---|---|---|---|---|---|---|
+| 1 | 56132711 | Valve Assy | PCS | 10 | 250 | 2500 |`
+
+	baseIn := models.AIExtractedLogisticsInput{
+		Subject: "Invoice INV-INSTR-99",
+		Attachments: []models.AIExtractedLogisticsAttachment{
+			{
+				Filename:      "invoice.xlsx",
+				MimeType:      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+				ExtractedText: structuredExcelText,
+			},
+		},
+	}
+
+	// First call without custom instructions populates cache and reconciles Currency->USD, PartNumber->56132711.
+	firstRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), baseIn)
+	if err != nil {
+		t.Fatalf("first ExtractLogisticsEmail failed: %v", err)
+	}
+	if firstRes.Currency != "USD" || len(firstRes.Lines) != 1 || firstRes.Lines[0].PartNumber != "56132711" {
+		t.Fatalf("expected uninstructed call to reconcile to USD/56132711, got %+v", firstRes)
+	}
+
+	// Second call WITH custom instructions must bust the cache, include instructions in prompt,
+	// and preserve explicit instructed AI values (EUR and PN-CUST-2) instead of overwriting them with USD/56132711.
+	instrIn := baseIn
+	instrIn.CustomInstructions = "Currency is EUR, not USD, and use part number PN-CUST-2"
+	secondRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), instrIn)
+	if err != nil {
+		t.Fatalf("second ExtractLogisticsEmail failed: %v", err)
+	}
+	if len(seenBodies) != 2 {
+		t.Fatalf("expected custom instructions to bypass cache (2 HTTP requests), got %d", len(seenBodies))
+	}
+	if !strings.Contains(seenBodies[1], "Operator Custom Instructions (FOLLOW STRICTLY):") ||
+		!strings.Contains(seenBodies[1], "Currency is EUR, not USD, and use part number PN-CUST-2") {
+		t.Fatalf("expected custom instructions in second prompt body, got: %s", seenBodies[1])
+	}
+	if secondRes.Currency != "EUR" || len(secondRes.Lines) != 1 || secondRes.Lines[0].PartNumber != "PN-CUST-2" {
+		t.Fatalf("expected custom-instructed AI values preserved (EUR / PN-CUST-2), got currency=%q lines=%+v", secondRes.Currency, secondRes.Lines)
 	}
 }

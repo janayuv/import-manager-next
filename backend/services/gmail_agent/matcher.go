@@ -384,18 +384,29 @@ func ensureExistingProposalProcessed(ctx context.Context, db *sql.DB, emailID st
 // RecheckMasters re-validates Supplier and Item Master lookups for a staged proposal, updating HSN/duty preview
 // fields from item_master and transitioning NEEDS_MASTER_DATA -> PENDING_REVIEW once all masters exist.
 func (s *Service) RecheckMasters(proposalID string) (models.GmailProposalDetail, error) {
-	return s.recheckMastersInternal(proposalID, "")
+	return s.recheckMastersInternal(proposalID, "", nil)
 }
 
 // RecheckMastersWithSupplier links an operator-selected active Supplier Master (when non-empty) and re-validates
 // Supplier and Item Master lookups for a staged proposal.
 func (s *Service) RecheckMastersWithSupplier(proposalID, supplierID string) (models.GmailProposalDetail, error) {
-	return s.recheckMastersInternal(proposalID, supplierID)
+	return s.recheckMastersInternal(proposalID, supplierID, nil)
+}
+
+// RecheckMastersWithOverrides applies operator-edited line items (such as modified Part Numbers) and selected supplier,
+// then re-validates Supplier and Item Master lookups for a staged proposal.
+func (s *Service) RecheckMastersWithOverrides(proposalID, supplierID string, editedLines []models.ApproveGmailInvoiceLineInput) (models.GmailProposalDetail, error) {
+	return s.recheckMastersInternal(proposalID, supplierID, editedLines)
 }
 
 // ReAnalyzeProposal resets a non-approved staged email so attachment prep and/or OpenRouter AI extraction
 // can run again from scratch while preserving the existing proposal ID.
 func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDetail, error) {
+	return s.ReAnalyzeProposalWithInstruction(proposalID, "")
+}
+
+// ReAnalyzeProposalWithInstruction saves optional operator instructions for this email and resets it for fresh AI extraction.
+func (s *Service) ReAnalyzeProposalWithInstruction(proposalID, instruction string) (models.GmailProposalDetail, error) {
 	sess, err := s.security.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return models.GmailProposalDetail{}, err
@@ -437,6 +448,10 @@ func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDeta
 		return models.GmailProposalDetail{}, gmailErr("AI extraction is already in progress for this email", nil)
 	}
 	defer s.releaseEmailAI(emailID)
+
+	if err := saveEmailAIInstruction(ctx, db, emailID, instruction); err != nil {
+		return models.GmailProposalDetail{}, gmailErr("persist AI instruction", err)
+	}
 
 	var binaryCount int
 	if err := db.QueryRowContext(ctx, `
@@ -516,7 +531,7 @@ func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDeta
 	return detail, nil
 }
 
-func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string) (models.GmailProposalDetail, error) {
+func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string, editedLines []models.ApproveGmailInvoiceLineInput) (models.GmailProposalDetail, error) {
 	sess, err := s.security.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return models.GmailProposalDetail{}, err
@@ -581,6 +596,10 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string)
 		}
 	}
 	extracted.DocCategory = normalizeDocCategory(extracted.DocCategory, docCategory)
+
+	if len(editedLines) > 0 {
+		extracted.Lines = applyEditedLinesToPayload(extracted.Lines, editedLines)
+	}
 
 	preSupplierID, _, err := resolveSupplierMaster(ctx, db, extracted.SupplierName, effectivePreferredSupplierID)
 	if err != nil {
@@ -747,14 +766,17 @@ func (s *Service) extractAndStageProposal(
 	}
 	_ = attRows.Close()
 
+	customInstruction := loadEmailAIInstruction(ctx, db, emailID)
+
 	aiRes, err := extractor.ExtractLogisticsEmail(ctx, models.AIExtractedLogisticsInput{
-		Subject:       subject,
-		FromHeader:    fromHeader,
-		ForwardedFrom: forwardedFrom,
-		ReceivedAt:    receivedAt,
-		BodyText:      bodyText,
-		Attachments:   aiAtts,
-		ImageDataURLs: imageDataURLs,
+		Subject:            subject,
+		FromHeader:         fromHeader,
+		ForwardedFrom:      forwardedFrom,
+		ReceivedAt:         receivedAt,
+		BodyText:           bodyText,
+		Attachments:        aiAtts,
+		ImageDataURLs:      imageDataURLs,
+		CustomInstructions: customInstruction,
 	})
 	if err != nil {
 		return models.GmailProposalDetail{}, gmailErr("AI logistics extraction failed", err)
@@ -1951,6 +1973,67 @@ func tokenPrefixMatch(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func emailAIInstructionKey(emailID string) string {
+	return "gmail_ai_instruction_" + strings.TrimSpace(emailID)
+}
+
+func saveEmailAIInstruction(ctx context.Context, db *sql.DB, emailID, instruction string) error {
+	key := emailAIInstructionKey(emailID)
+	trimmed := strings.TrimSpace(instruction)
+	if trimmed == "" {
+		_, err := db.ExecContext(ctx, `DELETE FROM app_settings WHERE key = ?`, key)
+		return err
+	}
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value, updated_at)
+		VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, trimmed,
+	)
+	return err
+}
+
+func loadEmailAIInstruction(ctx context.Context, db *sql.DB, emailID string) string {
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, emailAIInstructionKey(emailID)).Scan(&raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func applyEditedLinesToPayload(existing []models.GmailExtractedLine, edited []models.ApproveGmailInvoiceLineInput) []models.GmailExtractedLine {
+	out := make([]models.GmailExtractedLine, 0, len(edited))
+	for i, ed := range edited {
+		pn := strings.TrimSpace(ed.PartNumber)
+		desc := strings.TrimSpace(ed.Description)
+		unit := strings.TrimSpace(ed.Unit)
+		if i < len(existing) {
+			if desc == "" {
+				desc = existing[i].Description
+			}
+			if unit == "" {
+				unit = existing[i].Unit
+			}
+		}
+		if unit == "" {
+			unit = "NOS"
+		}
+		if pn == "" && desc == "" {
+			continue
+		}
+		out = append(out, models.GmailExtractedLine{
+			PartNumber:      pn,
+			Description:     desc,
+			Unit:            unit,
+			Quantity:        ed.Quantity,
+			UnitPrice:       ed.UnitPrice,
+			ContainerNumber: strings.TrimSpace(ed.ContainerNumber),
+		})
+	}
+	return out
 }
 
 func attachmentExtractedTexts(atts []models.AIExtractedLogisticsAttachment) []string {

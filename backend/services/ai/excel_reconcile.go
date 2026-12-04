@@ -517,6 +517,7 @@ func normalizeKey(s string) string {
 func reconcileLogisticsWithSpreadsheet(
 	res *models.AIExtractedLogisticsResult,
 	det deterministicSpreadsheetData,
+	hasCustomInstructions bool,
 ) {
 	if res == nil {
 		return
@@ -531,7 +532,7 @@ func reconcileLogisticsWithSpreadsheet(
 	if res.InvoiceDate == "" && det.InvoiceDate != "" {
 		res.InvoiceDate = det.InvoiceDate
 	}
-	if det.Currency != "" && (res.Currency == "" || det.CurrencyExplicit) {
+	if det.Currency != "" && (res.Currency == "" || (!hasCustomInstructions && det.CurrencyExplicit)) {
 		res.Currency = det.Currency
 	}
 	if res.Incoterm == "" && det.Incoterm != "" {
@@ -565,7 +566,7 @@ func reconcileLogisticsWithSpreadsheet(
 		res.Containers = det.Containers
 	}
 
-	if len(det.Lines) > 0 {
+	if len(det.Lines) > 0 && (!hasCustomInstructions || len(res.Lines) == 0) {
 		reconciledLines := reconcileLineSlices(res.Lines, det.Lines)
 		res.Lines = reconciledLines
 

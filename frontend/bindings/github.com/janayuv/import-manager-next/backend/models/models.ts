@@ -449,6 +449,7 @@ export class AIExtractedLogisticsInput {
     "bodyText": string;
     "attachments": AIExtractedLogisticsAttachment[];
     "imageDataUrls": string[];
+    "customInstructions"?: string;
 
     /** Creates a new AIExtractedLogisticsInput instance. */
     constructor($$source: Partial<AIExtractedLogisticsInput> = {}) {
