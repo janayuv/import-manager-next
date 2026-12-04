@@ -60,6 +60,7 @@ describe('OpenRouter AI UI integrations', () => {
   it('renders OpenRouter settings card, saves API key, and tests connection', async () => {
     const baseSettings = {
       enabled: false,
+      provider: 'openrouter',
       primaryModel: 'openrouter/free',
       fallbackModels: ['meta-llama/llama-3.3-70b-instruct:free'],
       dailyCallLimit: 45,

@@ -967,18 +967,18 @@ export class AIParsedExpenseLine {
 }
 
 /**
- * AISettings represents persisted OpenRouter AI integration settings and runtime quota status.
+ * AISettings represents persisted AI integration settings and runtime quota status across supported providers.
  */
 export class AISettings {
     "enabled": boolean;
-    "provider"?: string;
+    "provider": string;
     "primaryModel": string;
     "fallbackModels": string[];
     "dailyCallLimit": number;
     "redactSensitiveData": boolean;
     "hasApiKey": boolean;
     "apiKeyHint": string;
-    "configuredProviders"?: { [key: string]: string };
+    "configuredProviders"?: { [_ in string]?: string };
     "callsUsedToday": number;
     "quotaDateUtc": string;
 
@@ -986,6 +986,9 @@ export class AISettings {
     constructor($$source: Partial<AISettings> = {}) {
         if (!("enabled" in $$source)) {
             this["enabled"] = false;
+        }
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
         }
         if (!("primaryModel" in $$source)) {
             this["primaryModel"] = "";
@@ -1019,10 +1022,14 @@ export class AISettings {
      * Creates a new AISettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AISettings {
-        const $$createField2_0 = $$createType5;
+        const $$createField3_0 = $$createType5;
+        const $$createField8_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("fallbackModels" in $$parsedSource) {
-            $$parsedSource["fallbackModels"] = $$createField2_0($$parsedSource["fallbackModels"]);
+            $$parsedSource["fallbackModels"] = $$createField3_0($$parsedSource["fallbackModels"]);
+        }
+        if ("configuredProviders" in $$parsedSource) {
+            $$parsedSource["configuredProviders"] = $$createField8_0($$parsedSource["configuredProviders"]);
         }
         return new AISettings($$parsedSource as Partial<AISettings>);
     }
@@ -14675,7 +14682,7 @@ export class RuleVersionSummary {
 }
 
 /**
- * SaveAISettingsInput updates non-secret OpenRouter AI configuration in app_settings.
+ * SaveAISettingsInput updates non-secret AI configuration in app_settings.
  */
 export class SaveAISettingsInput {
     "enabled": boolean;
@@ -14710,10 +14717,10 @@ export class SaveAISettingsInput {
      * Creates a new SaveAISettingsInput instance from a string or object.
      */
     static createFrom($$source: any = {}): SaveAISettingsInput {
-        const $$createField2_0 = $$createType5;
+        const $$createField3_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("fallbackModels" in $$parsedSource) {
-            $$parsedSource["fallbackModels"] = $$createField2_0($$parsedSource["fallbackModels"]);
+            $$parsedSource["fallbackModels"] = $$createField3_0($$parsedSource["fallbackModels"]);
         }
         return new SaveAISettingsInput($$parsedSource as Partial<SaveAISettingsInput>);
     }
