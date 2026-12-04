@@ -447,6 +447,7 @@ func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDeta
 		  AND (
 			LOWER(filename) LIKE '%.pdf'
 			OR LOWER(filename) LIKE '%.xlsx'
+			OR LOWER(filename) LIKE '%.xlsm'
 			OR LOWER(filename) LIKE '%.png'
 			OR LOWER(filename) LIKE '%.jpg'
 			OR LOWER(filename) LIKE '%.jpeg'
@@ -467,6 +468,7 @@ func (s *Service) ReAnalyzeProposal(proposalID string) (models.GmailProposalDeta
 				  AND (
 					LOWER(filename) LIKE '%.pdf'
 					OR LOWER(filename) LIKE '%.xlsx'
+					OR LOWER(filename) LIKE '%.xlsm'
 					OR LOWER(filename) LIKE '%.png'
 					OR LOWER(filename) LIKE '%.jpg'
 					OR LOWER(filename) LIKE '%.jpeg'
@@ -615,6 +617,8 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string)
 			return models.GmailProposalDetail{}, gmailErr("build shipment diff", err)
 		}
 	}
+
+	resolveAlternatePartNumbersFromAttachments(ctx, db, emailID, &extracted)
 
 	resolvedSupID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, effectivePreferredSupplierID, matched)
 	if err != nil {
@@ -783,6 +787,8 @@ func (s *Service) extractAndStageProposal(
 			return models.GmailProposalDetail{}, gmailErr("build shipment diff", err)
 		}
 	}
+
+	resolveAlternatePartNumbersFromTexts(&extracted, ctx, db, attachmentExtractedTexts(aiAtts))
 
 	resolvedSupplierID, missingAlert, err := ValidateProposalMasters(ctx, db, &extracted, proposalAction, "", matched)
 	if err != nil {
@@ -1945,6 +1951,111 @@ func tokenPrefixMatch(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func attachmentExtractedTexts(atts []models.AIExtractedLogisticsAttachment) []string {
+	out := make([]string, 0, len(atts))
+	for _, a := range atts {
+		if strings.TrimSpace(a.ExtractedText) != "" {
+			out = append(out, a.ExtractedText)
+		}
+	}
+	return out
+}
+
+func resolveAlternatePartNumbersFromAttachments(ctx context.Context, db *sql.DB, emailID string, extracted *models.GmailExtractedPayload) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT extracted_text
+		FROM gmail_agent_attachments
+		WHERE email_id = ? AND prep_status = ? AND TRIM(extracted_text) != ''`,
+		emailID, attPrepReady,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var texts []string
+	for rows.Next() {
+		var txt string
+		if rows.Scan(&txt) == nil && strings.TrimSpace(txt) != "" {
+			texts = append(texts, txt)
+		}
+	}
+	resolveAlternatePartNumbersFromTexts(extracted, ctx, db, texts)
+}
+
+func resolveAlternatePartNumbersFromTexts(extracted *models.GmailExtractedPayload, ctx context.Context, db *sql.DB, texts []string) {
+	if extracted == nil || len(extracted.Lines) == 0 || len(texts) == 0 {
+		return
+	}
+	altLookup := extractMarkdownAltPartMap(texts)
+	if len(altLookup) == 0 {
+		return
+	}
+	for i := range extracted.Lines {
+		ln := &extracted.Lines[i]
+		pn := strings.TrimSpace(ln.PartNumber)
+		if pn == "" {
+			continue
+		}
+		if _, found, err := lookupActiveItemByPartNumber(ctx, db, pn); err == nil && found {
+			continue
+		}
+		for _, cand := range altLookup[normalizeRef(pn)] {
+			if item, found, err := lookupActiveItemByPartNumber(ctx, db, cand); err == nil && found {
+				ln.PartNumber = item.PartNumber
+				break
+			}
+		}
+	}
+}
+
+func extractMarkdownAltPartMap(texts []string) map[string][]string {
+	out := make(map[string][]string)
+	addPair := func(a, b string) {
+		na := normalizeRef(a)
+		nb := normalizeRef(b)
+		if na == "" || nb == "" || na == nb {
+			return
+		}
+		out[na] = append(out[na], b)
+		out[nb] = append(out[nb], a)
+	}
+
+	for _, raw := range texts {
+		lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+		for i := 0; i+1 < len(lines); i++ {
+			hdr := strings.TrimSpace(lines[i])
+			sep := strings.TrimSpace(lines[i+1])
+			if !strings.HasPrefix(hdr, "|") || !strings.Contains(sep, "---") {
+				continue
+			}
+			cols := strings.Split(strings.Trim(hdr, "|"), "|")
+			partIdx, altIdx := -1, -1
+			for ci, c := range cols {
+				lc := strings.ToLower(strings.TrimSpace(c))
+				if lc == "part no." || lc == "part no" {
+					partIdx = ci
+				} else if lc == "alt part no." || lc == "alt part no" {
+					altIdx = ci
+				}
+			}
+			if partIdx < 0 || altIdx < 0 {
+				continue
+			}
+			for j := i + 2; j < len(lines); j++ {
+				rowLine := strings.TrimSpace(lines[j])
+				if !strings.HasPrefix(rowLine, "|") {
+					break
+				}
+				vals := strings.Split(strings.Trim(rowLine, "|"), "|")
+				if partIdx < len(vals) && altIdx < len(vals) {
+					addPair(strings.TrimSpace(vals[partIdx]), strings.TrimSpace(vals[altIdx]))
+				}
+			}
+		}
+	}
+	return out
 }
 
 func lookupActiveItemByPartNumber(ctx context.Context, db *sql.DB, partNumber string) (itemMasterMatch, bool, error) {

@@ -107,10 +107,10 @@ export function AIInvoiceExtractDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-primary" />
-            AI Commercial Invoice Extractor (PDF / Image / Text)
+            AI Commercial Invoice Extractor (PDF / Excel / Image / Text)
           </DialogTitle>
           <DialogDescription>
-            Upload a supplier commercial invoice PDF/image (uses vision when enabled) or paste text to pre-fill header fields for review. Nothing is saved until you submit the form.
+            Upload a supplier commercial invoice PDF, Excel (.xlsx/.csv), or image, or paste text to pre-fill header fields for review. Nothing is saved until you submit the form.
           </DialogDescription>
         </DialogHeader>
 
@@ -120,7 +120,7 @@ export function AIInvoiceExtractDialog({
               <input
                 ref={fileRef}
                 type="file"
-                accept=".pdf,image/png,image/jpeg,image/webp"
+                accept=".pdf,.xlsx,.xlsm,.csv,image/png,image/jpeg,image/webp"
                 className="hidden"
                 onChange={(e) => void handleFileSelected(e)}
               />
@@ -132,7 +132,7 @@ export function AIInvoiceExtractDialog({
                 disabled={extracting}
               >
                 <FileUp className="mr-1.5 h-3.5 w-3.5" />
-                Upload Invoice PDF / Image
+                Upload PDF / Excel / Image
               </Button>
               {attachedFileName && (
                 <Badge variant="secondary" className="gap-1.5 font-normal">

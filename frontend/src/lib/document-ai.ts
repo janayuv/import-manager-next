@@ -1,4 +1,5 @@
 import { extractTextFromPdf } from '@/lib/cbic-parser';
+import { extractStructuredCsv, extractStructuredXlsx } from '@/lib/excel-extractor';
 
 export interface PreparedDocumentPayload {
   text: string;
@@ -89,8 +90,9 @@ export async function renderPdfPagesToDataUrls(
 }
 
 /**
- * Prepares a PDF or image file for OpenRouter text/vision extraction.
+ * Prepares a PDF, Excel (.xlsx/.xlsm), CSV, or image file for AI text/vision extraction.
  * PDFs extract embedded text and optionally render up to 2 pages as compressed JPEGs for vision models.
+ * Spreadsheets extract structured headers, cleaned tables, and totals directly.
  */
 export async function prepareDocumentForAI(
   file: File,
@@ -101,12 +103,20 @@ export async function prepareDocumentForAI(
   }
   const lowerName = file.name.toLowerCase();
   const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+  const isXlsx =
+    lowerName.endsWith('.xlsx') ||
+    lowerName.endsWith('.xlsm') ||
+    file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const isCsv =
+    lowerName.endsWith('.csv') ||
+    lowerName.endsWith('.tsv') ||
+    file.type === 'text/csv';
   const isImage =
     file.type.startsWith('image/') ||
     /\.(png|jpe?g|webp)$/i.test(lowerName);
 
-  if (!isPdf && !isImage) {
-    throw new Error('Supported formats: PDF, PNG, JPG, JPEG, WEBP');
+  if (!isPdf && !isXlsx && !isCsv && !isImage) {
+    throw new Error('Supported formats: PDF, XLSX, CSV, PNG, JPG, JPEG, WEBP');
   }
 
   if (isImage) {
@@ -114,6 +124,26 @@ export async function prepareDocumentForAI(
     return {
       text: '',
       imageDataUrls: [imgUrl],
+      fileName: file.name,
+    };
+  }
+
+  if (isXlsx) {
+    const buffer = await file.arrayBuffer();
+    const extracted = await extractStructuredXlsx(new Uint8Array(buffer));
+    return {
+      text: extracted.formattedText,
+      imageDataUrls: [],
+      fileName: file.name,
+    };
+  }
+
+  if (isCsv) {
+    const rawCsv = await file.text();
+    const extracted = extractStructuredCsv(rawCsv, file.name);
+    return {
+      text: extracted.formattedText,
+      imageDataUrls: [],
       fileName: file.name,
     };
   }

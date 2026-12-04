@@ -13,6 +13,8 @@ import {
   Loader2,
   Lock,
   Mail,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Plus,
   RefreshCw,
@@ -436,6 +438,7 @@ export function GmailAgentPage() {
   });
 
   const [queueFilter, setQueueFilter] = React.useState<QueueFilter>('NEEDS_ACTION');
+  const [queueOpen, setQueueOpen] = React.useState(true);
   const [proposals, setProposals] = React.useState<GmailProposalSummary[]>([]);
   const [loadingList, setLoadingList] = React.useState(true);
   const [selectedProposalId, setSelectedProposalId] = React.useState<string>('');
@@ -1003,7 +1006,20 @@ export function GmailAgentPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setQueueOpen((prev) => !prev)}
+          >
+            {queueOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+            <span>{queueOpen ? 'Hide Queue' : `Show Queue (${proposals.length})`}</span>
+          </Button>
           <Button
             size="sm"
             onClick={() => void handleSyncNow()}
@@ -1023,7 +1039,8 @@ export function GmailAgentPage() {
       {/* Split Review Queue */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left Queue Pane */}
-        <Card className="lg:col-span-4 xl:col-span-4 flex flex-col">
+        {queueOpen && (
+          <Card aria-label="Review Queue" className="lg:col-span-4 xl:col-span-4 flex flex-col min-w-0">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Review Queue</CardTitle>
             <Tabs
@@ -1101,10 +1118,15 @@ export function GmailAgentPage() {
               })
             )}
           </CardContent>
-        </Card>
+          </Card>
+        )}
 
         {/* Right Detail Pane */}
-        <div className="lg:col-span-8 xl:col-span-8 space-y-4">
+        <div
+          className={`min-w-0 space-y-4 ${
+            queueOpen ? 'lg:col-span-8 xl:col-span-8' : 'lg:col-span-12'
+          }`}
+        >
           {!selectedProposalId ? (
             <Card>
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
@@ -1873,17 +1895,17 @@ export function GmailAgentPage() {
                           <TableRow>
                             <TableHead>Part Number</TableHead>
                             <TableHead>Description</TableHead>
-                            <TableHead>
+                            <TableHead className="min-w-[130px]">
                               <div>Master HSN</div>
                               <div className="text-[10px] font-normal text-muted-foreground">
                                 From Item Master — Invoice HSN ignored
                               </div>
                             </TableHead>
                             <TableHead>Unit</TableHead>
-                            <TableHead className="w-24">Qty</TableHead>
-                            <TableHead className="w-28">Unit Price</TableHead>
-                            <TableHead className="text-right">Line Total</TableHead>
-                            <TableHead className="w-32">Container No</TableHead>
+                            <TableHead className="w-28 min-w-[96px]">Qty</TableHead>
+                            <TableHead className="w-32 min-w-[112px]">Unit Price</TableHead>
+                            <TableHead className="text-right whitespace-nowrap">Line Total</TableHead>
+                            <TableHead className="w-36 min-w-[128px]">Container No</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -1937,7 +1959,7 @@ export function GmailAgentPage() {
                                           : prev,
                                       );
                                     }}
-                                    className="h-8 text-xs"
+                                    className="h-8 min-w-[84px] text-xs"
                                   />
                                 </TableCell>
                                 <TableCell>
@@ -1960,10 +1982,10 @@ export function GmailAgentPage() {
                                           : prev,
                                       );
                                     }}
-                                    className="h-8 text-xs"
+                                    className="h-8 min-w-[100px] text-xs"
                                   />
                                 </TableCell>
-                                <TableCell className="text-right font-mono text-xs">
+                                <TableCell className="text-right font-mono text-xs whitespace-nowrap">
                                   {lineTotal.toFixed(2)}
                                 </TableCell>
                                 <TableCell>
@@ -1984,7 +2006,7 @@ export function GmailAgentPage() {
                                           : prev,
                                       );
                                     }}
-                                    className="h-8 text-xs font-mono"
+                                    className="h-8 min-w-[112px] text-xs font-mono"
                                   />
                                 </TableCell>
                               </TableRow>

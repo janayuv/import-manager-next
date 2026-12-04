@@ -696,7 +696,7 @@ func (s *Service) stageAttachmentPart(ctx context.Context, db *sql.DB, companyID
 
 func isSupportedExtension(ext string) bool {
 	switch ext {
-	case ".pdf", ".xlsx", ".csv", ".txt", ".png", ".jpg", ".jpeg", ".webp":
+	case ".pdf", ".xlsx", ".xlsm", ".csv", ".txt", ".png", ".jpg", ".jpeg", ".webp":
 		return true
 	default:
 		return false

@@ -3265,3 +3265,59 @@ func TestReAnalyzeProposal_ReExtractsUpdatedValuesAndRequeuesBinaryAttachments(t
 		t.Fatalf("expected PENDING_PREP & PENDING after re-queue, got email=%q att=%q", emailSt, attSt)
 	}
 }
+
+func TestExtractAndStage_ResolvesAlternatePartNumberFromExcelTable(t *testing.T) {
+	env := setupGmailEnv(t)
+	if _, err := env.db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-ALT', 'INZI Controls Co Limited', 'Korea', 'inzi@example.com', 1)`); err != nil {
+		t.Fatalf("seed supplier: %v", err)
+	}
+	// Item Master stores the 6-digit Customer Part No. (561327), while invoice primary column had 8-digit INZI PN (56132711).
+	if _, err := env.db.Exec(`INSERT INTO items (id, part_number, item_description, unit, currency, unit_price, hsn_code, is_active) VALUES ('ITM-ALT', '561327', 'ACTUATOR ASSY(CCV; KAPPA EU7)', 'PCS', 'USD', 15.21, '85011010', 1)`); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+
+	seedTestStagedEmail(t, env.db, "EML-ALT-1", "gm-alt-1", "Invoice ICK-ALT", "Attached Excel", "PENDING_AI", "ATT-ALT-1", "invoice.xlsx")
+	markdownAtt := `[Sheet: Invoice - COMMERCIAL INVOICE]
+| No. | Part No. | Alt Part No. | Description | Unit | Qty | Unit Price (USD) | Amount (USD) |
+|---|---|---|---|---|---|---|---|
+| 1 | 56132711 | 561327 | ACTUATOR ASSY(CCV; KAPPA EU7) | PCS | 3240 | 15.21 | 49280.4 |`
+
+	if _, err := env.db.Exec(`UPDATE gmail_agent_attachments SET extracted_text = ?, prep_status = 'READY' WHERE id = 'ATT-ALT-1'`, markdownAtt); err != nil {
+		t.Fatalf("seed attachment text: %v", err)
+	}
+
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "INZI CONTROLS CO., LTD.",
+				InvoiceNumber: "ICK-ALT",
+				InvoiceDate:   "2026-09-15",
+				Currency:      "USD",
+				TotalValue:    49280.4,
+				Lines: []models.AIExtractedLogisticsLine{
+					{PartNumber: "56132711", Description: "ACTUATOR ASSY(CCV; KAPPA EU7)", Unit: "PCS", Quantity: 3240, UnitPrice: 15.21},
+				},
+				ModelUsed: "openrouter/free",
+			}, nil
+		},
+	})
+
+	if err := env.svc.ProcessPendingAIEmails(context.Background()); err != nil {
+		t.Fatalf("ProcessPendingAIEmails: %v", err)
+	}
+	var propID string
+	if err := env.db.QueryRow(`SELECT id FROM gmail_agent_proposals WHERE email_id = 'EML-ALT-1'`).Scan(&propID); err != nil {
+		t.Fatalf("query proposal: %v", err)
+	}
+	detail, err := env.svc.GetProposalDetail(propID)
+	if err != nil {
+		t.Fatalf("GetProposalDetail: %v", err)
+	}
+	if detail.Summary.ApprovalStatus != "PENDING_REVIEW" || detail.MissingMasters.HasMissing {
+		t.Fatalf("expected PENDING_REVIEW via Alt Part No resolution, got %s / %+v", detail.Summary.ApprovalStatus, detail.MissingMasters)
+	}
+	if len(detail.Extracted.Lines) != 1 || !detail.Extracted.Lines[0].Matched || detail.Extracted.Lines[0].PartNumber != "561327" {
+		t.Fatalf("expected line matched via alternate part 561327, got %+v", detail.Extracted.Lines)
+	}
+}

@@ -276,7 +276,7 @@ describe('GmailAgentBridge & Navigation', () => {
         },
         {
           attachmentId: 'ATT-XLSX-1',
-          extractedText: '[Sheet: Packing List]\nPart No\tQty\nPN-100\t25',
+          extractedText: '[Sheet: Packing List]\n| Part No | Qty |\n|---|---|\n| PN-100 | 25 |',
           prepStatus: 'READY',
         },
       ],
@@ -1603,5 +1603,30 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     expect(call?.[1]?.[0]?.attachmentId).toBe('ATT-CI-5');
     expect(call?.[2]?.[0]).toContain('ATT-CI-5');
     expect(call?.[2]).toHaveLength(4);
+  });
+
+  it('toggles Review Queue visibility and expands shipment details pane to full width', async () => {
+    const summary = makeSummary({ id: 'PRP-TOGGLE-1' });
+    const detail = makeDetail({ summary });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(detail);
+
+    renderPage();
+
+    expect(await screen.findByText('Review Queue')).toBeInTheDocument();
+    const invValInput = (await screen.findByLabelText('Invoice Value')) as HTMLInputElement;
+    expect(invValInput).toBeInTheDocument();
+
+    const hideBtn = screen.getByRole('button', { name: /Hide Queue/i });
+    fireEvent.click(hideBtn);
+
+    expect(screen.queryByText('Review Queue')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Invoice Value')).toBeInTheDocument();
+
+    const showBtn = screen.getByRole('button', { name: /Show Queue \(1\)/i });
+    fireEvent.click(showBtn);
+
+    expect(screen.getByText('Review Queue')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hide Queue/i })).toBeInTheDocument();
   });
 });

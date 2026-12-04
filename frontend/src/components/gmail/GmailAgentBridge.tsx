@@ -3,6 +3,7 @@ import { Events } from '@wailsio/runtime';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { extractTextFromPdf } from '@/lib/cbic-parser';
 import { compressImageFileToDataUrl, renderPdfPagesToDataUrls } from '@/lib/document-ai';
+import { extractStructuredXlsx } from '@/lib/excel-extractor';
 import {
   gmailAgentService,
   type GmailPendingAttachment,
@@ -36,80 +37,9 @@ function inferImageMimeType(filename: string, mimeType: string): string {
   return 'image/png';
 }
 
-function formatExcelCellValue(cell: { text?: string; value?: unknown }): string {
-  const value = cell.value;
-  if (value === null || value === undefined) {
-    return (cell.text ?? '').trim();
-  }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return String(value).trim();
-  }
-  if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
-  }
-  if (typeof value === 'object') {
-    const obj = value as {
-      text?: string;
-      result?: unknown;
-      richText?: Array<{ text?: string }>;
-    };
-    if (Array.isArray(obj.richText)) {
-      return obj.richText
-        .map((part) => part.text ?? '')
-        .join('')
-        .trim();
-    }
-    if ('result' in obj && obj.result !== undefined && obj.result !== null) {
-      return String(obj.result).trim();
-    }
-    if (typeof obj.text === 'string') {
-      return obj.text.trim();
-    }
-  }
-  return String(cell.text ?? value).trim();
-}
-
 async function extractTextFromXlsx(bytes: Uint8Array): Promise<string> {
-  const excelMod = await import('exceljs');
-  const WorkbookCtor =
-    excelMod.default?.Workbook ??
-    (excelMod as unknown as { Workbook?: typeof excelMod.default.Workbook }).Workbook;
-  if (!WorkbookCtor) {
-    throw new Error('ExcelJS Workbook constructor unavailable');
-  }
-
-  const workbook = new WorkbookCtor();
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  await workbook.xlsx.load(buffer as ArrayBuffer);
-
-  const sheetSections: string[] = [];
-  workbook.eachSheet((worksheet) => {
-    const rows: string[] = [];
-    worksheet.eachRow((row) => {
-      const cells: string[] = [];
-      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-        while (cells.length < colNumber - 1) {
-          cells.push('');
-        }
-        cells[colNumber - 1] = formatExcelCellValue(
-          cell as { text?: string; value?: unknown },
-        );
-      });
-      while (cells.length > 0 && cells[cells.length - 1] === '') {
-        cells.pop();
-      }
-      if (cells.some((c) => c !== '')) {
-        rows.push(cells.join('\t'));
-      }
-    });
-
-    if (rows.length > 0) {
-      const sheetName = worksheet.name || 'Sheet';
-      sheetSections.push(`[Sheet: ${sheetName}]\n${rows.join('\n')}`);
-    }
-  });
-
-  return sheetSections.join('\n\n');
+  const res = await extractStructuredXlsx(bytes);
+  return res.formattedText;
 }
 
 async function prepareSingleAttachment(
@@ -168,6 +98,7 @@ async function prepareSingleAttachment(
 
   const isXlsx =
     lowerName.endsWith('.xlsx') ||
+    lowerName.endsWith('.xlsm') ||
     lowerMime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   if (isXlsx) {
     try {

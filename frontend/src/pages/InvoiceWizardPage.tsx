@@ -1379,7 +1379,7 @@ export function InvoiceWizardPage() {
             <input
               ref={pasteFileRef}
               type="file"
-              accept=".pdf,image/png,image/jpeg,image/webp"
+              accept=".pdf,.xlsx,.xlsm,.csv,image/png,image/jpeg,image/webp"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -1409,7 +1409,7 @@ export function InvoiceWizardPage() {
               disabled={aiExtractingLines}
             >
               <FileUp className="mr-1.5 h-3.5 w-3.5" />
-              Upload PDF / Image
+              Upload PDF / Excel / Image
             </Button>
             {pasteFileName && (
               <Badge variant="secondary" className="text-xs font-normal">

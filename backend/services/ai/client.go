@@ -21,7 +21,7 @@ const (
 	DefaultDailyCallLimit  = 45
 	MaxDailyCallLimit      = 1000
 	FreeTierMaxRPM         = 20
-	MaxPromptCharacters    = 12000
+	MaxPromptCharacters    = 36000
 	DefaultHTTPTimeout     = 45 * time.Second
 	OpenRouterReferer      = "https://github.com/janayuv/import-manager-next"
 	OpenRouterAppTitle     = "Import Manager ERP"

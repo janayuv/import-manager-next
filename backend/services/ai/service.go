@@ -1000,12 +1000,14 @@ func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []strin
 		sanitizedText = RedactSensitiveText(trimmed)
 	}
 
+	det := parseDeterministicSpreadsheets([]string{trimmed})
+
 	cacheParts := []string{sanitizedText}
 	for _, img := range cleanImages {
 		sum := sha256.Sum256([]byte(img))
 		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
 	}
-	cacheKey := computeCacheKey("extract_commercial_invoice", cacheParts...)
+	cacheKey := computeCacheKey("extract_commercial_invoice_v2", cacheParts...)
 	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
 		var cachedRes models.AIExtractedInvoiceResult
 		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil {
@@ -1019,13 +1021,13 @@ func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []strin
 
 	systemPrompt := "You extract import commercial invoice header and line items into strict JSON. " +
 		"Return ONLY valid JSON: {\"supplierName\":string,\"invoiceNumber\":string,\"invoiceDate\":\"YYYY-MM-DD\",\"currency\":string,\"incoterm\":string,\"totalValue\":number,\"blAwbNumber\":string,\"lines\":[{\"partNumber\":string,\"description\":string,\"hsnCode\":string,\"unit\":string,\"quantity\":number,\"unitPrice\":number}],\"notes\":string}. " +
-		"Use 3-letter ISO currency code (e.g. USD, EUR, INR). Never invent values not present in the source."
+		"Use 3-letter ISO currency code (e.g. USD, EUR, INR) from the price/amount column headers or currency field, never from shipper country. When a Markdown table or [Workbook Summary] is provided, extract EVERY line item with exact partNumber, unit, quantity, unitPrice, and totalValue. Never invent values not present in the source."
 	userPrompt := "Extract commercial invoice header and line items from the provided document."
 	if sanitizedText != "" {
 		userPrompt = fmt.Sprintf("Commercial invoice text:\n%s", sanitizedText)
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
 	if err != nil {
 		return models.AIExtractedInvoiceResult{}, err
 	}
@@ -1075,6 +1077,7 @@ func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []strin
 		Cached:             false,
 		Notes:              strings.TrimSpace(parsed.Notes),
 	}
+	reconcileCommercialInvoiceWithSpreadsheet(&res, det)
 
 	if rawCache, mErr := json.Marshal(res); mErr == nil {
 		s.putCachedValue(cacheKey, string(rawCache))
@@ -1624,7 +1627,7 @@ func (s *Service) GenerateTechnicalWriteUp(in models.AITechnicalWriteUpInput) (m
 }
 
 const (
-	maxLogisticsPromptCharacters = 28000
+	maxLogisticsPromptCharacters = 48000
 	maxLogisticsBodyWithAtts     = 3500
 )
 
@@ -1731,6 +1734,10 @@ func truncateUTF8(s string, maxBytes int) string {
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
+	}
+	// Prefer cutting cleanly at a line boundary so table rows aren't split mid-number
+	if nl := strings.LastIndexByte(s[:cut], '\n'); nl > cut/2 {
+		cut = nl
 	}
 	return s[:cut]
 }
@@ -1850,6 +1857,12 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		return attachmentPriorityScore(sortedAtts[i].Filename) < attachmentPriorityScore(sortedAtts[j].Filename)
 	})
 
+	rawAttTexts := make([]string, 0, len(sortedAtts))
+	for _, att := range sortedAtts {
+		rawAttTexts = append(rawAttTexts, att.ExtractedText)
+	}
+	det := parseDeterministicSpreadsheets(rawAttTexts)
+
 	for i, att := range sortedAtts {
 		attText := redact(strings.TrimSpace(att.ExtractedText))
 		if attText == "" {
@@ -1889,7 +1902,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		sum := sha256.Sum256([]byte(img))
 		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
 	}
-	cacheKey := computeCacheKey("extract_logistics_email_v2", cacheParts...)
+	cacheKey := computeCacheKey("extract_logistics_email_v3", cacheParts...)
 	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
 		var cachedRes models.AIExtractedLogisticsResult
 		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && cachedRes.DocCategory != "" {
@@ -1910,11 +1923,11 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		"Important rules: " +
 		"(1) If the email is forwarded (Fwd:, Forwarded message, or Original Message), identify the original supplier/shipper and forwarder/CHA from the forwarded content and headers, NOT the user's own outer forwarding address. " +
 		"(2) When an email contains multiple attachments (e.g., BL/HBL + Packing List + Commercial Invoice), merge shipping/BL/vessel/ETD/ETA/weight from the BL/pre-alert WITH invoiceNumber, invoiceDate, currency, totalValue, and line items from the Commercial Invoice, and set docCategory to \"MIXED\". " +
-		"(3) For lines[].partNumber, ALWAYS extract the explicit \"Part No.\" / \"Part Number\" / \"Item No.\" / \"Material Code\" column from the Commercial Invoice (e.g., \"56275361\"), NOT OEM/model reference codes embedded inside \"Description of goods\" (e.g., \"WTCA(Kappa 1.0 JD,2pin;25630-04650)\"). Always extract Commercial Invoice totalValue (grand total/amount), unit, quantity, and unitPrice as plain JSON numbers without commas (never leave totalValue, quantity, or unitPrice as 0 when shown on the Commercial Invoice). " +
+		"(3) For lines[].partNumber, ALWAYS extract the explicit \"Part No.\" / \"Part Number\" / \"Item No.\" / \"Material Code\" column from the Commercial Invoice (e.g., \"56275361\"), NOT OEM/model reference codes embedded inside \"Description of goods\" (e.g., \"WTCA(Kappa 1.0 JD,2pin;25630-04650)\"). Always extract EVERY line item when a Markdown table or [Workbook Summary] is provided, along with Commercial Invoice totalValue (grand total/amount), unit, quantity, and unitPrice as plain JSON numbers without commas (never leave totalValue, quantity, or unitPrice as 0 when shown on the Commercial Invoice). " +
 		"(4) Do NOT extract or return HSN / HS / tariff codes from commercial invoices or attachments; omit HSN codes completely from line items. " +
-		"(5) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) and YYYY-MM-DD dates. Use empty string \"\" or 0 for absent fields. Never invent values."
+		"(5) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) determined from price/amount column headers (e.g. \"Unit Price (USD)\") or explicit Currency field, NOT from shipper country (e.g. Korea != KRW if invoice is in USD). Use YYYY-MM-DD dates and empty string \"\" or 0 for absent fields. Never invent values."
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(callCtx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 3072)
+	completion, modelUsed, err := s.executeMultimodalCompletion(callCtx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
 	if err != nil {
 		return models.AIExtractedLogisticsResult{}, err
 	}
@@ -2001,6 +2014,23 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		ModelUsed:     modelUsed,
 		Cached:        false,
 	}
+	reconcileLogisticsWithSpreadsheet(&res, det)
+	if res.TotalValue <= 0 {
+		recomputed := 0.0
+		for _, ln := range res.Lines {
+			if ln.Quantity > 0 && ln.UnitPrice > 0 {
+				recomputed += ln.Quantity * ln.UnitPrice
+			}
+		}
+		if recomputed > 0 {
+			res.TotalValue = math.Round(recomputed*100) / 100
+		}
+	}
+	hasDataReconciled := strings.TrimSpace(res.InvoiceNumber) != "" ||
+		strings.TrimSpace(res.BLAWBNumber) != "" ||
+		len(res.Containers) > 0 ||
+		len(res.Lines) > 0
+	res.DocCategory = normalizeLogisticsDocCategory(res.DocCategory, hasDataReconciled)
 
 	if rawCache, mErr := json.Marshal(res); mErr == nil {
 		s.putCachedValue(cacheKey, string(rawCache))
