@@ -89,6 +89,99 @@ export async function renderPdfPagesToDataUrls(
   return urls;
 }
 
+export interface PdfTextSpan {
+  str: string;
+  transform?: number[];
+}
+
+/**
+ * Groups PDF text spans into visual horizontal rows sorted top-to-bottom (Y descending)
+ * and left-to-right (X ascending), skipping 90-degree rotated margin labels.
+ */
+export function groupPdfItemsByLayout(items: PdfTextSpan[], rowTolerance = 3.5): string {
+  interface PlacedSpan {
+    str: string;
+    x: number;
+    y: number;
+  }
+  const spans: PlacedSpan[] = [];
+
+  for (const item of items) {
+    const text = (item.str ?? '').trim();
+    if (!text) continue;
+    const t = item.transform;
+    if (!t || t.length < 6) {
+      spans.push({ str: text, x: 0, y: 0 });
+      continue;
+    }
+    const skew1 = Math.abs(t[1] ?? 0);
+    const skew2 = Math.abs(t[2] ?? 0);
+    // Skip vertically rotated table sidebar labels (e.g. A. ITEM DETAILS, B. ITEM DUTY).
+    if (skew1 > 0.3 || skew2 > 0.3) {
+      continue;
+    }
+    spans.push({
+      str: text,
+      x: Number(t[4] ?? 0),
+      y: Number(t[5] ?? 0),
+    });
+  }
+
+  // Sort top-to-bottom first so row bucketing is deterministic regardless of PDF stream order.
+  spans.sort((a, b) => b.y - a.y || a.x - b.x);
+
+  const rows: { anchorY: number; items: PlacedSpan[] }[] = [];
+  for (const sp of spans) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow && Math.abs(sp.y - lastRow.anchorY) <= rowTolerance) {
+      lastRow.items.push(sp);
+    } else {
+      rows.push({ anchorY: sp.y, items: [sp] });
+    }
+  }
+
+  return rows
+    .map((r) =>
+      r.items
+        .sort((a, b) => a.x - b.x)
+        .map((it) => it.str)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function extractLayoutTextFromPdf(data: ArrayBuffer | Uint8Array): Promise<string> {
+  const pdfjsLib = await import('pdfjs-dist');
+  if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/build/pdf.worker.min.mjs',
+        import.meta.url,
+      ).toString();
+    } catch {
+      // Ignore in test environments
+    }
+  }
+
+  const doc = await pdfjsLib.getDocument({ data, useSystemFonts: true }).promise;
+  const pageTexts: string[] = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const content = await page.getTextContent();
+    const spans = (content.items as unknown[]).filter(
+      (it): it is PdfTextSpan => typeof it === 'object' && it !== null && 'str' in it,
+    );
+    const pageText = groupPdfItemsByLayout(spans);
+    if (pageText) {
+      pageTexts.push(pageText);
+    }
+  }
+  return pageTexts.join('\n');
+}
+
 /**
  * Prepares a PDF, Excel (.xlsx/.xlsm), CSV, or image file for AI text/vision extraction.
  * PDFs extract embedded text and optionally render up to 2 pages as compressed JPEGs for vision models.
@@ -96,7 +189,7 @@ export async function renderPdfPagesToDataUrls(
  */
 export async function prepareDocumentForAI(
   file: File,
-  options: { includePdfVision?: boolean } = {},
+  options: { includePdfVision?: boolean; sortByLayout?: boolean } = {},
 ): Promise<PreparedDocumentPayload> {
   if (file.size > 15 * 1024 * 1024) {
     throw new Error('File exceeds 15 MB limit');
@@ -151,7 +244,9 @@ export async function prepareDocumentForAI(
   const buffer = await file.arrayBuffer();
   let extractedText = '';
   try {
-    extractedText = (await extractTextFromPdf(buffer.slice(0))).trim();
+    extractedText = options.sortByLayout
+      ? (await extractLayoutTextFromPdf(buffer.slice(0))).trim()
+      : (await extractTextFromPdf(buffer.slice(0))).trim();
   } catch {
     extractedText = '';
   }

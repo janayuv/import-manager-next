@@ -202,3 +202,59 @@ func TestParseBOEDocument_FallsBackToAIForScannedPDF(t *testing.T) {
 		t.Fatalf("unexpected AI fallback result: %+v", doc)
 	}
 }
+
+func TestParseICEGATEBOEText_MidDescriptionPartNumberAndCAIDCDutyFg(t *testing.T) {
+	sampleText := `
+INMAA4 5544332 01/12/2026 H
+PART - I - BILL OF ENTRY SUMMARY
+1 USD=95.35INR
+1.S.NO 2.INVOICE NO 3.INV. AMT 4.CUR
+1 INV-ACT-001 197121.60 USD
+
+PART - II - INVOICE & VALUATION DETAILS (Invoice 1 1 )
+1.S.NO 2.INVOICE NO. & DT.
+1 INV-ACT-001 25-NOV-26
+1.INV VALUE 2.FREIGHT 3.INSURANCE
+197121.60 0 0%
+14.Cur USD
+15.Term CIF
+
+PART - III - DUTIES
+1.INVSNO 2.ITEMSN 3.CTH 4.CETH 5.ITEM DESCRIPTION 6.FS 7.PQ 8.DC 9.WC 10.AQ
+1 1 84819090 NOEXCISE ACTUATOR ASSY CCV KAPPA EU7 56132711(PART OF N N N N N
+ACTUATOR VALVE)
+11.UPI 12.COO 13.C.QTY 14.C.UQC 15.S.QTY 16.S.UQC 17.SCH 18.STND/PR 19.RSP 20.REIMP 21.PROV 22.END USE
+15.21 KR 12960 PCS 2423.52 KGS S N N GNX200
+23.PRODN 24.CNTRL 25.QUALFR 26.CONTNT 27.STMNT 28.SUP DOCS 29.ASSESS VALUE 30. TOTAL DUTY
+N N Y N N N 18795544.56 5212944.3
+DUTY 1. BCD 2.CVD_05 3.SWS 4.SAD 5.IGST 6.G. CESS 7.ADD 8.CVD 9.SG 10.T.VALUE
+Notn No. 009/2025 001/2017
+Notn SNo. II466 56
+Rate 7.5 10 18 0 0
+Amount 1409665.8 140966.6 3662311.9 0 0
+Duty Fg 0 0
+C. OTHER DUTIES 1.SP EXD 2.CHCESS 3.TTA 4.CESS 5.CAIDC 6.EAIDC 7.CUS EDC 8.CUS HEC 9.NCD 10.AGGR
+Notn No. 011/2021
+Notn SNo. 17
+Rate 0 0 0
+Amount 0 0 0
+Duty Fg 1409665.84 0
+`
+	doc := boe_entry.ParseICEGATEBOEText(sampleText)
+	if len(doc.Invoices) != 1 || len(doc.Invoices[0].Items) != 1 {
+		t.Fatalf("expected 1 invoice with 1 item, got %+v", doc.Invoices)
+	}
+	it := doc.Invoices[0].Items[0]
+	if it.PartNumber != "56132711" {
+		t.Fatalf("expected extracted PartNumber 56132711, got %q (desc=%q)", it.PartNumber, it.Description)
+	}
+	if it.CalculationMethod != "Standard" {
+		t.Fatalf("expected CalculationMethod Standard (CAIDC Duty Fg must not trigger CEPA), got %q", it.CalculationMethod)
+	}
+	if it.BCDRate != 7.5 || it.SWSRate != 10 || it.IGSTRate != 18 {
+		t.Fatalf("expected rates 7.5/10/18, got %v/%v/%v", it.BCDRate, it.SWSRate, it.IGSTRate)
+	}
+	if it.AssessableValueINR != 18795544.56 || it.TotalDutyINR != 5212944.3 {
+		t.Fatalf("expected assessable 18795544.56 & duty 5212944.3, got %v & %v", it.AssessableValueINR, it.TotalDutyINR)
+	}
+}

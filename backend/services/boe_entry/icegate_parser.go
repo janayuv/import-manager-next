@@ -35,6 +35,8 @@ var (
 	rePartIVCOO        = regexp.MustCompile(`^\s*(\d{1,3})\s+(\d{1,3})\s+ORC\s+COO\s+([A-Z]{2})\s+([^\s]+)`)
 	rePartIVSuppCOODt  = regexp.MustCompile(`\b86100\b.*?\b([0-9]{2}-[A-Z]{3}-[0-9]{2,4}|\d{2}[/-]\d{2}[/-]\d{4})\b`)
 	reTrailingPartCode = regexp.MustCompile(`(?:^|[-_\s(/])([A-Z0-9]{5,18})\)?\s*$`)
+	reAnyPartCode      = regexp.MustCompile(`\b([A-Z0-9][A-Z0-9_-]{4,18})\b`)
+	reHasDigit         = regexp.MustCompile(`[0-9]`)
 )
 
 var monthMap = map[string]string{
@@ -400,7 +402,7 @@ func upsertPartItem(sec *models.ParsedBOEInvoiceSection, itemSr int, cth, desc s
 			}
 			if sec.Items[idx].Description == "" {
 				sec.Items[idx].Description = desc
-				sec.Items[idx].PartNumber = extractPartNumberFromDesc(desc)
+				sec.Items[idx].PartNumber = extractPartNumberFromDesc(desc, sec.Items[idx].CTH)
 			}
 			if sec.Items[idx].UnitPrice == 0 && unitPrice > 0 {
 				sec.Items[idx].UnitPrice = unitPrice
@@ -419,7 +421,7 @@ func upsertPartItem(sec *models.ParsedBOEInvoiceSection, itemSr int, cth, desc s
 		ItemSrNo:          itemSr,
 		CTH:               cth,
 		Description:       desc,
-		PartNumber:        extractPartNumberFromDesc(desc),
+		PartNumber:        extractPartNumberFromDesc(desc, cth),
 		UnitPrice:         unitPrice,
 		Quantity:          qty,
 		Unit:              unit,
@@ -435,6 +437,10 @@ func parsePartIIIItems(
 ) {
 	inPartIII := false
 	var curItem *models.ParsedBOEItem
+	dutySection := ""
+	inDescContinuation := false
+	gotRatesB := false
+	gotAmountsB := false
 
 	for i, raw := range lines {
 		trim := strings.TrimSpace(raw)
@@ -450,6 +456,8 @@ func parsePartIIIItems(
 		if strings.Contains(upper, "PART - IV") {
 			inPartIII = false
 			curItem = nil
+			dutySection = ""
+			inDescContinuation = false
 			continue
 		}
 		if !inPartIII {
@@ -464,6 +472,10 @@ func parsePartIIIItems(
 			desc := strings.TrimSpace(m[5])
 			sec := ensureInv(invSr)
 			curItem = upsertPartItem(sec, itemSr, cth, desc, 0, 0, "")
+			dutySection = ""
+			inDescContinuation = true
+			gotRatesB = false
+			gotAmountsB = false
 			continue
 		}
 
@@ -471,8 +483,9 @@ func parsePartIIIItems(
 			continue
 		}
 
-		// Row with UPI / COO / C.QTY / C.UQC
+		// Row with UPI / COO / C.QTY / C.UQC ends description continuation
 		if mu := rePartIIIUpiRow.FindStringSubmatch(trim); len(mu) == 5 {
+			inDescContinuation = false
 			if curItem.UnitPrice == 0 {
 				curItem.UnitPrice = parseCleanFloat(mu[1])
 			}
@@ -485,6 +498,22 @@ func parsePartIIIItems(
 			continue
 		}
 
+		if strings.Contains(upper, "11.UPI") || strings.Contains(upper, "23.PRODN") ||
+			strings.Contains(upper, "1.INVSNO") || strings.Contains(upper, "1. BCD") ||
+			strings.Contains(upper, "1.BCD") || strings.Contains(upper, "B. ITEM DUTY") {
+			inDescContinuation = false
+		}
+
+		if inDescContinuation && !isBOEPageChrome(upper) {
+			if curItem.Description == "" {
+				curItem.Description = trim
+			} else if !strings.Contains(strings.ToUpper(curItem.Description), upper) {
+				curItem.Description = strings.TrimSpace(curItem.Description + " " + trim)
+			}
+			curItem.PartNumber = extractPartNumberFromDesc(curItem.Description, curItem.CTH)
+			continue
+		}
+
 		// Assessable Value + Total Duty row (follows 29.ASSESS VALUE / 30. TOTAL DUTY)
 		if strings.Contains(upper, "29.ASSESS VALUE") || strings.Contains(upper, "30. TOTAL DUTY") || strings.Contains(upper, "30.TOTAL DUTY") {
 			for j := i + 1; j < len(lines) && j <= i+3; j++ {
@@ -494,6 +523,19 @@ func parsePartIIIItems(
 					break
 				}
 			}
+			continue
+		}
+
+		// Track B. ITEM DUTY vs C. OTHER DUTIES so CAIDC/other duty exemptions do not clobber BCD
+		if strings.Contains(upper, "1. BCD") || strings.Contains(upper, "1.BCD") || strings.Contains(upper, "B. ITEM DUTY") {
+			dutySection = "B"
+			continue
+		}
+		if strings.Contains(upper, "C. OTHER DUTIES") || strings.Contains(upper, "1.SP EXD") || strings.Contains(upper, "5.CAIDC") || strings.Contains(upper, "1.OTHCUS") {
+			dutySection = "C"
+			continue
+		}
+		if dutySection == "C" {
 			continue
 		}
 
@@ -515,27 +557,38 @@ func parsePartIIIItems(
 			}
 			continue
 		}
-		if strings.HasPrefix(upper, "RATE ") {
+		if strings.HasPrefix(upper, "RATE ") || upper == "RATE" {
 			nums := extractNumbers(trim)
-			// In B. ITEM DUTY: BCD Rate, SWS Rate, IGST Rate, ...
-			// Ignore C. OTHER DUTIES "Rate 0" rows if BCD/IGST already captured.
-			if len(nums) >= 3 && curItem.IGSTRate == 0 {
+			if len(nums) == 0 && i+1 < len(lines) {
+				nums = extractNumbers(lines[i+1])
+			}
+			if !gotRatesB && len(nums) >= 3 {
 				curItem.BCDRate = nums[0]
 				curItem.SWSRate = nums[1]
 				curItem.IGSTRate = nums[2]
+				gotRatesB = true
+			} else if !gotRatesB && len(nums) == 2 {
+				curItem.BCDRate = nums[0]
+				curItem.SWSRate = 0
+				curItem.IGSTRate = nums[1]
+				gotRatesB = true
 			}
 			continue
 		}
-		if strings.HasPrefix(upper, "AMOUNT ") {
+		if strings.HasPrefix(upper, "AMOUNT ") || upper == "AMOUNT" {
 			nums := extractNumbers(trim)
-			if len(nums) >= 3 && curItem.IGSTAmountINR == 0 {
+			if len(nums) == 0 && i+1 < len(lines) {
+				nums = extractNumbers(lines[i+1])
+			}
+			if !gotAmountsB && len(nums) >= 3 {
 				curItem.BCDAmountINR = nums[0]
 				curItem.SWSAmountINR = nums[1]
 				curItem.IGSTAmountINR = nums[2]
+				gotAmountsB = true
 			}
 			continue
 		}
-		if strings.HasPrefix(upper, "DUTY FG ") {
+		if strings.HasPrefix(upper, "DUTY FG ") || upper == "DUTY FG" {
 			nums := extractNumbers(trim)
 			if len(nums) >= 1 && nums[0] > 0 {
 				curItem.CalculationMethod = "CEPA"
@@ -545,6 +598,17 @@ func parsePartIIIItems(
 	}
 
 	_ = invMap
+}
+
+func isBOEPageChrome(upper string) bool {
+	return strings.Contains(upper, "INDIAN CUSTOMS") ||
+		strings.Contains(upper, "BILL OF ENTRY") ||
+		strings.Contains(upper, "VERIFY USING ICETRAK") ||
+		strings.HasPrefix(upper, "PAGE ") ||
+		strings.HasPrefix(upper, "PORT CODE") ||
+		strings.HasPrefix(upper, "GLOSSARY") ||
+		strings.HasPrefix(upper, "OUT OF CHARGE") ||
+		strings.HasPrefix(upper, "PART -")
 }
 
 func parsePartIVCOO(lines []string, invMap map[int]*models.ParsedBOEInvoiceSection) {
@@ -589,10 +653,19 @@ func parsePartIVCOO(lines []string, invMap map[int]*models.ParsedBOEInvoiceSecti
 	}
 }
 
-func extractPartNumberFromDesc(desc string) string {
+func extractPartNumberFromDesc(desc string, cth string) string {
 	clean := strings.TrimSpace(desc)
 	if m := reTrailingPartCode.FindStringSubmatch(clean); len(m) == 2 {
-		return strings.TrimSpace(m[1])
+		cand := strings.TrimSpace(m[1])
+		if reHasDigit.MatchString(cand) && cand != cth {
+			return cand
+		}
+	}
+	for _, m := range reAnyPartCode.FindAllStringSubmatch(strings.ToUpper(clean), -1) {
+		cand := strings.TrimSpace(m[1])
+		if len(cand) >= 6 && reHasDigit.MatchString(cand) && cand != cth && cand != "NOEXCISE" && cand != "GNX200" {
+			return cand
+		}
 	}
 	return ""
 }

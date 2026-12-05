@@ -100,6 +100,24 @@ function matchBoeItemsToCalc(
     }
   });
 
+  // Pass 1b: allow container-split / consolidated rows with matching part numbers to share parsed BOE item rates
+  calcItems.forEach((ci, cIdx) => {
+    if (matched[cIdx] !== null) return;
+    const targetClean = cleanAlnum(ci.partNumber);
+    if (!targetClean) return;
+    const foundIdx = parsedItems.findIndex((pi) => {
+      const pClean = cleanAlnum(pi.partNumber);
+      const dClean = cleanAlnum(pi.description);
+      return (pClean && pClean === targetClean) || (dClean && dClean.includes(targetClean));
+    });
+    if (foundIdx >= 0) {
+      usedParsed.add(foundIdx);
+      matched[cIdx] = parsedItems[foundIdx] ?? null;
+      matchTypes[cIdx] =
+        cleanAlnum(parsedItems[foundIdx]?.partNumber ?? '') === targetClean ? 'exact' : 'desc';
+    }
+  });
+
   // Pass 2: positional fallback for any remaining unmatched items when counts match
   const unmatchedCalcIndices = matched
     .map((m, idx) => (m === null ? idx : -1))
@@ -195,7 +213,7 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
 
     try {
       const [prepared, base64] = await Promise.all([
-        prepareDocumentForAI(file),
+        prepareDocumentForAI(file, { sortByLayout: true }),
         readFileAsBase64(file),
       ]);
       setFileBase64(base64);

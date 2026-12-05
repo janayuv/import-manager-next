@@ -14,11 +14,15 @@ import {
 } from '@/services/boe-service';
 import { securityService } from '@/services/security-service';
 import { shipmentService } from '@/services/shipment-invoice-service';
-import { prepareDocumentForAI } from '@/lib/document-ai';
+import { prepareDocumentForAI, groupPdfItemsByLayout } from '@/lib/document-ai';
 
-vi.mock('@/lib/document-ai', () => ({
-  prepareDocumentForAI: vi.fn(),
-}));
+vi.mock('@/lib/document-ai', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/document-ai')>('@/lib/document-ai');
+  return {
+    ...actual,
+    prepareDocumentForAI: vi.fn(),
+  };
+});
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -1616,5 +1620,22 @@ describe('Stage 6: BOE Registry & Duty Calculation Engine', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /Update Calculation/i })).toBeInTheDocument(),
     );
+  });
+
+  it('sorts scrambled PDF stream text spans into visual top-to-bottom left-to-right rows and drops rotated margin labels', () => {
+    const scrambledSpans = [
+      // Rotated vertical sidebar label (should be ignored)
+      { str: 'B. ITEM DUTY', transform: [0, 1, -1, 0, 12, 420] },
+      // Second visual row emitted out of order in PDF stream
+      { str: '18', transform: [1, 0, 0, 1, 350, 400] },
+      { str: 'Rate', transform: [1, 0, 0, 1, 40, 400] },
+      { str: '10', transform: [1, 0, 0, 1, 200, 400] },
+      { str: '7.5', transform: [1, 0, 0, 1, 120, 400] },
+      // First visual row emitted AFTER second row in stream
+      { str: '56132711(PART OF', transform: [1, 0, 0, 1, 250, 500] },
+      { str: '1 1 84819090 NOEXCISE', transform: [1, 0, 0, 1, 40, 500] },
+    ];
+    const layoutText = groupPdfItemsByLayout(scrambledSpans);
+    expect(layoutText).toBe('1 1 84819090 NOEXCISE 56132711(PART OF\nRate 7.5 10 18');
   });
 });
