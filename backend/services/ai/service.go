@@ -1603,7 +1603,7 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 		"\"items\":[{\"invoiceSrNo\":number,\"itemSrNo\":number,\"cth\":string,\"description\":string,\"partNumber\":string,\"quantity\":number,\"unit\":string,\"unitPrice\":number," +
 		"\"assessableValueInr\":number,\"bcdRate\":number,\"swsRate\":number,\"igstRate\":number,\"bcdAmountInr\":number,\"swsAmountInr\":number,\"igstAmountInr\":number,\"totalDutyInr\":number," +
 		"\"notificationNo\":string,\"notificationSrNo\":string,\"calculationMethod\":\"Standard\"|\"CEPA\"}]}]}. " +
-		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown."
+		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown. When challan payment is present and 19.TOT. AMOUNT includes interest, set dutyPaid to 19.TOT. AMOUNT."
 
 	userPrompt := "Extract complete BOE header, challan, per-invoice valuation (freight, misc charges, insurance, exchange rate), and Part III item duties from this Bill of Entry."
 	if sanitizedText != "" {
@@ -1622,6 +1622,9 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 	parsed.BeNumber = strings.TrimSpace(parsed.BeNumber)
 	parsed.Location = strings.ToUpper(strings.TrimSpace(parsed.Location))
 	parsed.ChallanNumber = strings.TrimSpace(parsed.ChallanNumber)
+	if parsed.DutyPaid > 0 && parsed.TotalAmountINR > parsed.DutyPaid {
+		parsed.DutyPaid = parsed.TotalAmountINR
+	}
 	parsed.Source = "ai_fallback"
 	parsed.ModelUsed = modelUsed
 	if parsed.ExchangeRates == nil {

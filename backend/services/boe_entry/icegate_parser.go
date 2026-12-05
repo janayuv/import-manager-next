@@ -201,6 +201,15 @@ func ParseICEGATEBOEText(rawText string) models.ParsedBOEDocument {
 	if doc.TotalDuty == 0 && doc.DutyPaid > 0 {
 		doc.TotalDuty = doc.DutyPaid
 	}
+	if doc.TotalAmountINR == 0 && doc.TotalDuty > 0 {
+		doc.TotalAmountINR = doc.TotalDuty + doc.InterestINR
+	}
+	// On ICEGATE OOC copies, F. PAYMENT DETAILS prints base duty (14.TOTAL DUTY) while
+	// 19.TOT. AMOUNT equals 14.TOTAL DUTY + 15.INT + 16.PNLTY + 17.FINE.
+	// Reconcile DutyPaid to 19.TOT. AMOUNT whenever a payment was made and TotalAmountINR is higher.
+	if doc.DutyPaid > 0 && doc.TotalAmountINR > doc.DutyPaid {
+		doc.DutyPaid = doc.TotalAmountINR
+	}
 	if doc.BeNumber == "" {
 		doc.Warnings = append(doc.Warnings, "Could not detect BE Number from PDF text.")
 	}

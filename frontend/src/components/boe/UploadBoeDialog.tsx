@@ -316,7 +316,13 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
     }
 
     if (syncRegistry && parsedDoc.beNumber && parsedDoc.beDate) {
-      const hasFinalSignals = Boolean(parsedDoc.oocDate || parsedDoc.dutyPaid > 0 || (parsedDoc.beStatus || '').includes('OOC'));
+      const effectiveDutyPaid =
+        parsedDoc.dutyPaid > 0 && parsedDoc.totalAmountInr > parsedDoc.dutyPaid
+          ? parsedDoc.totalAmountInr
+          : parsedDoc.dutyPaid;
+      const effectiveDutyAmount =
+        parsedDoc.totalAmountInr > 0 ? parsedDoc.totalAmountInr : parsedDoc.totalDuty;
+      const hasFinalSignals = Boolean(parsedDoc.oocDate || effectiveDutyPaid > 0 || (parsedDoc.beStatus || '').includes('OOC'));
       const savedBoe = await boeService.upsertFromParsedBOE(
         {
           beNumber: parsedDoc.beNumber,
@@ -325,9 +331,9 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
           totalAssessmentValue: isMultiInvoiceBoe && selectedInvoice
             ? selectedInvoice.assessableValueInr
             : parsedDoc.totalAssessableValue,
-          dutyAmount: parsedDoc.totalDuty,
+          dutyAmount: effectiveDutyAmount,
           paymentDate: parsedDoc.paymentDate,
-          dutyPaid: parsedDoc.dutyPaid,
+          dutyPaid: effectiveDutyPaid,
           challanNumber: parsedDoc.challanNumber,
           refId: '',
           transactionId: '',
@@ -461,15 +467,20 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
                     </div>
                   </div>
                   <div className="rounded bg-muted/40 p-2">
-                    <div className="text-[10px] text-muted-foreground">Total BOE Duty</div>
+                    <div className="text-[10px] text-muted-foreground">Total BOE Duty (14.TOTAL DUTY)</div>
                     <div className="font-mono font-semibold">
                       INR {Math.round(parsedDoc.totalDuty || 0).toLocaleString()}
                     </div>
                   </div>
                   <div className="rounded bg-muted/40 p-2">
-                    <div className="text-[10px] text-muted-foreground">Duty Paid / Challan</div>
+                    <div className="text-[10px] text-muted-foreground">Duty Paid (19.TOT. AMOUNT) / Challan</div>
                     <div className="font-mono font-semibold">
-                      INR {Math.round(parsedDoc.dutyPaid || 0).toLocaleString()}
+                      INR{' '}
+                      {Math.round(
+                        parsedDoc.dutyPaid > 0 && parsedDoc.totalAmountInr > parsedDoc.dutyPaid
+                          ? parsedDoc.totalAmountInr
+                          : parsedDoc.dutyPaid || 0,
+                      ).toLocaleString()}
                       {parsedDoc.challanNumber ? ` (${parsedDoc.challanNumber})` : ''}
                     </div>
                   </div>

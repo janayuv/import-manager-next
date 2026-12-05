@@ -129,10 +129,10 @@ PART - IV - ADDITIONAL DETAILS
 	if doc.OocDate != "2026-11-11" {
 		t.Fatalf("expected OocDate 2026-11-11, got %q", doc.OocDate)
 	}
-	if doc.ChallanNumber != "2064086969" || doc.PaymentDate != "2026-11-11" || doc.DutyPaid != 1749816 {
-		t.Fatalf("unexpected payment/challan: %+v", doc)
+	if doc.ChallanNumber != "2064086969" || doc.PaymentDate != "2026-11-11" || doc.DutyPaid != 1754131 {
+		t.Fatalf("unexpected payment/challan (DutyPaid should reconcile to 19.TOT. AMOUNT): %+v", doc)
 	}
-	if doc.TotalAssessableValue != 7145025 || doc.TotalDuty != 1749816 || doc.InterestINR != 4315 {
+	if doc.TotalAssessableValue != 7145025 || doc.TotalDuty != 1749816 || doc.InterestINR != 4315 || doc.TotalAmountINR != 1754131 {
 		t.Fatalf("unexpected duty totals: %+v", doc)
 	}
 	if math.Abs(doc.ExchangeRates["KRW"]-0.0725) > 1e-6 || math.Abs(doc.ExchangeRates["USD"]-95.9) > 1e-6 {
@@ -256,5 +256,33 @@ Duty Fg 1409665.84 0
 	}
 	if it.AssessableValueINR != 18795544.56 || it.TotalDutyINR != 5212944.3 {
 		t.Fatalf("expected assessable 18795544.56 & duty 5212944.3, got %v & %v", it.AssessableValueINR, it.TotalDutyINR)
+	}
+}
+
+func TestParseICEGATEBOEText_DutyPaidReconcilesToTotalAmountIncludingInterest(t *testing.T) {
+	sampleText := `
+INMAA1 5155549 19/11/2026 H
+OOC COPY
+PART - I - BILL OF ENTRY SUMMARY
+1.BCD 2.ACD 3.SWS 4.NCCD 5.ADD 6.CVD 7.IGST 8.G.CESS 18.TOT.ASS VAL
+2101363.4 0 210136.2 0 0 5227539 0 26730381
+9.SG 10.SAED 11.GSIA 12.TTA 13.HEALTH 14.TOTAL DUTY 15.INT 16.PNLTY 17.FINE 19.TOT. AMOUNT
+7539038 6196 0 0 7545234
+1.SR NO 2.CHALLAN NO 3.PAID ON 4.AMOUNT(Rs.)
+1 2064339725 23/11/2026 7539038
+1 USD=95.35INR
+`
+	doc := boe_entry.ParseICEGATEBOEText(sampleText)
+	if doc.TotalDuty != 7539038 {
+		t.Fatalf("expected TotalDuty 7539038, got %.0f", doc.TotalDuty)
+	}
+	if doc.InterestINR != 6196 {
+		t.Fatalf("expected InterestINR 6196, got %.0f", doc.InterestINR)
+	}
+	if doc.TotalAmountINR != 7545234 {
+		t.Fatalf("expected TotalAmountINR 7545234, got %.0f", doc.TotalAmountINR)
+	}
+	if doc.DutyPaid != 7545234 {
+		t.Fatalf("expected DutyPaid reconciled to 19.TOT. AMOUNT 7545234, got %.0f", doc.DutyPaid)
 	}
 }
