@@ -152,6 +152,9 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 			if len(params.LineItems) == 0 {
 				_ = json.Unmarshal([]byte(itemJSON), &params.LineItems)
 			}
+			if strings.TrimSpace(params.ShipmentMode) == "" {
+				params.ShipmentMode = sh.ShipmentMode
+			}
 			return models.BOECalculationContext{
 				Shipment: sh,
 				Params:   params,
@@ -257,6 +260,11 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 		cbicNotif = queriedNotif
 	}
 
+	airFreightBasis := ""
+	if strings.EqualFold(strings.TrimSpace(sh.ShipmentMode), "Air") {
+		airFreightBasis = "actual_capped"
+	}
+
 	params := models.BOECalcParams{
 		ShipmentID:             sh.ID,
 		BOEID:                  sh.BOEID,
@@ -265,6 +273,8 @@ func (s *Service) LoadShipmentContext(shipmentID string) (models.BOECalculationC
 		InvoiceCurrency:        sh.InvoiceCurrency,
 		Incoterm:               sh.Incoterm,
 		Status:                 "Awaiting BOE Data",
+		ShipmentMode:           sh.ShipmentMode,
+		AirFreightBasis:        airFreightBasis,
 		ExchangeRate:           defaultExchangeRate,
 		CBICNotificationNumber: cbicNotif,
 		FreightCost:            0,
@@ -326,6 +336,9 @@ func (s *Service) LoadCalculationContext(calcID string) (models.BOECalculationCo
 	params.Status = status
 	if len(params.LineItems) == 0 {
 		_ = json.Unmarshal([]byte(itemJSON), &params.LineItems)
+	}
+	if strings.TrimSpace(params.ShipmentMode) == "" {
+		params.ShipmentMode = sh.ShipmentMode
 	}
 	return models.BOECalculationContext{
 		Shipment: sh,
@@ -638,7 +651,12 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 	params.SupplierName = sh.SupplierName
 	params.InvoiceNumber = sh.InvoiceNumber
 	params.InvoiceCurrency = sh.InvoiceCurrency
-	params.Incoterm = sh.Incoterm
+	if strings.TrimSpace(params.Incoterm) == "" {
+		params.Incoterm = sh.Incoterm
+	}
+	if strings.TrimSpace(params.ShipmentMode) == "" {
+		params.ShipmentMode = sh.ShipmentMode
+	}
 
 	result, err := CalculateDuties(params)
 	if err != nil {

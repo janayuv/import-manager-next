@@ -1914,6 +1914,16 @@ export class BOECalcParams {
     "invoiceCurrency": string;
     "incoterm": string;
     "status": string;
+
+    /**
+     * "Air", "Sea", etc.
+     */
+    "shipmentMode"?: string;
+
+    /**
+     * "actual_capped", "deemed_20", "actual_uncapped"
+     */
+    "airFreightBasis"?: string;
     "exchangeRate": number;
 
     /**
@@ -2062,10 +2072,10 @@ export class BOECalcParams {
      * Creates a new BOECalcParams instance from a string or object.
      */
     static createFrom($$source: any = {}): BOECalcParams {
-        const $$createField26_0 = $$createType25;
+        const $$createField28_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lineItems" in $$parsedSource) {
-            $$parsedSource["lineItems"] = $$createField26_0($$parsedSource["lineItems"]);
+            $$parsedSource["lineItems"] = $$createField28_0($$parsedSource["lineItems"]);
         }
         return new BOECalcParams($$parsedSource as Partial<BOECalcParams>);
     }
@@ -2319,6 +2329,9 @@ export class BOECalculationResult {
     "totalInvoiceValue": number;
     "totalValueInr": number;
     "totalFreight": number;
+    "actualFreightInput": number;
+    "maxAirFreight20Pct": number;
+    "freightCappedAt20Pct": boolean;
     "totalExw": number;
     "totalInsurance": number;
     "totalOriginCharges": number;
@@ -2364,6 +2377,15 @@ export class BOECalculationResult {
         }
         if (!("totalFreight" in $$source)) {
             this["totalFreight"] = 0;
+        }
+        if (!("actualFreightInput" in $$source)) {
+            this["actualFreightInput"] = 0;
+        }
+        if (!("maxAirFreight20Pct" in $$source)) {
+            this["maxAirFreight20Pct"] = 0;
+        }
+        if (!("freightCappedAt20Pct" in $$source)) {
+            this["freightCappedAt20Pct"] = false;
         }
         if (!("totalExw" in $$source)) {
             this["totalExw"] = 0;
@@ -2431,13 +2453,13 @@ export class BOECalculationResult {
      */
     static createFrom($$source: any = {}): BOECalculationResult {
         const $$createField0_0 = $$createType33;
-        const $$createField20_0 = $$createType34;
+        const $$createField23_0 = $$createType34;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
         }
         if ("incotermRule" in $$parsedSource) {
-            $$parsedSource["incotermRule"] = $$createField20_0($$parsedSource["incotermRule"]);
+            $$parsedSource["incotermRule"] = $$createField23_0($$parsedSource["incotermRule"]);
         }
         return new BOECalculationResult($$parsedSource as Partial<BOECalculationResult>);
     }
@@ -10451,10 +10473,13 @@ export class ParsedBOEDocument {
     "location": string;
     "beType": string;
     "beStatus": string;
+    "shipmentMode": string;
     "oocDate": string;
     "totalAssessableValue": number;
     "totalDuty": number;
     "interestInr": number;
+    "penaltyInr": number;
+    "fineInr": number;
     "totalAmountInr": number;
     "challanNumber": string;
     "paymentDate": string;
@@ -10486,6 +10511,9 @@ export class ParsedBOEDocument {
         if (!("beStatus" in $$source)) {
             this["beStatus"] = "";
         }
+        if (!("shipmentMode" in $$source)) {
+            this["shipmentMode"] = "";
+        }
         if (!("oocDate" in $$source)) {
             this["oocDate"] = "";
         }
@@ -10497,6 +10525,12 @@ export class ParsedBOEDocument {
         }
         if (!("interestInr" in $$source)) {
             this["interestInr"] = 0;
+        }
+        if (!("penaltyInr" in $$source)) {
+            this["penaltyInr"] = 0;
+        }
+        if (!("fineInr" in $$source)) {
+            this["fineInr"] = 0;
         }
         if (!("totalAmountInr" in $$source)) {
             this["totalAmountInr"] = 0;
@@ -10527,18 +10561,18 @@ export class ParsedBOEDocument {
      * Creates a new ParsedBOEDocument instance from a string or object.
      */
     static createFrom($$source: any = {}): ParsedBOEDocument {
-        const $$createField13_0 = $$createType125;
-        const $$createField14_0 = $$createType127;
-        const $$createField17_0 = $$createType5;
+        const $$createField16_0 = $$createType125;
+        const $$createField17_0 = $$createType127;
+        const $$createField20_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("exchangeRates" in $$parsedSource) {
-            $$parsedSource["exchangeRates"] = $$createField13_0($$parsedSource["exchangeRates"]);
+            $$parsedSource["exchangeRates"] = $$createField16_0($$parsedSource["exchangeRates"]);
         }
         if ("invoices" in $$parsedSource) {
-            $$parsedSource["invoices"] = $$createField14_0($$parsedSource["invoices"]);
+            $$parsedSource["invoices"] = $$createField17_0($$parsedSource["invoices"]);
         }
         if ("warnings" in $$parsedSource) {
-            $$parsedSource["warnings"] = $$createField17_0($$parsedSource["warnings"]);
+            $$parsedSource["warnings"] = $$createField20_0($$parsedSource["warnings"]);
         }
         return new ParsedBOEDocument($$parsedSource as Partial<ParsedBOEDocument>);
     }

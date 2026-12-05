@@ -1595,8 +1595,8 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 	defer cancel()
 
 	systemPrompt := "You extract Indian Customs ICEGATE Bill of Entry (BOE) valuation & item duties into strict JSON. " +
-		"Return ONLY valid JSON matching: {\"beNumber\":string,\"beDate\":\"YYYY-MM-DD\",\"location\":string,\"beType\":string,\"beStatus\":string,\"oocDate\":\"YYYY-MM-DD\"," +
-		"\"totalAssessableValue\":number,\"totalDuty\":number,\"interestInr\":number,\"totalAmountInr\":number,\"challanNumber\":string,\"paymentDate\":\"YYYY-MM-DD\",\"dutyPaid\":number," +
+		"Return ONLY valid JSON matching: {\"beNumber\":string,\"beDate\":\"YYYY-MM-DD\",\"location\":string,\"beType\":string,\"beStatus\":string,\"shipmentMode\":string,\"oocDate\":\"YYYY-MM-DD\"," +
+		"\"totalAssessableValue\":number,\"totalDuty\":number,\"interestInr\":number,\"penaltyInr\":number,\"fineInr\":number,\"totalAmountInr\":number,\"challanNumber\":string,\"paymentDate\":\"YYYY-MM-DD\",\"dutyPaid\":number," +
 		"\"exchangeRates\":{\"USD\":number},\"invoices\":[{\"invoiceSrNo\":number,\"invoiceNumber\":string,\"invoiceDate\":\"YYYY-MM-DD\",\"currency\":string,\"incoterm\":string," +
 		"\"invoiceValue\":number,\"exchangeRate\":number,\"freightCostInr\":number,\"miscChargesInr\":number,\"insuranceRate\":number,\"actualInsuranceInr\":number,\"assessableValueInr\":number," +
 		"\"tradeAgreement\":string,\"certificateOfOriginNo\":string,\"certificateOfOriginDate\":\"YYYY-MM-DD\"," +

@@ -86,6 +86,8 @@ type BOECalcParams struct {
 	InvoiceCurrency         string                    `json:"invoiceCurrency"`
 	Incoterm                string                    `json:"incoterm"`
 	Status                  string                    `json:"status"`
+	ShipmentMode            string                    `json:"shipmentMode,omitempty"`    // "Air", "Sea", etc.
+	AirFreightBasis         string                    `json:"airFreightBasis,omitempty"` // "actual_capped", "deemed_20", "actual_uncapped"
 	ExchangeRate            float64                   `json:"exchangeRate"`
 	FreightCost             float64                   `json:"freightCost"`          // INR
 	EXWCost                 float64                   `json:"exwCost"`              // INR (backward compatible)
@@ -147,6 +149,9 @@ type BOECalculationResult struct {
 	TotalInvoiceValue      float64             `json:"totalInvoiceValue"`
 	TotalValueINR          float64             `json:"totalValueInr"`
 	TotalFreight           float64             `json:"totalFreight"`
+	ActualFreightInput     float64             `json:"actualFreightInput"`
+	MaxAirFreight20Pct     float64             `json:"maxAirFreight20Pct"`
+	FreightCappedAt20Pct   bool                `json:"freightCappedAt20Pct"`
 	TotalEXW               float64             `json:"totalExw"`
 	TotalInsurance         float64             `json:"totalInsurance"`
 	TotalOriginCharges     float64             `json:"totalOriginCharges"`
@@ -285,10 +290,13 @@ type ParsedBOEDocument struct {
 	Location             string                    `json:"location"`
 	BeType               string                    `json:"beType"`
 	BeStatus             string                    `json:"beStatus"`
+	ShipmentMode         string                    `json:"shipmentMode"`
 	OocDate              string                    `json:"oocDate"`
 	TotalAssessableValue float64                   `json:"totalAssessableValue"`
 	TotalDuty            float64                   `json:"totalDuty"`
 	InterestINR          float64                   `json:"interestInr"`
+	PenaltyINR           float64                   `json:"penaltyInr"`
+	FineINR              float64                   `json:"fineInr"`
 	TotalAmountINR       float64                   `json:"totalAmountInr"`
 	ChallanNumber        string                    `json:"challanNumber"`
 	PaymentDate          string                    `json:"paymentDate"`

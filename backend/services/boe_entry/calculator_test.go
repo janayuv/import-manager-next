@@ -930,3 +930,56 @@ func TestSaveCalculationAllowsAwaitingWhenDutyPaidZero(t *testing.T) {
 		t.Fatalf("expected sh2.BOEID cleared when unlinked via SaveCalculation, got %+v err=%v", sh2Unlinked, err)
 	}
 }
+
+func TestCalculateDuties_AirFreight20PercentFOBCapAndDeemed20(t *testing.T) {
+	// User example: FOB USD 10,000 (@ 95 INR = 950,000 INR), Actual air freight USD 3,000 (285,000 INR).
+	// 20% of FOB = 190,000 INR => freight considered for customs must be capped at 190,000 INR.
+	resCapped, err := boe_entry.CalculateDuties(models.BOECalcParams{
+		Incoterm:        "FOB",
+		ShipmentMode:    "Air",
+		AirFreightBasis: "actual_capped",
+		ExchangeRate:    95.0,
+		FreightCost:     285000,
+		InsuranceMode:   "included",
+		LineItems: []models.BOECalculationItemInput{
+			{
+				PartNumber: "AIR-1", Quantity: 100, UnitPrice: 100, // 10,000 USD = 950,000 INR
+				ActualBCDRate: 10, ActualSWSRate: 10, ActualIGSTRate: 18,
+				BOEBCDRate: 10, BOESWSRate: 10, BOEIGSTRate: 18,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CalculateDuties actual_capped failed: %v", err)
+	}
+	if !resCapped.FreightCappedAt20Pct || resCapped.MaxAirFreight20Pct != 190000 || resCapped.TotalFreight != 190000 {
+		t.Fatalf("expected air freight capped at 190000 (20%% of 950000), got %+v", resCapped)
+	}
+	if resCapped.TotalAssessableValue != 1140000 {
+		t.Fatalf("expected assessable value 1140000 (950000 + 190000), got %.2f", resCapped.TotalAssessableValue)
+	}
+
+	// Not ascertainable air freight => deemed 20% of FOB (e.g., FOB 40,045 INR -> freight 8,009 INR)
+	resDeemed, err := boe_entry.CalculateDuties(models.BOECalcParams{
+		Incoterm:        "FOB",
+		ShipmentMode:    "Air",
+		AirFreightBasis: "deemed_20",
+		ExchangeRate:    95.345238, // 420 * 95.345238 = 40045.00
+		FreightCost:     0,
+		InsuranceMode:   "rate",
+		InsuranceRate:   1.125,
+		LineItems: []models.BOECalculationItemInput{
+			{
+				PartNumber: "AIR-2", Quantity: 420, UnitPrice: 1,
+				ActualBCDRate: 15, ActualSWSRate: 10, ActualIGSTRate: 18,
+				BOEBCDRate: 15, BOESWSRate: 10, BOEIGSTRate: 18,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CalculateDuties deemed_20 failed: %v", err)
+	}
+	if !resDeemed.FreightCappedAt20Pct || resDeemed.TotalFreight != 8009 {
+		t.Fatalf("expected deemed 20%% air freight 8009, got %+v", resDeemed)
+	}
+}

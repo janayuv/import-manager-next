@@ -211,16 +211,45 @@ func CalculateDuties(params models.BOECalcParams) (models.BOECalculationResult, 
 	}
 
 	totalInvoiceValue := 0.0
+	totalItemValueINR := 0.0
 	for _, it := range params.LineItems {
 		if it.Quantity < 0 || it.UnitPrice < 0 {
 			return models.BOECalculationResult{}, fmt.Errorf("item %s has negative quantity or unitPrice", it.PartNumber)
 		}
+		itemForex := roundTo(it.Quantity*it.UnitPrice, 2)
 		totalInvoiceValue += it.Quantity * it.UnitPrice
+		totalItemValueINR += roundTo(itemForex*params.ExchangeRate, 2)
+	}
+
+	// Air Freight 20% of FOB Rule (Indian Customs Valuation Rules, 2007 - Rule 10(2) Proviso)
+	// When freight is not included in the invoice value (EXW/FCA/FAS/FOB):
+	// - "deemed_20": freight is not ascertainable => taken as 20% of FOB (ItemValueINR + OriginCharges)
+	// - "actual_capped" (or Air default when basis is "actual_capped"): capped at 20% of FOB
+	// - "actual_uncapped" / "": exact entered freightCost
+	totalFOBINR := roundTo(totalItemValueINR+totalOrigin, 2)
+	maxAirFreight20 := roundTo(totalFOBINR*0.20, 2)
+	actualFreightInput := freightCost
+	freightBasis := strings.ToLower(strings.TrimSpace(params.AirFreightBasis))
+	freightCapped := false
+	if !rule.FreightIncluded {
+		switch freightBasis {
+		case "deemed_20":
+			freightCost = maxAirFreight20
+			freightCapped = true
+		case "actual_capped":
+			if freightCost > maxAirFreight20 && maxAirFreight20 > 0 {
+				freightCost = maxAirFreight20
+				freightCapped = true
+			}
+		}
 	}
 
 	res := models.BOECalculationResult{
 		Items:                make([]models.BOECalcLineResult, 0, len(params.LineItems)),
-		TotalInvoiceValue:   roundTo(totalInvoiceValue, 2),
+		TotalInvoiceValue:    roundTo(totalInvoiceValue, 2),
+		ActualFreightInput:   roundTo(actualFreightInput, 2),
+		MaxAirFreight20Pct:   maxAirFreight20,
+		FreightCappedAt20Pct: freightCapped,
 		Interest:             roundTo(params.Interest, 0),
 		CIFZeroLocked:        rule.FreightIncluded && rule.InsuranceIncluded,
 		IncotermRule:         rule,

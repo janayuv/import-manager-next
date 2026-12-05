@@ -1638,4 +1638,221 @@ describe('Stage 6: BOE Registry & Duty Calculation Engine', () => {
     const layoutText = groupPdfItemsByLayout(scrambledSpans);
     expect(layoutText).toBe('1 1 84819090 NOEXCISE 56132711(PART OF\nRate 7.5 10 18');
   });
+
+  it('combines Interest + Penalty + Fine into Interest and enables Air 20% FOB freight basis on Air BOE upload', async () => {
+    vi.mocked(boeSummaryService.list).mockResolvedValue([]);
+    vi.mocked(boeService.list).mockResolvedValue([]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'sh-air',
+          supplierId: 'sup-kr',
+          supplierName: 'INZI Controls Co Limited',
+          invoiceNumber: 'ICK-ICI261103NON',
+          invoiceDate: '2026-11-03',
+          goodsCategory: 'Auto Parts',
+          invoiceValue: 420,
+          invoiceCurrency: 'USD',
+          incoterm: 'FOB',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: '61592173782',
+          blAwbDate: '2026-11-04',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 71.9,
+          etd: '',
+          eta: '',
+          status: 'docs-rcvd',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    vi.mocked(boeEntryService.loadShipmentContext).mockResolvedValue({
+      shipment: { id: 'sh-air', invoiceNumber: 'ICK-ICI261103NON', invoiceCurrency: 'USD', incoterm: 'FOB', shipmentMode: 'Air' } as never,
+      params: {
+        shipmentId: 'sh-air',
+        boeId: '',
+        supplierName: 'INZI Controls Co Limited',
+        invoiceNumber: 'ICK-ICI261103NON',
+        invoiceCurrency: 'USD',
+        incoterm: 'FOB',
+        status: 'Awaiting BOE Data',
+        shipmentMode: 'Air',
+        airFreightBasis: 'actual_capped',
+        exchangeRate: 95.35,
+        freightCost: 0,
+        exwCost: 0,
+        originInlandFreight: 0,
+        exportHandling: 0,
+        loadingCharges: 0,
+        packingCharges: 0,
+        otherRule10Additions: 0,
+        insuranceMode: 'rate',
+        actualInsurance: 0,
+        insuranceRate: 1.125,
+        rodtepScripBalance: 0,
+        interest: 0,
+        roundOffAdjustment: 0,
+        lineItems: [],
+      },
+      result: {
+        items: [],
+        totalInvoiceValue: 420,
+        totalValueInr: 40047,
+        totalFreight: 8009,
+        actualFreightInput: 12000,
+        maxAirFreight20Pct: 8009.4,
+        freightCappedAt20Pct: true,
+        totalExw: 0,
+        totalInsurance: 450.5,
+        totalOriginCharges: 0,
+        totalAssessableValue: 48507,
+        grossBcdTotal: 7276,
+        bcdTotal: 7276,
+        swsTotal: 728,
+        igstTotal: 10172,
+        interest: 5022,
+        roundOffAdjustment: 0,
+        customsDutyTotal: 23198,
+        cashCustomsDutyTotal: 23198,
+        hasBlockingBcdOverride: false,
+        cifZeroLocked: false,
+        payloadBytes: 512,
+        payloadWarning: false,
+      } as unknown as BOECalculationResult,
+      hasSaved: false,
+    });
+
+    vi.mocked(prepareDocumentForAI).mockResolvedValue({
+      text: 'INMAA4 4955840 08/11/2026 H\nOOC COPY Air',
+      imageDataUrls: [],
+      fileName: 'boe_4955840.pdf',
+    });
+
+    vi.mocked(boeEntryService.parseBOEDocument).mockResolvedValue({
+      beNumber: '4955840',
+      beDate: '2026-11-08',
+      location: 'INMAA4',
+      beType: 'H',
+      beStatus: 'OOC COPY',
+      shipmentMode: 'Air',
+      oocDate: '2026-11-09',
+      totalAssessableValue: 48507,
+      totalDuty: 18176,
+      interestInr: 22,
+      penaltyInr: 0,
+      fineInr: 5000,
+      totalAmountInr: 23198,
+      challanNumber: '2064112233',
+      paymentDate: '2026-11-09',
+      dutyPaid: 23198,
+      exchangeRates: { USD: 95.35 },
+      source: 'icegate_deterministic',
+      invoices: [
+        {
+          invoiceSrNo: 1,
+          invoiceNumber: 'ICK-ICI261103NON',
+          invoiceDate: '2026-11-03',
+          currency: 'USD',
+          incoterm: 'FOB',
+          invoiceValue: 420,
+          exchangeRate: 95.35,
+          freightCostInr: 8009,
+          miscChargesInr: 0,
+          insuranceRate: 1.125,
+          actualInsuranceInr: 0,
+          assessableValueInr: 48507,
+          tradeAgreement: '',
+          certificateOfOriginNo: '',
+          certificateOfOriginDate: '',
+          items: [],
+        },
+      ],
+    } as never);
+
+    vi.mocked(boeService.upsertFromParsedBOE).mockResolvedValue({
+      id: 'BOE-AIR-1',
+      beNumber: '4955840',
+      beDate: '2026-11-08',
+      location: 'INMAA4',
+      totalAssessmentValue: 48507,
+      dutyAmount: 23198,
+      paymentDate: '2026-11-09',
+      dutyPaid: 23198,
+      challanNumber: '2064112233',
+      refId: '',
+      transactionId: '',
+    });
+    vi.mocked(boeEntryService.previewCalculation).mockResolvedValue({
+      items: [],
+      totalInvoiceValue: 420,
+      totalValueInr: 40047,
+      totalFreight: 8009,
+      actualFreightInput: 8009,
+      maxAirFreight20Pct: 8009.4,
+      freightCappedAt20Pct: false,
+      totalExw: 0,
+      totalInsurance: 450.5,
+      totalOriginCharges: 0,
+      totalAssessableValue: 48507,
+      grossBcdTotal: 7276,
+      bcdTotal: 7276,
+      swsTotal: 728,
+      igstTotal: 10172,
+      interest: 5022,
+      roundOffAdjustment: 0,
+      customsDutyTotal: 23198,
+      cashCustomsDutyTotal: 23198,
+      hasBlockingBcdOverride: false,
+      cifZeroLocked: false,
+      payloadBytes: 512,
+      payloadWarning: false,
+    } as unknown as BOECalculationResult);
+    vi.mocked(boeEntryService.saveCalculation).mockResolvedValue({
+      id: 'BOEC-AIR-1',
+      shipmentId: 'sh-air',
+      boeId: 'BOE-AIR-1',
+      beNumber: '4955840',
+      beDate: '2026-11-08',
+      supplierName: 'INZI Controls Co Limited',
+      invoiceNumber: 'ICK-ICI261103NON',
+      status: 'Reconciled',
+      customsDutyTotal: 23198,
+      dutyPaid: 23198,
+      assessableTotal: 48507,
+      createdAt: '',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <BOEEntryPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const uploadBtn = await screen.findByRole('button', { name: /Upload BOE PDF/i });
+    fireEvent.click(uploadBtn);
+
+    const fileInput = document.querySelector('input[type="file"][accept*=".pdf"]') as HTMLInputElement;
+    const pdfFile = new File(['%PDF-1.4 sample'], 'boe_4955840.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    expect(await screen.findByText(/Int 22 \+ Pnlty 0 \+ Fine 5,000/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Apply & Save Calculation/i }));
+
+    await waitFor(() => expect(boeEntryService.saveCalculation).toHaveBeenCalled());
+    const savedPayload = vi.mocked(boeEntryService.saveCalculation).mock.calls[0]?.[0];
+    expect(savedPayload?.interest).toBe(5022);
+    expect(savedPayload?.shipmentMode).toBe('Air');
+    expect(savedPayload?.airFreightBasis).toBe('actual_capped');
+  });
 });

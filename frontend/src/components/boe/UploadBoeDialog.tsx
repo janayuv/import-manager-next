@@ -297,8 +297,16 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
       }
     }
 
-    if (parsedDoc.interestInr >= 0 && !isMultiInvoiceBoe) {
-      next.interest = parsedDoc.interestInr;
+    const totalExtras =
+      (parsedDoc.interestInr || 0) + (parsedDoc.penaltyInr || 0) + (parsedDoc.fineInr || 0);
+    if (totalExtras >= 0 && !isMultiInvoiceBoe) {
+      next.interest = totalExtras;
+    }
+    if (parsedDoc.shipmentMode) {
+      next.shipmentMode = parsedDoc.shipmentMode;
+      if (parsedDoc.shipmentMode.toLowerCase() === 'air' && !next.airFreightBasis) {
+        next.airFreightBasis = 'actual_capped';
+      }
     }
 
     for (const m of itemMatches) {
@@ -453,6 +461,11 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
                         {parsedDoc.beStatus}
                       </Badge>
                     )}
+                    {parsedDoc.shipmentMode && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {parsedDoc.shipmentMode}
+                      </Badge>
+                    )}
                   </div>
                   <div className="text-xs text-muted-foreground font-mono">
                     {parsedDoc.location || '—'} • BE {parsedDoc.beNumber || '—'} ({parsedDoc.beDate || '—'})
@@ -485,10 +498,23 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
                     </div>
                   </div>
                   <div className="rounded bg-muted/40 p-2">
-                    <div className="text-[10px] text-muted-foreground">Interest / OOC Date</div>
+                    <div className="text-[10px] text-muted-foreground">Int / Penalty / Fine • OOC</div>
                     <div className="font-mono font-semibold">
-                      INR {Math.round(parsedDoc.interestInr || 0).toLocaleString()} • {parsedDoc.oocDate || '—'}
+                      INR{' '}
+                      {Math.round(
+                        (parsedDoc.interestInr || 0) +
+                          (parsedDoc.penaltyInr || 0) +
+                          (parsedDoc.fineInr || 0),
+                      ).toLocaleString()}{' '}
+                      • {parsedDoc.oocDate || '—'}
                     </div>
+                    {((parsedDoc.penaltyInr || 0) > 0 || (parsedDoc.fineInr || 0) > 0) && (
+                      <div className="text-[10px] text-muted-foreground font-mono">
+                        Int {Math.round(parsedDoc.interestInr || 0).toLocaleString()} + Pnlty{' '}
+                        {Math.round(parsedDoc.penaltyInr || 0).toLocaleString()} + Fine{' '}
+                        {Math.round(parsedDoc.fineInr || 0).toLocaleString()}
+                      </div>
+                    )}
                   </div>
                 </div>
 

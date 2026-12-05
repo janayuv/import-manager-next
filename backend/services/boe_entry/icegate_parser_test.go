@@ -286,3 +286,27 @@ PART - I - BILL OF ENTRY SUMMARY
 		t.Fatalf("expected DutyPaid reconciled to 19.TOT. AMOUNT 7545234, got %.0f", doc.DutyPaid)
 	}
 }
+
+func TestParseICEGATEBOEText_AirModeInterestPenaltyAndFine(t *testing.T) {
+	sampleText := `
+INMAA4 4955840 08/11/2026 H
+OOC COPY Air T N N N N N F
+PART - I - BILL OF ENTRY SUMMARY
+1.BCD 2.ACD 3.SWS 4.NCCD 5.ADD 6.CVD 7.IGST 8.G.CESS 18.TOT.ASS VAL
+7276 0 727.6 0 0 10172 0 48507
+9.SG 10.SAED 11.GSIA 12.TTA 13.HEALTH 14.TOTAL DUTY 15.INT 16.PNLTY 17.FINE 19.TOT. AMOUNT
+18176 22 0 5000 23198
+1.SR NO 2.CHALLAN NO 3.PAID ON 4.AMOUNT(Rs.)
+1 2064112233 09/11/2026 18176
+`
+	doc := boe_entry.ParseICEGATEBOEText(sampleText)
+	if doc.ShipmentMode != "Air" {
+		t.Fatalf("expected ShipmentMode Air, got %q", doc.ShipmentMode)
+	}
+	if doc.TotalDuty != 18176 || doc.InterestINR != 22 || doc.PenaltyINR != 0 || doc.FineINR != 5000 || doc.TotalAmountINR != 23198 {
+		t.Fatalf("unexpected duty/int/penalty/fine breakdown: %+v", doc)
+	}
+	if doc.DutyPaid != 23198 {
+		t.Fatalf("expected DutyPaid reconciled to 19.TOT. AMOUNT 23198, got %.0f", doc.DutyPaid)
+	}
+}

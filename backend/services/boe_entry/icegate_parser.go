@@ -19,6 +19,7 @@ var (
 	reChallanAlt       = regexp.MustCompile(`(?i)CHALLAN\s*(?:NO\.?)?[:\s]*(\d{8,12}).*?(\d{2}[/-]\d{2}[/-]\d{4}).*?([0-9][0-9,]*(?:\.\d+)?)`)
 	reOOCDateLine      = regexp.MustCompile(`(?i)\bOOC\b[^0-9\n]{0,20}(\d{2}[-/]\d{2}[-/]\d{4})`)
 	reOOCNoDate        = regexp.MustCompile(`(?i)OOC\s*(?:NO\.?|DATE)[:\s]*\d{6,14}\s+(\d{2}[-/]\d{2}[-/]\d{4})`)
+	reStatusMode       = regexp.MustCompile(`(?i)\b(?:OOC\s+COPY|FIRST\s+COPY|FINAL\s+COPY)\s+(Air|Sea|Land)\b`)
 	reInvSummaryRow    = regexp.MustCompile(`^\s*(\d{1,3})\s+([A-Z0-9][A-Z0-9/_-]{2,})\s+([0-9]+(?:\.[0-9]+)?)\s+([A-Z]{3})\s*$`)
 	rePartIIBanner     = regexp.MustCompile(`(?i)PART\s*-\s*II\s*-\s*INVOICE\s*&\s*VALUATION\s*DETAILS(?:\s*\(\s*Invoice\s*(\d+))?`)
 	rePartIIInvHeader  = regexp.MustCompile(`^\s*(\d{1,3})\s+([A-Z0-9][A-Z0-9/_-]{2,})\b`)
@@ -103,6 +104,11 @@ func ParseICEGATEBOEText(rawText string) models.ParsedBOEDocument {
 				doc.BeStatus = "FINAL COPY"
 			case strings.Contains(upper, "FIRST COPY"):
 				doc.BeStatus = "FIRST COPY"
+			}
+		}
+		if doc.ShipmentMode == "" {
+			if mm := reStatusMode.FindStringSubmatch(trim); len(mm) == 2 {
+				doc.ShipmentMode = strings.Title(strings.ToLower(mm[1]))
 			}
 		}
 		if doc.OocDate == "" {
@@ -202,7 +208,7 @@ func ParseICEGATEBOEText(rawText string) models.ParsedBOEDocument {
 		doc.TotalDuty = doc.DutyPaid
 	}
 	if doc.TotalAmountINR == 0 && doc.TotalDuty > 0 {
-		doc.TotalAmountINR = doc.TotalDuty + doc.InterestINR
+		doc.TotalAmountINR = doc.TotalDuty + doc.InterestINR + doc.PenaltyINR + doc.FineINR
 	}
 	// On ICEGATE OOC copies, F. PAYMENT DETAILS prints base duty (14.TOTAL DUTY) while
 	// 19.TOT. AMOUNT equals 14.TOTAL DUTY + 15.INT + 16.PNLTY + 17.FINE.
@@ -259,7 +265,7 @@ func parsePartISummaryAndPayment(lines []string, doc *models.ParsedBOEDocument) 
 				}
 			}
 		}
-		// Row 2 of C. DUTY SUMMARY: 9.SG ... 14.TOTAL DUTY 15.INT ... 19.TOT. AMOUNT
+		// Row 2 of C. DUTY SUMMARY: 9.SG ... 14.TOTAL DUTY 15.INT 16.PNLTY 17.FINE 19.TOT. AMOUNT
 		if strings.Contains(upper, "14.TOTAL DUTY") && strings.Contains(upper, "15.INT") {
 			for j := i + 1; j < len(lines) && j <= i+3; j++ {
 				nums := extractNumbers(lines[j])
@@ -267,6 +273,8 @@ func parsePartISummaryAndPayment(lines []string, doc *models.ParsedBOEDocument) 
 					// [14.TOTAL DUTY, 15.INT, 16.PNLTY, 17.FINE, 19.TOT. AMOUNT]
 					doc.TotalDuty = nums[0]
 					doc.InterestINR = nums[1]
+					doc.PenaltyINR = nums[2]
+					doc.FineINR = nums[3]
 					doc.TotalAmountINR = nums[len(nums)-1]
 					break
 				}

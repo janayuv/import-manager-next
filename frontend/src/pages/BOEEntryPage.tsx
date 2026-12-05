@@ -683,18 +683,41 @@ export function BOEEntryPage() {
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
                     <Label htmlFor="freightCost">Freight (INR)</Label>
-                    {freightIncluded && <span className="text-[10px] text-muted-foreground">(Included)</span>}
+                    {freightIncluded ? (
+                      <span className="text-[10px] text-muted-foreground">(Included)</span>
+                    ) : params.airFreightBasis === 'deemed_20' ? (
+                      <Badge variant="outline" className="text-[9px] px-1 py-0 text-primary border-primary/30">
+                        20% FOB
+                      </Badge>
+                    ) : result?.freightCappedAt20Pct ? (
+                      <Badge variant="warning" className="text-[9px] px-1 py-0">
+                        Capped 20%
+                      </Badge>
+                    ) : null}
                   </div>
                   <Input
                     id="freightCost"
                     type="number"
                     step="0.01"
-                    disabled={freightIncluded}
-                    value={params.freightCost}
+                    disabled={freightIncluded || params.airFreightBasis === 'deemed_20'}
+                    value={
+                      params.airFreightBasis === 'deemed_20' && !freightIncluded
+                        ? (result?.totalFreight ?? 0)
+                        : params.freightCost
+                    }
                     onChange={(e) =>
                       void recompute({ ...params, freightCost: Number.parseFloat(e.target.value) || 0 })
                     }
                   />
+                  {!freightIncluded &&
+                    (params.airFreightBasis === 'actual_capped' || params.airFreightBasis === 'deemed_20') &&
+                    result && (
+                      <div className="text-[10px] text-muted-foreground font-mono">
+                        {result.freightCappedAt20Pct && params.airFreightBasis === 'actual_capped'
+                          ? `Capped at 20% FOB: ₹${result.totalFreight.toLocaleString()} (Actual ₹${result.actualFreightInput.toLocaleString()})`
+                          : `20% FOB Limit: ₹${(result.maxAirFreight20Pct ?? 0).toLocaleString()}`}
+                      </div>
+                    )}
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
@@ -734,7 +757,9 @@ export function BOEEntryPage() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="interest">Interest (INR)</Label>
+                  <Label htmlFor="interest" title="Sum of BOE 15.INT + 16.PNLTY + 17.FINE">
+                    Interest / Fine / Penalty (INR)
+                  </Label>
                   <Input
                     id="interest"
                     type="number"
@@ -771,7 +796,7 @@ export function BOEEntryPage() {
               </div>
 
               {/* Incoterm & Statutory Insurance Rules Bar */}
-              <div className="grid gap-4 rounded-lg border border-border/40 bg-muted/20 p-3 md:grid-cols-3">
+              <div className="grid gap-4 rounded-lg border border-border/40 bg-muted/20 p-3 md:grid-cols-4">
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold">Incoterm (Incoterms 2020)</Label>
                   <Select
@@ -787,6 +812,40 @@ export function BOEEntryPage() {
                           {term}
                         </SelectItem>
                       ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Freight Basis (Air Rule 10(2))</Label>
+                  <Select
+                    value={freightIncluded ? 'included' : params.airFreightBasis || 'actual_uncapped'}
+                    disabled={freightIncluded}
+                    onValueChange={(val) => {
+                      if (val === 'included') return;
+                      void recompute({
+                        ...params,
+                        shipmentMode: val === 'actual_uncapped' ? params.shipmentMode : 'Air',
+                        airFreightBasis: val,
+                      });
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs" aria-label="Freight Basis">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="included" disabled={!freightIncluded} className="text-xs">
+                        Included in Invoice ({params.incoterm})
+                      </SelectItem>
+                      <SelectItem value="actual_uncapped" className="text-xs">
+                        Actual Freight (Sea / Uncapped)
+                      </SelectItem>
+                      <SelectItem value="actual_capped" className="text-xs">
+                        Air — Actual (Capped at 20% FOB)
+                      </SelectItem>
+                      <SelectItem value="deemed_20" className="text-xs">
+                        Air — Not Ascertainable (20% FOB)
+                      </SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
