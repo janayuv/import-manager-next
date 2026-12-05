@@ -26,6 +26,9 @@ func setupRecycleEnv(t *testing.T) *bootstrap.Runtime {
 	if _, err := rt.Security.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
 		t.Fatalf("admin setup failed: %v", err)
 	}
+	if rt.Scheduler != nil {
+		rt.Scheduler.Stop()
+	}
 	return rt
 }
 
@@ -274,11 +277,12 @@ func TestRetentionPolicyOverviewBatchAndMultiPassExpiry(t *testing.T) {
 	if _, err := rt.RecycleBin.SaveRetentionPolicy(0, false); err == nil {
 		t.Fatal("expected error for retentionDays=0")
 	}
-	pol, err := rt.RecycleBin.SaveRetentionPolicy(15, true)
+	// Keep auto-purge disabled while asserting pre-purge overview/filter queries so background startup catch-up cannot race.
+	pol, err := rt.RecycleBin.SaveRetentionPolicy(15, false)
 	if err != nil {
 		t.Fatalf("SaveRetentionPolicy failed: %v", err)
 	}
-	if pol.RetentionDays != 15 || !pol.AutoPurgeEnabled {
+	if pol.RetentionDays != 15 || pol.AutoPurgeEnabled {
 		t.Fatalf("unexpected retention policy: %+v", pol)
 	}
 
@@ -332,8 +336,10 @@ func TestRetentionPolicyOverviewBatchAndMultiPassExpiry(t *testing.T) {
 		t.Fatalf("expected 2 filtered expired alice records, got total=%d err=%v", filtered.Total, err)
 	}
 
-	// Cross-table batch restore + batch purge on recent expense_type & aged supplier
-	// First run scheduled retention runner -> should purge the 2 expired records (leaf-first multi-pass!)
+	// Enable auto-purge and run scheduled retention runner -> should purge the 2 expired records (leaf-first multi-pass!)
+	if _, err := rt.RecycleBin.SaveRetentionPolicy(15, true); err != nil {
+		t.Fatalf("SaveRetentionPolicy enable failed: %v", err)
+	}
 	runner := recycle_bin.NewRetentionRunner(rt.RecycleBin)
 	if err := runner.RunScheduledRetentionPurge(context.Background()); err != nil {
 		t.Fatalf("RunScheduledRetentionPurge failed: %v", err)
