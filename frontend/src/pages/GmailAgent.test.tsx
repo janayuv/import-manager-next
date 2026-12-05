@@ -118,6 +118,12 @@ vi.mock('@/services/company-service', () => ({
   },
 }));
 
+vi.mock('@/services/ai-service', () => ({
+  aiService: {
+    getSettings: vi.fn(),
+  },
+}));
+
 import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthProvider } from '@/contexts/AuthContext';
@@ -125,6 +131,7 @@ import { GmailAgentPage } from '@/pages/GmailAgentPage';
 import { extractTextFromPdf } from '@/lib/cbic-parser';
 import { compressImageFileToDataUrl, renderPdfPagesToDataUrls } from '@/lib/document-ai';
 import { openExternalURL } from '@/services/app-service';
+import { aiService } from '@/services/ai-service';
 import {
   gmailAgentService,
   type GmailProposalDetail,
@@ -806,10 +813,29 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
       allowedSenders: ['ops@company.com'],
       pollingIntervalMinutes: 15,
       lookbackDays: 7,
+      aiProvider: '',
+      aiModel: '',
       lastSyncAt: '2026-12-03T09:00:00Z',
       lastSyncStatus: 'SUCCESS',
       lastSyncError: '',
       lastSyncNewCount: 2,
+    });
+    vi.mocked(aiService.getSettings).mockResolvedValue({
+      enabled: true,
+      provider: 'openrouter',
+      primaryModel: 'openrouter/free',
+      fallbackModels: [],
+      dailyCallLimit: 45,
+      redactSensitiveData: true,
+      hasApiKey: true,
+      apiKeyHint: 'sk-or-••••1111',
+      configuredProviders: {
+        openrouter: 'sk-or-••••1111',
+        google: 'AIza••••2222',
+        anthropic: 'sk-ant-••••3333',
+      },
+      callsUsedToday: 4,
+      quotaDateUtc: '2026-12-05',
     });
     vi.mocked(gmailAgentService.getPendingCount).mockResolvedValue({
       pendingReview: 1,
@@ -1821,5 +1847,96 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     await waitFor(() => {
       expect((screen.getByLabelText('Invoice Value') as HTMLInputElement).value).toBe('9999.5');
     });
+  });
+
+  it('displays active AI provider, lets manager switch Email AI Inbox provider in header & settings, and shows proposal modelUsed', async () => {
+    const summary = makeSummary({
+      id: 'PRP-AI-1',
+      approvalStatus: 'PENDING_REVIEW',
+      modelUsed: 'gemini-2.5-flash',
+    });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(makeDetail({ summary }));
+
+    renderPage();
+
+    expect(await screen.findByText(/Model:\s*gemini-2\.5-flash/i)).toBeInTheDocument();
+    const headerSelect = screen.getByLabelText('Email AI Inbox Provider') as HTMLSelectElement;
+    expect(headerSelect.value).toBe('global');
+
+    // Quick-switch Email AI Inbox provider in header to Google Gemini
+    fireEvent.change(headerSelect, { target: { value: 'google' } });
+
+    await waitFor(() => {
+      expect(gmailAgentService.saveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiProvider: 'google',
+          aiModel: '',
+        }),
+      );
+    });
+
+    // Open Settings dialog and configure provider + custom model override
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
+    const dialog = await screen.findByRole('dialog');
+    const settingsProviderSelect = within(dialog).getByLabelText('Email AI Provider') as HTMLSelectElement;
+    fireEvent.change(settingsProviderSelect, { target: { value: 'anthropic' } });
+    const modelInput = within(dialog).getByLabelText('Email AI Model Override') as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: 'claude-sonnet-4-20250514' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Settings/i }));
+
+    await waitFor(() => {
+      expect(gmailAgentService.saveConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          aiProvider: 'anthropic',
+          aiModel: 'claude-sonnet-4-20250514',
+        }),
+      );
+    });
+  });
+
+  it('assigns all invoice lines to a single container in one shot inside Email AI Inbox', async () => {
+    const summary = makeSummary({ id: 'PRP-CONT-BULK', approvalStatus: 'PENDING_REVIEW' });
+    const baseExtracted = makeDetail().extracted;
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(
+      makeDetail({
+        summary,
+        extracted: {
+          ...baseExtracted,
+          containers: [{ containerNumber: 'MSCU9998887', containerSizeType: '40FT' }],
+          lines: [
+            {
+              partNumber: 'P-1',
+              description: 'Part 1',
+              unit: 'PCS',
+              quantity: 5,
+              unitPrice: 10,
+              containerNumber: '',
+              matched: true,
+              itemId: 'ITM-1',
+            },
+            {
+              partNumber: 'P-2',
+              description: 'Part 2',
+              unit: 'PCS',
+              quantity: 5,
+              unitPrice: 20,
+              containerNumber: '',
+              matched: true,
+              itemId: 'ITM-2',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderPage();
+
+    const assignBtn = await screen.findByRole('button', { name: /Assign All Lines/i });
+    fireEvent.click(assignBtn);
+
+    expect((screen.getByLabelText('Container line 1') as HTMLInputElement).value).toBe('MSCU9998887');
+    expect((screen.getByLabelText('Container line 2') as HTMLInputElement).value).toBe('MSCU9998887');
   });
 });

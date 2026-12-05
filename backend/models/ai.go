@@ -218,6 +218,8 @@ type AIExtractedLogisticsInput struct {
 	Attachments        []AIExtractedLogisticsAttachment `json:"attachments"`
 	ImageDataURLs      []string                         `json:"imageDataUrls"`
 	CustomInstructions string                           `json:"customInstructions,omitempty"`
+	ProviderOverride   string                           `json:"providerOverride,omitempty"`
+	ModelOverride      string                           `json:"modelOverride,omitempty"`
 }
 
 // AIExtractedContainer represents a container number and size/type extracted from a logistics email or attachment.

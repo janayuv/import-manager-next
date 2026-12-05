@@ -50,19 +50,30 @@ var SupportedProviders = []string{
 }
 
 func normalizeProvider(raw string) string {
+	if p, ok := NormalizeSupportedProvider(raw); ok {
+		return p
+	}
+	return ProviderOpenRouter
+}
+
+// NormalizeSupportedProvider normalizes a provider string into a canonical provider ID.
+// Empty, "global", and "default" values return ("", false); unknown values return ("", false).
+func NormalizeSupportedProvider(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", ProviderOpenRouter, "open router":
-		return ProviderOpenRouter
+	case "", "global", "default":
+		return "", false
+	case ProviderOpenRouter, "open router":
+		return ProviderOpenRouter, true
 	case ProviderOpenAI, "chatgpt", "gpt":
-		return ProviderOpenAI
+		return ProviderOpenAI, true
 	case ProviderGoogle, "gemini", "google gemini":
-		return ProviderGoogle
+		return ProviderGoogle, true
 	case ProviderDeepSeek, "deep seek":
-		return ProviderDeepSeek
+		return ProviderDeepSeek, true
 	case ProviderAnthropic, "claude", "anthropic claude":
-		return ProviderAnthropic
+		return ProviderAnthropic, true
 	default:
-		return ProviderOpenRouter
+		return "", false
 	}
 }
 

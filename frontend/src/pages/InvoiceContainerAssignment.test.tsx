@@ -904,4 +904,219 @@ describe('Invoice Container Assignment UI', () => {
       'Unknown container (CONT-MISSING)',
     );
   });
+
+  it('auto-defaults single-container shipments in InvoiceWizardPage and assigns all or unassigned lines in one shot', async () => {
+    const mockDetail = {
+      invoice: {
+        id: 'INV-BULK-1',
+        shipmentId: 'SHP-SINGLE',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-SINGLE-1',
+        invoiceDate: '2026-12-05',
+        currency: 'USD',
+        shipmentInvoiceValue: 200,
+        computedTotal: 200,
+        lineCount: 2,
+        status: 'Draft',
+        lineTotalDecimals: 2,
+        invoiceTotalDecimals: 2,
+        shipmentFrozen: false,
+      },
+      lines: [
+        {
+          id: 'IL-B1',
+          invoiceId: 'INV-BULK-1',
+          itemId: 'ITM-1',
+          containerId: '',
+          containerNumber: '',
+          containerSizeType: '',
+          partNumber: 'PART-1',
+          itemDescription: 'Part 1',
+          unit: 'PCS',
+          hsnCode: '8501',
+          quantity: 1,
+          unitPrice: 100,
+          masterUnitPrice: 100,
+          lineTotal: 100,
+          dutyPercent: 7.5,
+          swsPercent: 10,
+          igstPercent: 18,
+          priceDiverged: false,
+        },
+        {
+          id: 'IL-B2',
+          invoiceId: 'INV-BULK-1',
+          itemId: 'ITM-2',
+          containerId: '',
+          containerNumber: '',
+          containerSizeType: '',
+          partNumber: 'PART-2',
+          itemDescription: 'Part 2',
+          unit: 'PCS',
+          hsnCode: '8502',
+          quantity: 1,
+          unitPrice: 100,
+          masterUnitPrice: 100,
+          lineTotal: 100,
+          dutyPercent: 7.5,
+          swsPercent: 10,
+          igstPercent: 18,
+          priceDiverged: false,
+        },
+      ],
+    };
+
+    vi.mocked(invoiceService.listActiveShipments).mockResolvedValue([]);
+    vi.mocked(invoiceService.list).mockResolvedValue([mockDetail.invoice]);
+    vi.mocked(invoiceService.getDetail).mockResolvedValue(mockDetail);
+    vi.mocked(shipmentService.listContainers).mockResolvedValue([
+      makeContainer({
+        id: 'CONT-SINGLE',
+        shipmentId: 'SHP-SINGLE',
+        containerNumber: 'MSCU1234567',
+        containerSizeType: '40FT',
+      }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/invoice-wizard?id=INV-BULK-1']}>
+        <AuthProvider>
+          <InvoiceWizardPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /Default Container/i })).toHaveTextContent(
+        'MSCU1234567 (40FT)',
+      );
+    });
+
+    const assignAllBtn = screen.getByRole('button', { name: /Assign to All \(2\)/i });
+    fireEvent.click(assignAllBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /Container for line 1/i })).toHaveTextContent(
+        'MSCU1234567 (40FT)',
+      );
+      expect(screen.getByRole('combobox', { name: /Container for line 2/i })).toHaveTextContent(
+        'MSCU1234567 (40FT)',
+      );
+    });
+  });
+
+  it('supports single-shot Assign All Lines inside InvoicesPage detail dialog', async () => {
+    const mockDetail = {
+      invoice: {
+        id: 'INV-LIST-BULK',
+        shipmentId: 'SHP-LIST-BULK',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-LB-1',
+        invoiceDate: '2026-12-05',
+        currency: 'USD',
+        shipmentInvoiceValue: 200,
+        computedTotal: 200,
+        lineCount: 2,
+        status: 'Finalized',
+        lineTotalDecimals: 2,
+        invoiceTotalDecimals: 2,
+        shipmentFrozen: false,
+      },
+      lines: [
+        {
+          id: 'IL-LB1',
+          invoiceId: 'INV-LIST-BULK',
+          itemId: 'ITM-1',
+          containerId: '',
+          containerNumber: '',
+          containerSizeType: '',
+          partNumber: 'PART-A',
+          itemDescription: 'Part A',
+          unit: 'PCS',
+          hsnCode: '8501',
+          quantity: 2,
+          unitPrice: 50,
+          masterUnitPrice: 50,
+          lineTotal: 100,
+          dutyPercent: 7.5,
+          swsPercent: 10,
+          igstPercent: 18,
+          priceDiverged: false,
+        },
+        {
+          id: 'IL-LB2',
+          invoiceId: 'INV-LIST-BULK',
+          itemId: 'ITM-2',
+          containerId: '',
+          containerNumber: '',
+          containerSizeType: '',
+          partNumber: 'PART-B',
+          itemDescription: 'Part B',
+          unit: 'PCS',
+          hsnCode: '8502',
+          quantity: 2,
+          unitPrice: 50,
+          masterUnitPrice: 50,
+          lineTotal: 100,
+          dutyPercent: 5,
+          swsPercent: 10,
+          igstPercent: 18,
+          priceDiverged: false,
+        },
+      ],
+    };
+
+    vi.mocked(invoiceService.list).mockResolvedValue([mockDetail.invoice]);
+    vi.mocked(invoiceService.getDetail).mockResolvedValue(mockDetail);
+    vi.mocked(shipmentService.listContainers).mockResolvedValue([
+      makeContainer({
+        id: 'CONT-SINGLE-L',
+        shipmentId: 'SHP-LIST-BULK',
+        containerNumber: 'WHLU5837201',
+        containerSizeType: '40FT',
+      }),
+    ]);
+    vi.mocked(invoiceWizardService.saveInvoice).mockResolvedValue({
+      ...mockDetail,
+      lines: mockDetail.lines.map((l) => ({
+        ...l,
+        containerId: 'CONT-SINGLE-L',
+        containerNumber: 'WHLU5837201',
+        containerSizeType: '40FT',
+      })),
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <InvoicesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('INV-LIST-BULK')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTitle('View Details'));
+
+    const assignBtn = await screen.findByRole('button', { name: /Assign All Lines/i });
+    fireEvent.click(assignBtn);
+
+    await waitFor(() => {
+      expect(invoiceWizardService.saveInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          invoiceId: 'INV-LIST-BULK',
+          shipmentId: 'SHP-LIST-BULK',
+          finalize: true,
+          lines: [
+            expect.objectContaining({ itemId: 'ITM-1', containerId: 'CONT-SINGLE-L' }),
+            expect.objectContaining({ itemId: 'ITM-2', containerId: 'CONT-SINGLE-L' }),
+          ],
+        }),
+      );
+    });
+  });
 });

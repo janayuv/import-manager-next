@@ -3496,3 +3496,58 @@ func TestApproveProposal_ResolvesItemByEditedPartNumberWhenItemIDEmpty(t *testin
 		t.Fatalf("expected APPROVED with invoice ID, got status=%s inv=%q", approved.Summary.ApprovalStatus, approved.ApprovedInvoiceID)
 	}
 }
+
+func TestSaveAndGetConfig_AIProviderAndForwardsToExtractor(t *testing.T) {
+	env := setupGmailEnv(t)
+	switchSessionRole(t, env, "manager")
+
+	saved, err := env.svc.SaveConfig(models.SaveGmailAgentConfigInput{
+		Enabled:                true,
+		ReuseDriveOAuthClient:  true,
+		PollingIntervalMinutes: 15,
+		LookbackDays:           7,
+		AIProvider:             "gemini",
+		AIModel:                "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	if saved.AIProvider != "google" || saved.AIModel != "gemini-2.5-pro" {
+		t.Fatalf("expected normalized AIProvider=google and AIModel=gemini-2.5-pro, got %+v", saved)
+	}
+
+	loaded, err := env.svc.GetConfig()
+	if err != nil {
+		t.Fatalf("GetConfig failed: %v", err)
+	}
+	if loaded.AIProvider != "google" || loaded.AIModel != "gemini-2.5-pro" {
+		t.Fatalf("expected persisted AIProvider=google and AIModel=gemini-2.5-pro, got %+v", loaded)
+	}
+
+	seedTestStagedEmail(t, env.db, "EML-AI-PROV", "gm-ai-prov", "Invoice", "Body", "PENDING_AI", "ATT-AI-PROV", "inv.pdf")
+	var capturedProvider, capturedModel string
+	env.svc.SetAIExtractor(&mockAIExtractor{
+		handler: func(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			capturedProvider = in.ProviderOverride
+			capturedModel = in.ModelOverride
+			return models.AIExtractedLogisticsResult{
+				DocCategory:   "COMMERCIAL_INVOICE",
+				SupplierName:  "Acme",
+				InvoiceNumber: "INV-PROV-1",
+				Currency:      "USD",
+				TotalValue:    10,
+				ModelUsed:     "gemini-2.5-pro",
+			}, nil
+		},
+	})
+
+	switchSessionRole(t, env, "operator")
+	if _, err := env.svc.SubmitPreparedEmail("EML-AI-PROV", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-AI-PROV", ExtractedText: "Invoice INV-PROV-1", PrepStatus: "READY"},
+	}, nil); err != nil {
+		t.Fatalf("SubmitPreparedEmail failed: %v", err)
+	}
+	if capturedProvider != "google" || capturedModel != "gemini-2.5-pro" {
+		t.Fatalf("expected provider=google model=gemini-2.5-pro forwarded to extractor, got provider=%q model=%q", capturedProvider, capturedModel)
+	}
+}

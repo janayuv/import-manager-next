@@ -7,6 +7,8 @@ type GmailAgentConfig struct {
 	AllowedSenders         []string `json:"allowedSenders"`
 	PollingIntervalMinutes int      `json:"pollingIntervalMinutes"`
 	LookbackDays           int      `json:"lookbackDays"`
+	AIProvider             string   `json:"aiProvider,omitempty"`
+	AIModel                string   `json:"aiModel,omitempty"`
 	LastSyncAt             string   `json:"lastSyncAt"`
 	LastSyncStatus         string   `json:"lastSyncStatus"`
 	LastSyncError          string   `json:"lastSyncError"`
@@ -20,6 +22,8 @@ type SaveGmailAgentConfigInput struct {
 	AllowedSenders         []string `json:"allowedSenders"`
 	PollingIntervalMinutes int      `json:"pollingIntervalMinutes"`
 	LookbackDays           int      `json:"lookbackDays"`
+	AIProvider             string   `json:"aiProvider,omitempty"`
+	AIModel                string   `json:"aiModel,omitempty"`
 }
 
 // GmailOAuthClientInput registers Google Cloud OAuth2 desktop client credentials for Gmail.

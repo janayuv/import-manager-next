@@ -510,6 +510,10 @@ func (s *Service) executeMultimodalCompletion(
 }
 
 func (s *Service) requireReady(allowWhenDisabled bool) (persistedAIConfig, string, error) {
+	return s.requireReadyWithOverride(allowWhenDisabled, "", "")
+}
+
+func (s *Service) requireReadyWithOverride(allowWhenDisabled bool, providerOverride, modelOverride string) (persistedAIConfig, string, error) {
 	cfg, err := s.loadConfig()
 	if err != nil {
 		return cfg, "", err
@@ -517,6 +521,19 @@ func (s *Service) requireReady(allowWhenDisabled bool) (persistedAIConfig, strin
 	if !allowWhenDisabled && !cfg.Enabled {
 		return cfg, "", fmt.Errorf("%s AI assistant is disabled; enable it in Application Settings first", providerDisplayName(cfg.Provider))
 	}
+
+	if normOverride, ok := NormalizeSupportedProvider(providerOverride); ok {
+		if normOverride != cfg.Provider {
+			cfg.Provider = normOverride
+			cfg.PrimaryModel = providerDefaultModel(normOverride)
+			cfg.FallbackModels = nil
+		}
+	}
+	if trimmedModel := strings.TrimSpace(modelOverride); trimmedModel != "" {
+		cfg.PrimaryModel = trimmedModel
+		cfg.FallbackModels = nil
+	}
+
 	apiKey, err := s.resolveAPIKeyForProvider(cfg.Provider)
 	if err != nil {
 		return cfg, "", err
@@ -1886,7 +1903,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		return models.AIExtractedLogisticsResult{}, errors.New("email subject, body text, attachment text, or document image is required")
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.requireReadyWithOverride(false, in.ProviderOverride, in.ModelOverride)
 	if err != nil {
 		return models.AIExtractedLogisticsResult{}, err
 	}
@@ -2130,6 +2147,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 			entityID = res.BLAWBNumber
 		}
 		_ = s.audit.RecordUserActivity(actorUserID, "AI_EXTRACT_LOGISTICS_EMAIL", "gmail_email", entityID, "SUCCESS", "INFO", map[string]any{
+			"provider":       cfg.Provider,
 			"model":          modelUsed,
 			"docCategory":    res.DocCategory,
 			"containerCount": len(cleanContainers),

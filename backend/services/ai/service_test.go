@@ -1073,3 +1073,108 @@ func TestMultiProviderSupport_OpenAIGoogleDeepSeekAnthropic(t *testing.T) {
 		t.Fatalf("expected deepseek removed and anthropic preserved, got %+v", afterDel.ConfiguredProviders)
 	}
 }
+
+func TestExtractLogisticsEmail_ProviderOverrideAndIsolation(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	var openRouterHits, googleFlashHits, googleProHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/openrouter/chat/completions":
+			openRouterHits++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "openrouter/free",
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"docCategory":"COMMERCIAL_INVOICE","supplierName":"OpenRouter Export","invoiceNumber":"OR-100","currency":"USD","totalValue":100}`}},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/google/models/gemini-2.5-flash:generateContent":
+			googleFlashHits++
+			if r.Header.Get("x-goog-api-key") != "AIza-gemini-override123" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-flash",
+				"candidates": []map[string]any{
+					{"content": map[string]any{"parts": []map[string]any{{"text": `{"docCategory":"COMMERCIAL_INVOICE","supplierName":"Gemini Override","invoiceNumber":"GEM-200","currency":"USD","totalValue":200}`}}}},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/google/models/gemini-2.5-pro:generateContent":
+			googleProHits++
+			if r.Header.Get("x-goog-api-key") != "AIza-gemini-override123" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-pro",
+				"candidates": []map[string]any{
+					{"content": map[string]any{"parts": []map[string]any{{"text": `{"docCategory":"COMMERCIAL_INVOICE","supplierName":"Gemini Pro","invoiceNumber":"GEM-300","currency":"USD","totalValue":300}`}}}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rt.AI.ProviderBaseURLs = map[string]string{
+		ai.ProviderOpenRouter: srv.URL + "/openrouter",
+		ai.ProviderGoogle:     srv.URL + "/google",
+	}
+
+	if _, err := rt.AI.SaveProviderAPIKey("openrouter", "sk-or-override-test123"); err != nil {
+		t.Fatalf("SaveProviderAPIKey openrouter: %v", err)
+	}
+	if _, err := rt.AI.SaveProviderAPIKey("google", "AIza-gemini-override123"); err != nil {
+		t.Fatalf("SaveProviderAPIKey google: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:      true,
+		Provider:     "openrouter",
+		PrimaryModel: "openrouter/free",
+	}); err != nil {
+		t.Fatalf("SaveSettings openrouter: %v", err)
+	}
+
+	baseInput := models.AIExtractedLogisticsInput{
+		Subject:  "Invoice Override Check",
+		BodyText: "Attached commercial invoice",
+	}
+	orRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), baseInput)
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail global openrouter: %v", err)
+	}
+	if orRes.InvoiceNumber != "OR-100" || orRes.ModelUsed != "openrouter/free" {
+		t.Fatalf("unexpected openrouter result: %+v", orRes)
+	}
+
+	overrideInput := baseInput
+	overrideInput.ProviderOverride = "google"
+	gemRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), overrideInput)
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail override google: %v", err)
+	}
+	if gemRes.InvoiceNumber != "GEM-200" || gemRes.ModelUsed != "gemini-2.5-flash" || gemRes.Cached {
+		t.Fatalf("expected fresh google extraction isolated from openrouter cache, got %+v", gemRes)
+	}
+
+	proInput := overrideInput
+	proInput.ModelOverride = "gemini-2.5-pro"
+	proRes, err := rt.AI.ExtractLogisticsEmail(context.Background(), proInput)
+	if err != nil {
+		t.Fatalf("ExtractLogisticsEmail override google pro: %v", err)
+	}
+	if proRes.InvoiceNumber != "GEM-300" || proRes.ModelUsed != "gemini-2.5-pro" || proRes.Cached {
+		t.Fatalf("expected gemini-2.5-pro extraction, got %+v", proRes)
+	}
+	if openRouterHits != 1 || googleFlashHits != 1 || googleProHits != 1 {
+		t.Fatalf("expected 1 hit each, got or=%d flash=%d pro=%d", openRouterHits, googleFlashHits, googleProHits)
+	}
+
+	missingKeyInput := baseInput
+	missingKeyInput.ProviderOverride = "anthropic"
+	if _, err := rt.AI.ExtractLogisticsEmail(context.Background(), missingKeyInput); err == nil || !strings.Contains(err.Error(), "Anthropic Claude") {
+		t.Fatalf("expected missing Anthropic API key error, got %v", err)
+	}
+}

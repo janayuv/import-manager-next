@@ -767,6 +767,7 @@ func (s *Service) extractAndStageProposal(
 	_ = attRows.Close()
 
 	customInstruction := loadEmailAIInstruction(ctx, db, emailID)
+	gmailCfg, _ := s.loadConfigUnlocked()
 
 	aiRes, err := extractor.ExtractLogisticsEmail(ctx, models.AIExtractedLogisticsInput{
 		Subject:            subject,
@@ -777,6 +778,8 @@ func (s *Service) extractAndStageProposal(
 		Attachments:        aiAtts,
 		ImageDataURLs:      imageDataURLs,
 		CustomInstructions: customInstruction,
+		ProviderOverride:   gmailCfg.AIProvider,
+		ModelOverride:      gmailCfg.AIModel,
 	})
 	if err != nil {
 		return models.GmailProposalDetail{}, gmailErr("AI logistics extraction failed", err)

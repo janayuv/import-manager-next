@@ -118,6 +118,7 @@ export function InvoicesPage() {
 
   // Line item inline editing states
   const [containers, setContainers] = React.useState<ShipmentContainer[]>([]);
+  const [bulkContainerId, setBulkContainerId] = React.useState<string>('');
   const [editingLine, setEditingLine] = React.useState<InvoiceLineItem | null>(null);
   const [editContainerId, setEditContainerId] = React.useState<string>('');
   const [editQty, setEditQty] = React.useState<number>(1);
@@ -180,11 +181,19 @@ export function InvoicesPage() {
     void Promise.resolve(shipmentService.listContainers?.(shipmentId))
       .then((rows) => {
         if (!cancelled) {
-          setContainers(Array.isArray(rows) ? rows : []);
+          const list = Array.isArray(rows) ? rows : [];
+          setContainers(list);
+          setBulkContainerId((prev) => {
+            if (prev && list.some((c) => c.id === prev)) return prev;
+            return list.length === 1 ? (list[0]?.id ?? '') : '';
+          });
         }
       })
       .catch(() => {
-        if (!cancelled) setContainers([]);
+        if (!cancelled) {
+          setContainers([]);
+          setBulkContainerId('');
+        }
       });
     return () => {
       cancelled = true;
@@ -229,6 +238,53 @@ export function InvoicesPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleBulkAssignContainers = async () => {
+    if (!detail || detail.invoice.shipmentFrozen) return;
+    const targetId = bulkContainerId || (containers.length === 1 ? (containers[0]?.id ?? '') : '');
+    if (!targetId) return;
+    const currentLines = detail.lines ?? [];
+    if (currentLines.length === 0) return;
+
+    setLineActionLoading(true);
+    try {
+      const updatedLines = currentLines.map((l) => ({
+        ...toLineInput(l),
+        containerId: targetId,
+      }));
+      const lineDec = detail.invoice.lineTotalDecimals;
+      const invDec = detail.invoice.invoiceTotalDecimals;
+      const computedSum = updatedLines.reduce(
+        (acc, l) => acc + roundPrecision(l.quantity * l.unitPrice, lineDec),
+        0,
+      );
+      const newTotal = roundPrecision(computedSum, invDec);
+      const matches =
+        Math.round(newTotal * 100) === Math.round(detail.invoice.shipmentInvoiceValue * 100);
+      const willFinalize = detail.invoice.status === 'Finalized' && matches;
+
+      const saved = await invoiceWizardService.saveInvoice({
+        invoiceId: detail.invoice.id,
+        shipmentId: detail.invoice.shipmentId,
+        finalize: willFinalize,
+        freezeShipment: false,
+        lineTotalDecimals: lineDec,
+        invoiceTotalDecimals: invDec,
+        lines: updatedLines,
+      });
+
+      setDetail(saved);
+      await load();
+      const targetContainer = containers.find((c) => c.id === targetId);
+      toast.success(
+        `Assigned all ${updatedLines.length} line(s) to ${targetContainer?.containerNumber ?? 'container'}`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLineActionLoading(false);
     }
   };
 
@@ -692,6 +748,45 @@ export function InvoicesPage() {
                   </Button>
                 )}
               </div>
+
+              {!detail.invoice.shipmentFrozen &&
+                containers.length > 0 &&
+                (detail.lines ?? []).length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Single-shot container assignment:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Bulk Assign Container"
+                        disabled={lineActionLoading}
+                        value={bulkContainerId || (containers.length === 1 ? (containers[0]?.id ?? '') : '')}
+                        onChange={(e) => setBulkContainerId(e.target.value)}
+                        className="h-8 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs"
+                      >
+                        {containers.length > 1 && <option value="">Select container...</option>}
+                        {containers.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.containerNumber} ({c.containerSizeType})
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          lineActionLoading ||
+                          !(bulkContainerId || (containers.length === 1 ? (containers[0]?.id ?? '') : ''))
+                        }
+                        onClick={() => void handleBulkAssignContainers()}
+                        className="h-8 text-xs"
+                      >
+                        Assign All Lines
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
               <Table>
                 <TableHeader>

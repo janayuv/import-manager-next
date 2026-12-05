@@ -212,7 +212,10 @@ export function InvoiceWizardPage() {
         if (cancelled) return;
         const list = Array.isArray(rows) ? rows : [];
         setContainers(list);
-        setDefaultContainerId((prev) => (prev && list.some((c) => c.id === prev) ? prev : ''));
+        setDefaultContainerId((prev) => {
+          if (prev && list.some((c) => c.id === prev)) return prev;
+          return list.length === 1 ? (list[0]?.id ?? '') : '';
+        });
       })
       .catch(() => {
         if (!cancelled) {
@@ -429,6 +432,29 @@ export function InvoiceWizardPage() {
     if (!selectedShipment) return false;
     return Math.round(computedInvoiceTotal * 100) === Math.round(selectedShipment.invoiceValue * 100);
   }, [computedInvoiceTotal, selectedShipment]);
+
+  const bulkTargetContainerId =
+    defaultContainerId || (containers.length === 1 ? (containers[0]?.id ?? '') : '');
+  const unassignedLinesCount = React.useMemo(
+    () => lines.filter((l) => !l.containerId).length,
+    [lines],
+  );
+
+  const handleBulkAssignContainer = (onlyUnassigned: boolean) => {
+    if (!bulkTargetContainerId) return;
+    const targetContainer = containers.find((c) => c.id === bulkTargetContainerId);
+    let updatedCount = 0;
+    const next = lines.map((l) => {
+      if (onlyUnassigned && l.containerId) return l;
+      if (l.containerId !== bulkTargetContainerId) updatedCount++;
+      return { ...l, containerId: bulkTargetContainerId };
+    });
+    setLines(next);
+    saveLocalDraft(next);
+    toast.success(
+      `Assigned ${updatedCount || next.length} line(s) to ${targetContainer?.containerNumber ?? 'container'}`,
+    );
+  };
 
   const handleAddSpecificItem = React.useCallback(
     (item: Item) => {
@@ -1096,6 +1122,32 @@ export function InvoiceWizardPage() {
                   </SelectContent>
                 </Select>
               </div>
+              {containers.length > 0 && lines.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!bulkTargetContainerId}
+                    onClick={() => handleBulkAssignContainer(false)}
+                    title="Assign all line items in this invoice to the selected container"
+                  >
+                    Assign to All ({lines.length})
+                  </Button>
+                  {unassignedLinesCount > 0 && unassignedLinesCount < lines.length && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!bulkTargetContainerId}
+                      onClick={() => handleBulkAssignContainer(true)}
+                      title="Assign only unassigned line items to the selected container"
+                    >
+                      Assign Unassigned ({unassignedLinesCount})
+                    </Button>
+                  )}
+                </div>
+              )}
               <div className="flex items-center space-x-2 pb-2">
                 <Switch
                   id="supplier-items-only"

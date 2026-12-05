@@ -52,6 +52,14 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  PROVIDER_META,
+  PROVIDER_ORDER,
+  normalizeOptionalProviderId,
+  normalizeProviderId,
+  type AIProviderId,
+} from '@/lib/ai-providers';
+import { aiService, type AISettings } from '@/services/ai-service';
 import { openExternalURL } from '@/services/app-service';
 import {
   gmailAgentService,
@@ -427,6 +435,8 @@ export function GmailAgentPage() {
 
   const [oauthStatus, setOauthStatus] = React.useState<GmailOAuthStatus | null>(null);
   const [config, setConfig] = React.useState<GmailAgentConfig | null>(null);
+  const [aiSettings, setAiSettings] = React.useState<AISettings | null>(null);
+  const [savingAiProvider, setSavingAiProvider] = React.useState(false);
   const [counts, setCounts] = React.useState<GmailSyncCounts>({
     pendingReview: 0,
     needsMasterData: 0,
@@ -447,6 +457,7 @@ export function GmailAgentPage() {
   const [detail, setDetail] = React.useState<GmailProposalDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = React.useState(false);
   const [form, setForm] = React.useState<EditableProposalForm | null>(null);
+  const [bulkLineContainer, setBulkLineContainer] = React.useState('');
   const [linesEdited, setLinesEdited] = React.useState(false);
   const [aiInstruction, setAiInstruction] = React.useState('');
 
@@ -473,6 +484,8 @@ export function GmailAgentPage() {
   const [newSenderInput, setNewSenderInput] = React.useState('');
   const [cfgPollingInterval, setCfgPollingInterval] = React.useState(15);
   const [cfgLookbackDays, setCfgLookbackDays] = React.useState(7);
+  const [cfgAiProvider, setCfgAiProvider] = React.useState<string>('');
+  const [cfgAiModel, setCfgAiModel] = React.useState('');
   const [clientIdInput, setClientIdInput] = React.useState('');
   const [clientSecretInput, setClientSecretInput] = React.useState('');
   const [savingClient, setSavingClient] = React.useState(false);
@@ -487,13 +500,16 @@ export function GmailAgentPage() {
     setCfgAllowedSenders(cfg.allowedSenders ?? []);
     setCfgPollingInterval(cfg.pollingIntervalMinutes);
     setCfgLookbackDays(cfg.lookbackDays || 7);
+    setCfgAiProvider(normalizeOptionalProviderId(cfg.aiProvider));
+    setCfgAiModel(cfg.aiModel ?? '');
   }, []);
 
   const loadHeaderAndCounts = React.useCallback(async () => {
-    const [statusRes, cfgRes, countsRes] = await Promise.allSettled([
+    const [statusRes, cfgRes, countsRes, aiRes] = await Promise.allSettled([
       gmailAgentService.getOAuthStatus(),
       gmailAgentService.getConfig(),
       gmailAgentService.getPendingCount(),
+      typeof aiService?.getSettings === 'function' ? aiService.getSettings() : Promise.resolve(null),
     ]);
     if (statusRes.status === 'fulfilled') {
       setOauthStatus(statusRes.value);
@@ -503,6 +519,9 @@ export function GmailAgentPage() {
     }
     if (countsRes.status === 'fulfilled') {
       setCounts(countsRes.value);
+    }
+    if (aiRes.status === 'fulfilled' && aiRes.value) {
+      setAiSettings(aiRes.value);
     }
   }, []);
 
@@ -744,12 +763,20 @@ export function GmailAgentPage() {
     setSavingSettings(true);
     try {
       const boundedLookback = Math.min(90, Math.max(1, Number(cfgLookbackDays) || 7));
+      const nextAiProvider = normalizeOptionalProviderId(cfgAiProvider);
+      const nextAiModel = cfgAiModel.trim();
+      const prevAiProvider = normalizeOptionalProviderId(config?.aiProvider);
+      const prevAiModel = (config?.aiModel ?? '').trim();
+      const includeAiOverrides = Boolean(
+        nextAiProvider || nextAiModel || prevAiProvider || prevAiModel,
+      );
       const saved = await gmailAgentService.saveConfig({
         enabled: cfgEnabled,
         reuseDriveOAuthClient: cfgReuseDrive,
         allowedSenders: cfgAllowedSenders,
         pollingIntervalMinutes: cfgPollingInterval,
         lookbackDays: boundedLookback,
+        ...(includeAiOverrides ? { aiProvider: nextAiProvider, aiModel: nextAiModel } : {}),
       });
       setConfig(saved);
       syncSettingsDraftFromConfig(saved);
@@ -760,6 +787,31 @@ export function GmailAgentPage() {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleQuickChangeAIProvider = async (nextValue: string) => {
+    if (!canManageSettings) return;
+    const nextProvider = nextValue === 'global' ? '' : normalizeOptionalProviderId(nextValue);
+    setSavingAiProvider(true);
+    try {
+      const saved = await gmailAgentService.saveConfig({
+        enabled: config?.enabled ?? true,
+        reuseDriveOAuthClient: config?.reuseDriveOAuthClient ?? true,
+        allowedSenders: config?.allowedSenders ?? [],
+        pollingIntervalMinutes: config?.pollingIntervalMinutes ?? 15,
+        lookbackDays: config?.lookbackDays || 7,
+        aiProvider: nextProvider,
+        aiModel: '',
+      });
+      setConfig(saved);
+      syncSettingsDraftFromConfig(saved);
+      const label = nextProvider ? PROVIDER_META[nextProvider].shortLabel : 'Global AI Settings';
+      toast.success(`Email AI Inbox provider set to ${label}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingAiProvider(false);
     }
   };
 
@@ -1011,6 +1063,39 @@ export function GmailAgentPage() {
     detail?.summary.proposalAction === 'NO_ACTION' ||
     !form?.supplierId;
 
+  const globalProviderId = normalizeProviderId(aiSettings?.provider);
+  const globalProviderMeta = PROVIDER_META[globalProviderId];
+  const globalModel = aiSettings?.primaryModel || globalProviderMeta.defaultModel;
+  const inboxOverrideProvider = normalizeOptionalProviderId(config?.aiProvider);
+  const effectiveProviderId: AIProviderId = inboxOverrideProvider || globalProviderId;
+  const effectiveProviderMeta = PROVIDER_META[effectiveProviderId];
+  const effectiveModel =
+    (config?.aiModel || '').trim() ||
+    (effectiveProviderId === globalProviderId ? globalModel : effectiveProviderMeta.defaultModel);
+  const effectiveHasKey = aiSettings
+    ? Boolean(
+        aiSettings.configuredProviders?.[effectiveProviderId] ||
+          (effectiveProviderId === globalProviderId && aiSettings.hasApiKey),
+      )
+    : true;
+  const draftProviderId: AIProviderId = normalizeOptionalProviderId(cfgAiProvider) || globalProviderId;
+  const draftDefaultModel =
+    draftProviderId === globalProviderId ? globalModel : PROVIDER_META[draftProviderId].defaultModel;
+
+  const validProposalContainers = React.useMemo(
+    () =>
+      (form?.containers ?? [])
+        .map((c) => c.containerNumber.trim().toUpperCase())
+        .filter(Boolean),
+    [form?.containers],
+  );
+  const effectiveBulkLineContainer =
+    bulkLineContainer && validProposalContainers.includes(bulkLineContainer)
+      ? bulkLineContainer
+      : validProposalContainers.length === 1
+        ? validProposalContainers[0]
+        : '';
+
   return (
     <div className="space-y-4">
       {/* Header Bar */}
@@ -1056,10 +1141,61 @@ export function GmailAgentPage() {
             {config?.lastSyncError && (
               <span className="text-destructive">({config.lastSyncError})</span>
             )}
+            {aiSettings && (
+              <Badge
+                variant={aiSettings.enabled && effectiveHasKey ? 'outline' : 'destructive'}
+                className="gap-1 text-[11px] font-normal"
+              >
+                <Sparkles className="h-3 w-3 text-primary" />
+                <span>
+                  AI: {effectiveProviderMeta.shortLabel}
+                  {!inboxOverrideProvider ? ' (Global)' : ''} · {effectiveModel}
+                </span>
+                {!aiSettings.enabled && <span className="font-semibold">(Disabled)</span>}
+                {aiSettings.enabled && !effectiveHasKey && (
+                  <span className="font-semibold">(No API Key)</span>
+                )}
+              </Badge>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor="gmail-header-ai-provider" className="text-xs text-muted-foreground whitespace-nowrap">
+              AI Provider
+            </Label>
+            <select
+              id="gmail-header-ai-provider"
+              aria-label="Email AI Inbox Provider"
+              disabled={!canManageSettings || savingAiProvider}
+              value={inboxOverrideProvider || 'global'}
+              onChange={(e) => void handleQuickChangeAIProvider(e.target.value)}
+              title={
+                canManageSettings
+                  ? 'Select which AI provider Email AI Inbox uses for extraction and Re-Analyze'
+                  : 'Manager+ permission (backup.settings) required to change AI provider'
+              }
+              className="flex h-8 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-xs disabled:opacity-50"
+            >
+              <option value="global">Global ({globalProviderMeta.shortLabel})</option>
+              {PROVIDER_ORDER.map((pid) => {
+                const pMeta = PROVIDER_META[pid];
+                const hasKey = aiSettings
+                  ? Boolean(
+                      aiSettings.configuredProviders?.[pid] ||
+                        (pid === globalProviderId && aiSettings.hasApiKey),
+                    )
+                  : true;
+                return (
+                  <option key={pid} value={pid}>
+                    {pMeta.shortLabel}
+                    {aiSettings && !hasKey ? ' (No Key)' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
           <Button
             type="button"
             size="sm"
@@ -1216,6 +1352,11 @@ export function GmailAgentPage() {
                       {detail.extracted.confidence && (
                         <Badge variant="outline" className="text-[10px]">
                           Confidence: {detail.extracted.confidence}
+                        </Badge>
+                      )}
+                      {detail.summary.modelUsed && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          Model: {detail.summary.modelUsed}
                         </Badge>
                       )}
                     </div>
@@ -1918,22 +2059,72 @@ export function GmailAgentPage() {
                         Created invoice saves as Draft by default. From Item Master — Invoice HSN ignored.
                       </CardDescription>
                     </div>
-                    {detail.summary.proposalAction === 'CREATE_SHIPMENT' && form.lines.length > 0 && (
-                      <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                        <input
-                          type="checkbox"
-                          aria-label="Create Draft Invoice"
-                          disabled={isReadOnlyForm}
-                          checked={form.createDraftInvoice}
-                          onChange={(e) =>
-                            setForm((prev) =>
-                              prev ? { ...prev, createDraftInvoice: e.target.checked } : prev,
-                            )
-                          }
-                        />
-                        Create Draft Invoice
-                      </label>
-                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!isReadOnlyForm &&
+                        form.lines.length > 0 &&
+                        validProposalContainers.length > 0 && (
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              aria-label="Bulk Line Container"
+                              value={effectiveBulkLineContainer}
+                              onChange={(e) => setBulkLineContainer(e.target.value)}
+                              className="h-7 rounded-md border border-input bg-background px-2 text-xs font-mono shadow-xs"
+                            >
+                              {validProposalContainers.length > 1 && (
+                                <option value="">Select container...</option>
+                              )}
+                              {validProposalContainers.map((cn) => (
+                                <option key={cn} value={cn}>
+                                  {cn}
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={!effectiveBulkLineContainer}
+                              onClick={() => {
+                                if (!effectiveBulkLineContainer) return;
+                                setLinesEdited(true);
+                                setForm((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        lines: prev.lines.map((row) => ({
+                                          ...row,
+                                          containerNumber: effectiveBulkLineContainer,
+                                        })),
+                                      }
+                                    : prev,
+                                );
+                                toast.success(
+                                  `Assigned ${form.lines.length} line(s) to ${effectiveBulkLineContainer}`,
+                                );
+                              }}
+                              className="h-7 text-xs"
+                            >
+                              Assign All Lines
+                            </Button>
+                          </div>
+                        )}
+                      {detail.summary.proposalAction === 'CREATE_SHIPMENT' && form.lines.length > 0 && (
+                        <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label="Create Draft Invoice"
+                            disabled={isReadOnlyForm}
+                            checked={form.createDraftInvoice}
+                            onChange={(e) =>
+                              setForm((prev) =>
+                                prev ? { ...prev, createDraftInvoice: e.target.checked } : prev,
+                              )
+                            }
+                          />
+                          Create Draft Invoice
+                        </label>
+                      )}
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -2597,6 +2788,75 @@ export function GmailAgentPage() {
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* AI Provider Override for Email AI Inbox */}
+            <div className="space-y-3 rounded-lg border p-3.5">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="gmail-ai-provider" className="font-medium">
+                    AI Provider for Email AI Inbox
+                  </Label>
+                  <Badge variant="outline" className="text-[11px] font-normal">
+                    Global: {globalProviderMeta.shortLabel} · {globalModel}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Choose whether Email AI Inbox follows global Application Settings or uses a dedicated AI provider and model.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="gmail-ai-provider" className="text-xs">
+                    Provider
+                  </Label>
+                  <select
+                    id="gmail-ai-provider"
+                    aria-label="Email AI Provider"
+                    disabled={!canManageSettings}
+                    value={cfgAiProvider || 'global'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCfgAiProvider(v === 'global' ? '' : v);
+                      setCfgAiModel('');
+                    }}
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs disabled:opacity-50"
+                  >
+                    <option value="global">
+                      Use Global Default ({globalProviderMeta.shortLabel})
+                    </option>
+                    {PROVIDER_ORDER.map((pid) => {
+                      const pMeta = PROVIDER_META[pid];
+                      const hasKey = aiSettings
+                        ? Boolean(
+                            aiSettings.configuredProviders?.[pid] ||
+                              (pid === globalProviderId && aiSettings.hasApiKey),
+                          )
+                        : false;
+                      return (
+                        <option key={pid} value={pid}>
+                          {pMeta.shortLabel}
+                          {aiSettings ? (hasKey ? ' (Key saved)' : ' (Not configured)') : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="gmail-ai-model" className="text-xs">
+                    Model Override (optional)
+                  </Label>
+                  <Input
+                    id="gmail-ai-model"
+                    aria-label="Email AI Model Override"
+                    disabled={!canManageSettings}
+                    value={cfgAiModel}
+                    onChange={(e) => setCfgAiModel(e.target.value)}
+                    placeholder={`Default: ${draftDefaultModel}`}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Polling & Lookback */}

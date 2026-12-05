@@ -450,6 +450,8 @@ export class AIExtractedLogisticsInput {
     "attachments": AIExtractedLogisticsAttachment[];
     "imageDataUrls": string[];
     "customInstructions"?: string;
+    "providerOverride"?: string;
+    "modelOverride"?: string;
 
     /** Creates a new AIExtractedLogisticsInput instance. */
     constructor($$source: Partial<AIExtractedLogisticsInput> = {}) {
@@ -7383,6 +7385,8 @@ export class GmailAgentConfig {
     "allowedSenders": string[];
     "pollingIntervalMinutes": number;
     "lookbackDays": number;
+    "aiProvider"?: string;
+    "aiModel"?: string;
     "lastSyncAt": string;
     "lastSyncStatus": string;
     "lastSyncError": string;
@@ -14819,6 +14823,8 @@ export class SaveGmailAgentConfigInput {
     "allowedSenders": string[];
     "pollingIntervalMinutes": number;
     "lookbackDays": number;
+    "aiProvider"?: string;
+    "aiModel"?: string;
 
     /** Creates a new SaveGmailAgentConfigInput instance. */
     constructor($$source: Partial<SaveGmailAgentConfigInput> = {}) {

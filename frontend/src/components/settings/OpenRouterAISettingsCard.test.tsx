@@ -434,4 +434,48 @@ describe('OpenRouter AI UI integrations', () => {
     });
     expect(await screen.findByText(/Connected \(OK\) • gemini-2\.5-flash/)).toBeInTheDocument();
   });
+
+  it('keeps displaying the saved active provider badge when inspecting another provider tab', async () => {
+    vi.mocked(aiService.getSettings).mockResolvedValue({
+      enabled: true,
+      provider: 'openrouter',
+      primaryModel: 'openrouter/free',
+      fallbackModels: [],
+      dailyCallLimit: 45,
+      redactSensitiveData: true,
+      hasApiKey: true,
+      apiKeyHint: 'sk-or-••••1111',
+      configuredProviders: {
+        openrouter: 'sk-or-••••1111',
+        openai: 'sk-proj-••••2222',
+        google: 'AIza••••3333',
+      },
+      callsUsedToday: 4,
+      quotaDateUtc: '2026-12-05',
+    });
+
+    render(
+      <AuthProvider>
+        <OpenRouterAISettingsCard />
+      </AuthProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText(/Active:\s*OpenRouter \(Free\)/i)).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Claude \(Anthropic\)/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText('Anthropic Claude AI Assistant')).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Active:\s*OpenRouter \(Free\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_text, element) =>
+          element?.tagName === 'P' &&
+          /Currently active global provider is OpenRouter \(Free\)/i.test(element.textContent ?? ''),
+      ),
+    ).toBeInTheDocument();
+  });
 });

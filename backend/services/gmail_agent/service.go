@@ -15,6 +15,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/crypto"
 	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/ai"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
@@ -265,6 +266,12 @@ func loadConfigFromDB(db *sql.DB) (models.GmailAgentConfig, error) {
 	} else if cfg.PollingIntervalMinutes > maxPollingInterval {
 		cfg.PollingIntervalMinutes = maxPollingInterval
 	}
+	if normProvider, ok := ai.NormalizeSupportedProvider(cfg.AIProvider); ok {
+		cfg.AIProvider = normProvider
+	} else {
+		cfg.AIProvider = ""
+	}
+	cfg.AIModel = strings.TrimSpace(cfg.AIModel)
 	return cfg, nil
 }
 
@@ -324,12 +331,20 @@ func (s *Service) SaveConfig(in models.SaveGmailAgentConfigInput) (models.GmailA
 		lookback = maxLookbackDays
 	}
 
+	aiProvider := ""
+	if normProvider, ok := ai.NormalizeSupportedProvider(in.AIProvider); ok {
+		aiProvider = normProvider
+	}
+	aiModel := strings.TrimSpace(in.AIModel)
+
 	next := models.GmailAgentConfig{
 		Enabled:                in.Enabled,
 		ReuseDriveOAuthClient:  in.ReuseDriveOAuthClient,
 		AllowedSenders:         normalizeAllowedSenders(in.AllowedSenders),
 		PollingIntervalMinutes: polling,
 		LookbackDays:           lookback,
+		AIProvider:             aiProvider,
+		AIModel:                aiModel,
 		LastSyncAt:             prev.LastSyncAt,
 		LastSyncStatus:         prev.LastSyncStatus,
 		LastSyncError:          prev.LastSyncError,
