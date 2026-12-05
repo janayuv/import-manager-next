@@ -82,11 +82,21 @@ export function ExtractBOE(rawText: string, imageDataURLs: string[]): $Cancellab
 }
 
 /**
+ * ExtractBOECalculation extracts full Bill of Entry valuation, multi-invoice sections, and Part III item duty rates
+ * from scanned BOE PDFs or images as an AI fallback for the BOE Duty Calculation Engine.
+ */
+export function ExtractBOECalculation(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.ParsedBOEDocument> {
+    return $Call.ByID(3088453584, rawText, imageDataURLs).then(($result: any) => {
+        return $$createType5($result);
+    });
+}
+
+/**
  * ExtractCommercialInvoice extracts invoice header fields and SKU line items from invoice text and/or images.
  */
 export function ExtractCommercialInvoice(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIExtractedInvoiceResult> {
     return $Call.ByID(2185352924, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType6($result);
     });
 }
 
@@ -97,7 +107,7 @@ export function ExtractCommercialInvoice(rawText: string, imageDataURLs: string[
  */
 export function ExtractLogisticsEmail($in: models$0.AIExtractedLogisticsInput): $CancellablePromise<models$0.AIExtractedLogisticsResult> {
     return $Call.ByID(1073568242, $in).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType7($result);
     });
 }
 
@@ -115,7 +125,7 @@ export function GenerateExecutiveBriefing(metricsJSON: string): $CancellableProm
  */
 export function GenerateTechnicalWriteUp($in: models$0.AITechnicalWriteUpInput): $CancellablePromise<models$0.AITechnicalWriteUpResult> {
     return $Call.ByID(190165798, $in).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType8($result);
     });
 }
 
@@ -133,7 +143,7 @@ export function GetSettings(): $CancellablePromise<models$0.AISettings> {
  */
 export function ListFreeModels(): $CancellablePromise<models$0.AIFreeModelOption[]> {
     return $Call.ByID(2198021858).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
 }
 
@@ -142,7 +152,7 @@ export function ListFreeModels(): $CancellablePromise<models$0.AIFreeModelOption
  */
 export function ListProviderModels(provider: string): $CancellablePromise<models$0.AIFreeModelOption[]> {
     return $Call.ByID(4075073117, provider).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
 }
 
@@ -151,7 +161,7 @@ export function ListProviderModels(provider: string): $CancellablePromise<models
  */
 export function MapCsvHeaders(templateHeaders: string[], sampleCsv: string): $CancellablePromise<models$0.AICsvHeaderMapResult> {
     return $Call.ByID(834498778, templateHeaders, sampleCsv).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType11($result);
     });
 }
 
@@ -161,7 +171,7 @@ export function MapCsvHeaders(templateHeaders: string[], sampleCsv: string): $Ca
  */
 export function ParseCBICNotification(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIParsedCBICResult> {
     return $Call.ByID(1560115923, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType12($result);
     });
 }
 
@@ -170,7 +180,7 @@ export function ParseCBICNotification(rawText: string, imageDataURLs: string[]):
  */
 export function ParseExpenseDocument(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIParseExpenseLinesResult> {
     return $Call.ByID(2977673318, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType13($result);
     });
 }
 
@@ -180,7 +190,7 @@ export function ParseExpenseDocument(rawText: string, imageDataURLs: string[]): 
  */
 export function ParseExpenseLines(rawText: string): $CancellablePromise<models$0.AIParseExpenseLinesResult> {
     return $Call.ByID(150237438, rawText).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType13($result);
     });
 }
 
@@ -224,7 +234,7 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
  */
 export function SuggestHSN(itemDescription: string, technicalWriteUp: string, countryOfOrigin: string, existingCategories: string[]): $CancellablePromise<models$0.AISuggestHSNResult> {
     return $Call.ByID(1670027577, itemDescription, technicalWriteUp, countryOfOrigin, existingCategories).then(($result: any) => {
-        return $$createType13($result);
+        return $$createType14($result);
     });
 }
 
@@ -233,7 +243,7 @@ export function SuggestHSN(itemDescription: string, technicalWriteUp: string, co
  */
 export function TestConnection(): $CancellablePromise<models$0.AIConnectionTestResult> {
     return $Call.ByID(1555985370).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType15($result);
     });
 }
 
@@ -243,13 +253,14 @@ const $$createType1 = models$0.AISettings.createFrom;
 const $$createType2 = models$0.AIDraftCommunicationResult.createFrom;
 const $$createType3 = models$0.AIErrorExplanationResult.createFrom;
 const $$createType4 = models$0.AIExtractedBOEResult.createFrom;
-const $$createType5 = models$0.AIExtractedInvoiceResult.createFrom;
-const $$createType6 = models$0.AIExtractedLogisticsResult.createFrom;
-const $$createType7 = models$0.AITechnicalWriteUpResult.createFrom;
-const $$createType8 = models$0.AIFreeModelOption.createFrom;
-const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = models$0.AICsvHeaderMapResult.createFrom;
-const $$createType11 = models$0.AIParsedCBICResult.createFrom;
-const $$createType12 = models$0.AIParseExpenseLinesResult.createFrom;
-const $$createType13 = models$0.AISuggestHSNResult.createFrom;
-const $$createType14 = models$0.AIConnectionTestResult.createFrom;
+const $$createType5 = models$0.ParsedBOEDocument.createFrom;
+const $$createType6 = models$0.AIExtractedInvoiceResult.createFrom;
+const $$createType7 = models$0.AIExtractedLogisticsResult.createFrom;
+const $$createType8 = models$0.AITechnicalWriteUpResult.createFrom;
+const $$createType9 = models$0.AIFreeModelOption.createFrom;
+const $$createType10 = $Create.Array($$createType9);
+const $$createType11 = models$0.AICsvHeaderMapResult.createFrom;
+const $$createType12 = models$0.AIParsedCBICResult.createFrom;
+const $$createType13 = models$0.AIParseExpenseLinesResult.createFrom;
+const $$createType14 = models$0.AISuggestHSNResult.createFrom;
+const $$createType15 = models$0.AIConnectionTestResult.createFrom;

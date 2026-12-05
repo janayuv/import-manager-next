@@ -324,3 +324,67 @@ func TestBOEAuditLogsAndUserActivityRecorded(t *testing.T) {
 		t.Fatalf("expected 4 user_activity_audit_logs rows for BOE create/update + attachment upload/delete, got %d (err=%v)", activityCount, err)
 	}
 }
+
+func TestUpsertFromParsedBOEAndAttachmentBase64(t *testing.T) {
+	boeSvc, _, _, db := setupBOETestEnv(t)
+
+	// 1. Insert first time via UpsertFromParsedBOE
+	created, err := boeSvc.UpsertFromParsedBOE(models.BOEDetailInput{
+		BENumber:             "4858782",
+		BEDate:               "2026-11-04",
+		Location:             "INMAA1",
+		TotalAssessmentValue: 4143526.31,
+		DutyAmount:           1014750,
+		BOEStage:             "FIRST_COPY",
+		FirstCopyDate:        "2026-11-04",
+	}, "SHP-100")
+	if err != nil {
+		t.Fatalf("UpsertFromParsedBOE create failed: %v", err)
+	}
+
+	// 2. Upsert again with Final Copy fields for same shipment -> updates existing record
+	updated, err := boeSvc.UpsertFromParsedBOE(models.BOEDetailInput{
+		BENumber:      "4858782",
+		BEDate:        "2026-11-04",
+		DutyPaid:      1014750,
+		ChallanNumber: "2064086969",
+		PaymentDate:   "2026-11-11",
+		BOEStage:      "FINAL_COPY",
+		FinalCopyDate: "2026-11-11",
+		OOCDate:       "2026-11-11",
+	}, "SHP-100")
+	if err != nil {
+		t.Fatalf("UpsertFromParsedBOE update failed: %v", err)
+	}
+	if updated.ID != created.ID {
+		t.Fatalf("expected same BOE ID %s, got %s", created.ID, updated.ID)
+	}
+	if updated.Location != "INMAA1" || updated.TotalAssessmentValue != 4143526.31 || updated.DutyPaid != 1014750 || updated.OOCDate != "2026-11-11" {
+		t.Fatalf("expected merged fields preserved and updated, got %+v", updated)
+	}
+
+	// 3. Save attachment from base64 data URL
+	att, err := boeSvc.SaveAttachmentBase64("", updated.ID, "FINAL_COPY", "boe_4858782.pdf", "data:application/pdf;base64,JVBERi0xLjQK")
+	if err != nil {
+		t.Fatalf("SaveAttachmentBase64 failed: %v", err)
+	}
+	if att.BOEID != updated.ID || att.DocCategory != "FINAL_COPY" {
+		t.Fatalf("unexpected attachment: %+v", att)
+	}
+
+	// 4. Claiming a BOE linked to another active shipment must be blocked
+	if _, err := db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-B', 'Supplier B', 'KR', 'b@example.com', 1)`); err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, boe_id, is_frozen)
+		VALUES ('SHP-OWNER', 'SUP-B', 'INV-OWNER', '2026-11-01', 'Parts', 1000, 'USD', 'FOB', ?, 0)`, updated.ID); err != nil {
+		t.Fatalf("insert owner shipment: %v", err)
+	}
+	if _, err := boeSvc.UpsertFromParsedBOE(models.BOEDetailInput{
+		BENumber: "4858782",
+		BEDate:   "2026-11-04",
+	}, "SHP-OTHER"); err == nil {
+		t.Fatalf("expected UpsertFromParsedBOE to reject hijacking BOE owned by SHP-OWNER")
+	}
+}

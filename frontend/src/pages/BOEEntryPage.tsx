@@ -53,6 +53,7 @@ import { exportBOEExcel, exportBOEPdf } from '@/lib/boe-export';
 import { useSearchParams } from 'react-router-dom';
 import { QuickOptionDialog } from '@/components/master/QuickOptionDialog';
 import { LinkedBoeSelector } from '@/components/boe/LinkedBoeSelector';
+import { UploadBoeDialog } from '@/components/boe/UploadBoeDialog';
 import { optionsService, type LookupOption } from '@/services/master-service';
 import { cbicRatesService } from '@/services/cbic-rates-service';
 import {
@@ -103,6 +104,14 @@ export function BOEEntryPage() {
   const [result, setResult] = React.useState<BOECalculationResult | null>(null);
 
   const [overrideOpen, setOverrideOpen] = React.useState(false);
+  const [uploadBoeOpen, setUploadBoeOpen] = React.useState(false);
+  const [includeSaved, setIncludeSaved] = React.useState(Boolean(urlCalcId));
+  const [savedShipmentIds, setSavedShipmentIds] = React.useState<Set<string>>(new Set());
+  const [pendingAttachment, setPendingAttachment] = React.useState<{
+    fileName: string;
+    base64Data: string;
+    docCategory: string;
+  } | null>(null);
   const [overrideCsv, setOverrideCsv] = React.useState('');
   const overrideFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -152,6 +161,8 @@ export function BOEEntryPage() {
           .filter((s) => s.status === 'Reconciled' || s.status === 'Closed' || s.status === 'Finalized')
           .map((s) => s.shipmentId),
       );
+      const anySavedIds = new Set(sumList.map((s) => s.shipmentId));
+      setSavedShipmentIds(anySavedIds);
       const linkedBoeIds = new Set(
         sumList
           .filter((s) => s.boeId && (s.status === 'Reconciled' || s.status === 'Closed' || s.status === 'Finalized'))
@@ -162,6 +173,9 @@ export function BOEEntryPage() {
 
       const eligibleShipments = (shPage.items ?? []).filter((sh) => {
         if (keepSelectedShipmentId && sh.id === keepSelectedShipmentId) return true;
+        if (includeSaved) {
+          return !sh.isFrozen;
+        }
         if (finalizedShipmentIds.has(sh.id)) return false;
         if (terminalStatuses.has((sh.status || '').toLowerCase())) return false;
         return true;
@@ -187,7 +201,7 @@ export function BOEEntryPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [includeSaved]);
 
   React.useEffect(() => {
     void loadData(urlShipmentId);
@@ -228,7 +242,7 @@ export function BOEEntryPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [includeSaved]);
 
   const displayBoes = React.useMemo(() => {
     if (params?.boeId && !boes.some((b) => b.id === params.boeId)) {
@@ -324,6 +338,7 @@ export function BOEEntryPage() {
 
   React.useEffect(() => {
     setItemSearch('');
+    setPendingAttachment(null);
   }, [selectedShipmentId, urlCalcId]);
 
   const lineItemsWithIndex = React.useMemo(() => {
@@ -421,12 +436,64 @@ export function BOEEntryPage() {
     setSaving(true);
     try {
       const saved = await boeEntryService.saveCalculation(params);
-      toast.success(`Saved BOE calculation (${saved.status})`);
-      await loadData();
+      if (pendingAttachment) {
+        try {
+          await boeService.saveAttachmentBase64(
+            saved.id,
+            saved.boeId || params.boeId || '',
+            pendingAttachment.docCategory,
+            pendingAttachment.fileName,
+            pendingAttachment.base64Data,
+          );
+        } catch (attErr) {
+          toast.warning(`Calculation saved, but attachment upload failed: ${attErr instanceof Error ? attErr.message : String(attErr)}`);
+        }
+        setPendingAttachment(null);
+      }
+      toast.success(`${params.id ? 'Updated' : 'Saved'} BOE calculation (${saved.status})`);
+      await loadData(params.shipmentId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleApplyUploadedBoe = async (
+    nextParams: BOECalcParams,
+    options: {
+      saveImmediately: boolean;
+      attachment?: { fileName: string; base64Data: string; docCategory: string };
+    },
+  ) => {
+    await recompute(nextParams);
+    if (options.saveImmediately) {
+      setSaving(true);
+      try {
+        const saved = await boeEntryService.saveCalculation(nextParams);
+        if (options.attachment) {
+          try {
+            await boeService.saveAttachmentBase64(
+              saved.id,
+              saved.boeId || nextParams.boeId || '',
+              options.attachment.docCategory,
+              options.attachment.fileName,
+              options.attachment.base64Data,
+            );
+          } catch (attErr) {
+            toast.warning(`Calculation saved, but attachment upload failed: ${attErr instanceof Error ? attErr.message : String(attErr)}`);
+          }
+        }
+        setPendingAttachment(null);
+        toast.success(`BOE PDF applied and calculation ${nextParams.id ? 'updated' : 'saved'} (${saved.status})`);
+        await loadData(nextParams.shipmentId);
+      } finally {
+        setSaving(false);
+      }
+    } else {
+      setPendingAttachment(options.attachment ?? null);
+      await loadData(nextParams.shipmentId);
+      toast.success('BOE PDF values applied to calculator. Review and click Save to persist.');
     }
   };
 
@@ -447,6 +514,10 @@ export function BOEEntryPage() {
         <div className="flex flex-wrap items-center gap-2">
           {params && result && (
             <>
+              <Button variant="outline" onClick={() => setUploadBoeOpen(true)}>
+                <FileUp className="h-4 w-4" />
+                Upload BOE PDF
+              </Button>
               <Button variant="outline" onClick={() => setOverrideOpen(true)}>
                 <Upload className="h-4 w-4" />
                 Import Override CSV
@@ -464,7 +535,7 @@ export function BOEEntryPage() {
                 onClick={() => void handleSave()}
               >
                 <Save className="h-4 w-4" />
-                {saving ? 'Saving...' : 'Save Calculation'}
+                {saving ? 'Saving...' : params.id ? 'Update Calculation' : 'Save Calculation'}
               </Button>
             </>
           )}
@@ -484,7 +555,18 @@ export function BOEEntryPage() {
         <CardContent className="space-y-4">
           <div className="grid gap-4 md:grid-cols-3">
             <div className="space-y-1">
-              <Label>Shipment *</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label>Shipment *</Label>
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5 rounded border-input accent-primary"
+                    checked={includeSaved}
+                    onChange={(e) => setIncludeSaved(e.target.checked)}
+                  />
+                  <span>Include Saved / Reconciled</span>
+                </label>
+              </div>
               <Select value={selectedShipmentId} onValueChange={setSelectedShipmentId}>
                 <SelectTrigger>
                   <SelectValue placeholder={shipments.length === 0 ? 'No pending shipments' : 'Choose shipment'} />
@@ -496,6 +578,7 @@ export function BOEEntryPage() {
                     shipments.map((sh) => (
                       <SelectItem key={sh.id} value={sh.id}>
                         {sh.invoiceNumber} — {sh.supplierName} ({sh.incoterm})
+                        {savedShipmentIds.has(sh.id) ? ' [Saved]' : ''}
                       </SelectItem>
                     ))
                   )}
@@ -1440,6 +1523,15 @@ export function BOEEntryPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {params && (
+        <UploadBoeDialog
+          open={uploadBoeOpen}
+          onOpenChange={setUploadBoeOpen}
+          params={params}
+          onApply={handleApplyUploadedBoe}
+        />
+      )}
 
       {optionEditor && (
         <QuickOptionDialog

@@ -28,14 +28,20 @@ var allowedReconStatuses = map[string]bool{
 	"Closed":            true,
 }
 
+// BOEAIExtractor abstracts AI-powered BOE extraction fallback for scanned PDFs/images.
+type BOEAIExtractor interface {
+	ExtractBOECalculation(rawText string, imageDataURLs []string) (models.ParsedBOEDocument, error)
+}
+
 // Service implements interactive BOE valuation, CSV override validation, crash-safe persistence,
 // and customs-clearance shipment transition.
 type Service struct {
-	db       *sql.DB
-	shipRepo *repositories.ShipmentRepository
-	invRepo  *repositories.InvoiceRepository
-	sec      *security.Service
-	audit    *audit.Service
+	db          *sql.DB
+	shipRepo    *repositories.ShipmentRepository
+	invRepo     *repositories.InvoiceRepository
+	sec         *security.Service
+	audit       *audit.Service
+	aiExtractor BOEAIExtractor
 }
 
 // NewService constructs a boe_entry Service.
@@ -49,11 +55,62 @@ func NewService(db *sql.DB, sec *security.Service, auditSvc *audit.Service) *Ser
 	}
 }
 
+// SetAIExtractor injects an optional AI extraction fallback for scanned/non-text BOE PDFs.
+func (s *Service) SetAIExtractor(extractor BOEAIExtractor) {
+	s.aiExtractor = extractor
+}
+
 // SetDB rebinds the service and its repositories to an active database handle.
 func (s *Service) SetDB(db *sql.DB) {
 	s.db = db
 	s.shipRepo = repositories.NewShipmentRepository(db)
 	s.invRepo = repositories.NewInvoiceRepository(db)
+}
+
+// ParseBOEDocument parses an uploaded Indian Customs BOE PDF/image into structured valuation and item duty data.
+// Uses deterministic ICEGATE text parsing first and falls back to AI extraction for scanned documents.
+func (s *Service) ParseBOEDocument(rawText string, imageDataURLs []string) (models.ParsedBOEDocument, error) {
+	if s.sec != nil {
+		if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
+			return models.ParsedBOEDocument{}, err
+		}
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(imageDataURLs) == 0 {
+		return models.ParsedBOEDocument{}, errors.New("upload a BOE PDF or image to parse")
+	}
+
+	var parsed models.ParsedBOEDocument
+	if trimmed != "" {
+		parsed = ParseICEGATEBOEText(trimmed)
+	}
+
+	hasItems := false
+	for _, inv := range parsed.Invoices {
+		if len(inv.Items) > 0 {
+			hasItems = true
+			break
+		}
+	}
+
+	// Fallback to AI extraction when text is missing/scanned or deterministic parser found no invoice items.
+	if (!hasItems || parsed.BeNumber == "") && s.aiExtractor != nil && (len(imageDataURLs) > 0 || len(trimmed) >= 40) {
+		aiDoc, aiErr := s.aiExtractor.ExtractBOECalculation(trimmed, imageDataURLs)
+		if aiErr == nil && (aiDoc.BeNumber != "" || len(aiDoc.Invoices) > 0) {
+			return aiDoc, nil
+		}
+		if aiErr != nil && !hasItems && parsed.BeNumber == "" {
+			return models.ParsedBOEDocument{}, fmt.Errorf("could not parse BOE PDF deterministically and AI fallback failed: %w", aiErr)
+		}
+		if aiErr != nil {
+			parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("AI fallback skipped: %v", aiErr))
+		}
+	}
+
+	if parsed.BeNumber == "" && len(parsed.Invoices) == 0 {
+		return models.ParsedBOEDocument{}, errors.New("could not recognize ICEGATE Bill of Entry fields in the uploaded file")
+	}
+	return parsed, nil
 }
 
 // PreviewCalculation computes duties on demand without persisting to DB.

@@ -14,6 +14,11 @@ import {
 } from '@/services/boe-service';
 import { securityService } from '@/services/security-service';
 import { shipmentService } from '@/services/shipment-invoice-service';
+import { prepareDocumentForAI } from '@/lib/document-ai';
+
+vi.mock('@/lib/document-ai', () => ({
+  prepareDocumentForAI: vi.fn(),
+}));
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -44,6 +49,8 @@ vi.mock('@/services/boe-service', () => ({
     update: vi.fn(),
     delete: vi.fn(),
     importCsv: vi.fn(),
+    upsertFromParsedBOE: vi.fn(),
+    saveAttachmentBase64: vi.fn(),
   },
   boeSummaryService: {
     list: vi.fn(),
@@ -51,8 +58,11 @@ vi.mock('@/services/boe-service', () => ({
   },
   boeEntryService: {
     loadShipmentContext: vi.fn(),
+    loadCalculationContext: vi.fn(),
     previewCalculation: vi.fn(),
+    parseOverrideCsv: vi.fn(),
     parseRateOverrideCsv: vi.fn(),
+    parseBOEDocument: vi.fn(),
     saveCalculation: vi.fn(),
     listAttachments: vi.fn(),
     uploadAttachment: vi.fn(),
@@ -1174,5 +1184,437 @@ describe('Stage 6: BOE Registry & Duty Calculation Engine', () => {
       const called = vi.mocked(boeEntryService.previewCalculation).mock.calls.at(-1)?.[0];
       expect(called?.roundOffAdjustment).toBe(1);
     });
+  });
+
+  it('uploads a BOE PDF, parses multi-invoice BOE sections, applies & saves calculation + attachment', async () => {
+    vi.mocked(boeSummaryService.list).mockResolvedValue([]);
+    vi.mocked(boeService.list).mockResolvedValue([]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'sh-krw',
+          supplierId: 'sup-kr',
+          supplierName: 'KOREA WECOSTA CO LTD',
+          invoiceNumber: 'KWC-261014-001',
+          invoiceDate: '2026-10-14',
+          goodsCategory: 'Auto Parts',
+          invoiceValue: 50518800,
+          invoiceCurrency: 'KRW',
+          incoterm: 'FOB',
+          shipmentMode: 'Sea',
+          shipmentType: 'Dutiable',
+          blAwbNumber: 'MBL1',
+          blAwbDate: '2026-10-21',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 2500,
+          etd: '',
+          eta: '',
+          status: 'docs-rcvd',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    vi.mocked(boeEntryService.loadShipmentContext).mockResolvedValue({
+      shipment: { id: 'sh-krw', invoiceNumber: 'KWC-261014-001', invoiceCurrency: 'KRW', incoterm: 'FOB' } as never,
+      params: {
+        shipmentId: 'sh-krw',
+        boeId: '',
+        supplierName: 'KOREA WECOSTA CO LTD',
+        invoiceNumber: 'KWC-261014-001',
+        invoiceCurrency: 'KRW',
+        incoterm: 'FOB',
+        status: 'Awaiting BOE Data',
+        exchangeRate: 1,
+        freightCost: 0,
+        exwCost: 0,
+        originInlandFreight: 0,
+        exportHandling: 0,
+        loadingCharges: 0,
+        packingCharges: 0,
+        otherRule10Additions: 0,
+        insuranceMode: 'rate',
+        actualInsurance: 0,
+        insuranceRate: 0.015,
+        rodtepScripBalance: 0,
+        interest: 0,
+        roundOffAdjustment: 0,
+        lineItems: [
+          {
+            itemId: 'it-1',
+            partNumber: '53130471',
+            description: 'ACOUSTIC ASSY- AIR',
+            hsnCode: '87089900',
+            unit: 'PCS',
+            quantity: 2520,
+            unitPrice: 2678,
+            actualBcdRate: 15,
+            actualSwsRate: 10,
+            actualIgstRate: 18,
+            calculationMethod: 'Standard',
+            boeBcdRate: 15,
+            boeSwsRate: 10,
+            boeIgstRate: 18,
+          },
+        ],
+      },
+      result: {
+        items: [
+          {
+            itemId: 'it-1',
+            partNumber: '53130471',
+            description: 'ACOUSTIC ASSY- AIR',
+            hsnCode: '87089900',
+            unit: 'PCS',
+            quantity: 2520,
+            unitPrice: 2678,
+            itemForexValue: 6748560,
+            itemValueInr: 6748560,
+            itemFreight: 0,
+            itemExw: 0,
+            itemInsurance: 0,
+            itemOriginCharges: 0,
+            assessableValue: 6748560,
+            calculationMethod: 'Standard',
+            actualBcdRate: 15,
+            actualSwsRate: 10,
+            actualIgstRate: 18,
+            boeBcdRate: 15,
+            boeSwsRate: 10,
+            boeIgstRate: 18,
+            grossBcd: 1012284,
+            rodtepUtilized: 0,
+            bcdCashPayable: 1012284,
+            bcdValue: 1012284,
+            swsValue: 101228.4,
+            igstValue: 1415173,
+            totalLineDuty: 2528685,
+            totalLineCashDuty: 2528685,
+            bcdDiscrepancy: false,
+          } as unknown as BOECalcLineResult,
+        ],
+        totalInvoiceValue: 6748560,
+        totalValueInr: 6748560,
+        totalFreight: 0,
+        totalExw: 0,
+        totalInsurance: 0,
+        totalOriginCharges: 0,
+        totalAssessableValue: 6748560,
+        grossBcdTotal: 1012284,
+        bcdTotal: 1012284,
+        swsTotal: 101228,
+        igstTotal: 1415173,
+        interest: 0,
+        roundOffAdjustment: 0,
+        customsDutyTotal: 2528685,
+        cashCustomsDutyTotal: 2528685,
+        hasBlockingBcdOverride: false,
+        cifZeroLocked: false,
+        payloadBytes: 512,
+        payloadWarning: false,
+      } as unknown as BOECalculationResult,
+      hasSaved: false,
+    });
+
+    vi.mocked(prepareDocumentForAI).mockResolvedValue({
+      text: 'INDIAN CUSTOMS INMAA1 4858782 04/11/2026',
+      imageDataUrls: [],
+      fileName: 'boe_4858782.pdf',
+    });
+
+    vi.mocked(boeEntryService.parseBOEDocument).mockResolvedValue({
+      beNumber: '4858782',
+      beDate: '2026-11-04',
+      location: 'INMAA1',
+      beType: 'H',
+      beStatus: 'OOC COPY',
+      oocDate: '2026-11-11',
+      totalAssessableValue: 7145025,
+      totalDuty: 1749816,
+      interestInr: 4315,
+      totalAmountInr: 1754131,
+      challanNumber: '2064086969',
+      paymentDate: '2026-11-11',
+      dutyPaid: 1749816,
+      exchangeRates: { KRW: 0.0725, USD: 95.9 },
+      source: 'icegate_deterministic',
+      invoices: [
+        {
+          invoiceSrNo: 1,
+          invoiceNumber: 'KWC-261014-001',
+          invoiceDate: '2026-10-14',
+          currency: 'KRW',
+          incoterm: 'FOB',
+          invoiceValue: 50518800,
+          exchangeRate: 0.0725,
+          freightCostInr: 314197,
+          miscChargesInr: 166142,
+          insuranceRate: 0.015,
+          actualInsuranceInr: 0,
+          assessableValueInr: 4143526.31,
+          tradeAgreement: 'India-Korea CEPA (Comprehensive Economic Partnership Agreement)',
+          certificateOfOriginNo: 'K032-26-0623402',
+          certificateOfOriginDate: '2025-11-02',
+          items: [
+            {
+              invoiceSrNo: 1,
+              itemSrNo: 1,
+              cth: '87089900',
+              description: 'ACOUSTIC ASSY- AIR ( BA K1.0)INDIA-53130471',
+              partNumber: '53130471',
+              quantity: 2520,
+              unit: 'PCS',
+              unitPrice: 2678,
+              assessableValueInr: 553513.46,
+              bcdRate: 5,
+              swsRate: 10,
+              igstRate: 18,
+              bcdAmountInr: 27675.7,
+              swsAmountInr: 2767.6,
+              igstAmountInr: 105112.2,
+              totalDutyInr: 135555.5,
+              notificationNo: '152/2009',
+              notificationSrNo: '896',
+              calculationMethod: 'CEPA',
+            },
+          ],
+        },
+        {
+          invoiceSrNo: 2,
+          invoiceNumber: 'KWC-261014-002',
+          invoiceDate: '2026-10-14',
+          currency: 'USD',
+          incoterm: 'FOB',
+          invoiceValue: 27420,
+          exchangeRate: 95.9,
+          freightCostInr: 288443,
+          miscChargesInr: 83071,
+          insuranceRate: 0.015,
+          actualInsuranceInr: 0,
+          assessableValueInr: 3001498.9,
+          tradeAgreement: '',
+          certificateOfOriginNo: '',
+          certificateOfOriginDate: '',
+          items: [],
+        },
+      ],
+    } as never);
+
+    vi.mocked(boeEntryService.previewCalculation).mockResolvedValue({
+      items: [],
+      totalInvoiceValue: 6748560,
+      totalValueInr: 489270.6,
+      totalFreight: 314197,
+      totalExw: 166142,
+      totalInsurance: 98,
+      totalOriginCharges: 166142,
+      totalAssessableValue: 969707.6,
+      grossBcdTotal: 48485,
+      bcdTotal: 48485,
+      swsTotal: 4849,
+      igstTotal: 184148,
+      interest: 0,
+      roundOffAdjustment: 0,
+      customsDutyTotal: 237482,
+      cashCustomsDutyTotal: 237482,
+      hasBlockingBcdOverride: false,
+      cifZeroLocked: false,
+      payloadBytes: 512,
+      payloadWarning: false,
+    } as unknown as BOECalculationResult);
+
+    vi.mocked(boeEntryService.saveCalculation).mockResolvedValue({
+      id: 'BOEC-NEW1',
+      shipmentId: 'sh-krw',
+      boeId: '',
+      beNumber: '',
+      beDate: '',
+      supplierName: 'KOREA WECOSTA CO LTD',
+      invoiceNumber: 'KWC-261014-001',
+      status: 'Awaiting BOE Data',
+      customsDutyTotal: 237482,
+      dutyPaid: 0,
+      assessableTotal: 969707.6,
+      createdAt: '',
+    });
+
+    vi.mocked(boeService.saveAttachmentBase64).mockResolvedValue({
+      id: 'ATT-1',
+      boeCalculationId: 'BOEC-NEW1',
+      boeId: '',
+      docCategory: 'FINAL_COPY',
+      fileName: 'boe_4858782.pdf',
+      filePath: 'boe/BOEC-NEW1/boe_4858782.pdf',
+      uploadedAt: '',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <BOEEntryPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const uploadBtn = await screen.findByRole('button', { name: /Upload BOE PDF/i });
+    fireEvent.click(uploadBtn);
+
+    expect(await screen.findByText(/Upload BOE PDF & Update Calculation/i)).toBeInTheDocument();
+
+    const fileInput = document.querySelector('input[type="file"][accept*=".pdf"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    const pdfFile = new File(['%PDF-1.4 sample'], 'boe_4858782.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    await waitFor(() => expect(boeEntryService.parseBOEDocument).toHaveBeenCalled());
+    expect(await screen.findByText(/Multi-Invoice BOE Detected \(2 invoices\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Exact Part/i)).toBeInTheDocument();
+
+    const applySaveBtn = screen.getByRole('button', { name: /Apply & Save Calculation/i });
+    fireEvent.click(applySaveBtn);
+
+    await waitFor(() => expect(boeEntryService.saveCalculation).toHaveBeenCalled());
+    const savedPayload = vi.mocked(boeEntryService.saveCalculation).mock.calls[0]?.[0];
+    expect(savedPayload?.exchangeRate).toBe(0.0725);
+    expect(savedPayload?.freightCost).toBe(314197);
+    expect(savedPayload?.otherRule10Additions).toBe(166142);
+    expect(savedPayload?.certificateOfOriginNo).toBe('K032-26-0623402');
+    expect(savedPayload?.lineItems?.[0]?.calculationMethod).toBe('CEPA');
+    expect(savedPayload?.lineItems?.[0]?.boeBcdRate).toBe(5);
+    await waitFor(() =>
+      expect(boeService.saveAttachmentBase64).toHaveBeenCalledWith(
+        'BOEC-NEW1',
+        '',
+        'FINAL_COPY',
+        'boe_4858782.pdf',
+        expect.any(String),
+      ),
+    );
+  });
+
+  it('includes saved/reconciled shipments when toggled and shows Update Calculation', async () => {
+    vi.mocked(boeService.list).mockResolvedValue([]);
+    vi.mocked(boeSummaryService.list).mockResolvedValue([
+      {
+        id: 'calc-saved-1',
+        shipmentId: 'sh-saved-1',
+        boeId: 'boe-1',
+        beNumber: 'BE-900',
+        beDate: '2026-10-01',
+        supplierName: 'Bosch GmbH',
+        invoiceNumber: 'INV-SAVED',
+        status: 'Reconciled',
+        customsDutyTotal: 25000,
+        dutyPaid: 25000,
+        assessableTotal: 100000,
+        createdAt: '2026-10-02T10:00:00Z',
+      },
+    ]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'sh-saved-1',
+          supplierId: 'sup-1',
+          supplierName: 'Bosch GmbH',
+          invoiceNumber: 'INV-SAVED',
+          invoiceDate: '2026-10-01',
+          goodsCategory: 'Parts',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: 'AWB1',
+          blAwbDate: '2026-10-01',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 10,
+          etd: '',
+          eta: '',
+          status: 'customs-clearance',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(boeEntryService.loadShipmentContext).mockResolvedValue({
+      shipment: { id: 'sh-saved-1', invoiceNumber: 'INV-SAVED', invoiceCurrency: 'USD', incoterm: 'CIF' } as never,
+      params: {
+        id: 'calc-saved-1',
+        shipmentId: 'sh-saved-1',
+        boeId: '',
+        supplierName: 'Bosch GmbH',
+        invoiceNumber: 'INV-SAVED',
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        status: 'Reconciled',
+        exchangeRate: 85,
+        freightCost: 0,
+        exwCost: 0,
+        originInlandFreight: 0,
+        exportHandling: 0,
+        loadingCharges: 0,
+        packingCharges: 0,
+        otherRule10Additions: 0,
+        insuranceMode: 'included',
+        actualInsurance: 0,
+        insuranceRate: 0,
+        rodtepScripBalance: 0,
+        interest: 0,
+        roundOffAdjustment: 0,
+        lineItems: [],
+      },
+      result: {
+        items: [],
+        totalInvoiceValue: 1000,
+        totalValueInr: 85000,
+        totalFreight: 0,
+        totalExw: 0,
+        totalInsurance: 0,
+        totalOriginCharges: 0,
+        totalAssessableValue: 85000,
+        grossBcdTotal: 6375,
+        bcdTotal: 6375,
+        swsTotal: 638,
+        igstTotal: 16562,
+        interest: 0,
+        roundOffAdjustment: 0,
+        customsDutyTotal: 23575,
+        cashCustomsDutyTotal: 23575,
+        hasBlockingBcdOverride: false,
+        cifZeroLocked: true,
+        payloadBytes: 512,
+        payloadWarning: false,
+      } as unknown as BOECalculationResult,
+      hasSaved: true,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <BOEEntryPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const toggle = await screen.findByLabelText(/Include Saved \/ Reconciled/i);
+    expect(screen.queryByRole('button', { name: /Update Calculation/i })).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Update Calculation/i })).toBeInTheDocument(),
+    );
   });
 });

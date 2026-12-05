@@ -16,6 +16,9 @@ import type {
   BOEReconciliationDiff,
   CSVImportResult,
   IncotermRule,
+  ParsedBOEDocument,
+  ParsedBOEInvoiceSection,
+  ParsedBOEItem,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -33,6 +36,9 @@ export type {
   BOEReconciliationDiff,
   CSVImportResult,
   IncotermRule,
+  ParsedBOEDocument,
+  ParsedBOEInvoiceSection,
+  ParsedBOEItem,
 };
 
 export const boeService = {
@@ -63,6 +69,18 @@ export const boeService = {
   deleteAttachment(id: string): Promise<void> {
     return BoeBindings.DeleteAttachment(id);
   },
+  upsertFromParsedBOE(input: BOEDetailInput, shipmentId = ''): Promise<BOEDetail> {
+    return BoeBindings.UpsertFromParsedBOE(input, shipmentId);
+  },
+  saveAttachmentBase64(
+    calcId: string,
+    boeId: string,
+    docCategory: string,
+    fileName: string,
+    base64Data: string,
+  ): Promise<BOEAttachment> {
+    return BoeBindings.SaveAttachmentBase64(calcId, boeId, docCategory, fileName, base64Data);
+  },
 };
 
 export const boeEntryService = {
@@ -77,6 +95,9 @@ export const boeEntryService = {
   },
   parseOverrideCsv(csvContent: string, currentItems: BOECalculationItemInput[]): Promise<BOEOverrideImportResult> {
     return BoeEntryBindings.ParseOverrideCSV(csvContent, currentItems);
+  },
+  parseBOEDocument(rawText: string, imageDataUrls: string[]): Promise<ParsedBOEDocument> {
+    return BoeEntryBindings.ParseBOEDocument(rawText, imageDataUrls);
   },
   saveCalculation(params: BOECalcParams): Promise<BOECalculationSummary> {
     return BoeEntryBindings.SaveCalculation(params);

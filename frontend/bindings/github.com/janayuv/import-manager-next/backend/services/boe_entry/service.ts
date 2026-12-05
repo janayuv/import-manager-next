@@ -18,6 +18,10 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 // @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * LoadCalculationContext loads a specific BOE calculation by ID along with its parent shipment context.
  */
@@ -37,12 +41,22 @@ export function LoadShipmentContext(shipmentID: string): $CancellablePromise<mod
 }
 
 /**
+ * ParseBOEDocument parses an uploaded Indian Customs BOE PDF/image into structured valuation and item duty data.
+ * Uses deterministic ICEGATE text parsing first and falls back to AI extraction for scanned documents.
+ */
+export function ParseBOEDocument(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.ParsedBOEDocument> {
+    return $Call.ByID(617610703, rawText, imageDataURLs).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * ParseOverrideCSV parses rate overrides (`partNo, calculationMethod, boeBcdRate, boeSwsRate, boeIgstRate`),
  * supporting TSV/CSV with or without headers, skipping unknown parts or IGST mismatches with clear warnings.
  */
 export function ParseOverrideCSV(csvContent: string, currentItems: models$0.BOECalculationItemInput[]): $CancellablePromise<models$0.BOEOverrideImportResult> {
     return $Call.ByID(1842632576, csvContent, currentItems).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -51,7 +65,7 @@ export function ParseOverrideCSV(csvContent: string, currentItems: models$0.BOEC
  */
 export function PreviewCalculation(params: models$0.BOECalcParams): $CancellablePromise<models$0.BOECalculationResult> {
     return $Call.ByID(4098929856, params).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType3($result);
     });
 }
 
@@ -62,8 +76,15 @@ export function PreviewCalculation(params: models$0.BOECalcParams): $Cancellable
  */
 export function SaveCalculation(params: models$0.BOECalcParams): $CancellablePromise<models$0.BOECalculationSummary> {
     return $Call.ByID(1259069749, params).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
+}
+
+/**
+ * SetAIExtractor injects an optional AI extraction fallback for scanned/non-text BOE PDFs.
+ */
+export function SetAIExtractor(extractor: $models.BOEAIExtractor): $CancellablePromise<void> {
+    return $Call.ByID(3530255559, extractor);
 }
 
 /**
@@ -75,6 +96,7 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
 
 // Private type creation functions
 const $$createType0 = models$0.BOECalculationContext.createFrom;
-const $$createType1 = models$0.BOEOverrideImportResult.createFrom;
-const $$createType2 = models$0.BOECalculationResult.createFrom;
-const $$createType3 = models$0.BOECalculationSummary.createFrom;
+const $$createType1 = models$0.ParsedBOEDocument.createFrom;
+const $$createType2 = models$0.BOEOverrideImportResult.createFrom;
+const $$createType3 = models$0.BOECalculationResult.createFrom;
+const $$createType4 = models$0.BOECalculationSummary.createFrom;

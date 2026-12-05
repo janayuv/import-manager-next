@@ -1549,6 +1549,110 @@ func (s *Service) ExtractBOE(rawText string, imageDataURLs []string) (models.AIE
 	return res, nil
 }
 
+// ExtractBOECalculation extracts full Bill of Entry valuation, multi-invoice sections, and Part III item duty rates
+// from scanned BOE PDFs or images as an AI fallback for the BOE Duty Calculation Engine.
+func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) (models.ParsedBOEDocument, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermDataWrite, security.PermDataRead)
+	if err != nil {
+		return models.ParsedBOEDocument{}, err
+	}
+	cleanImages, err := validateImageDataURLs(imageDataURLs)
+	if err != nil {
+		return models.ParsedBOEDocument{}, err
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" && len(cleanImages) == 0 {
+		return models.ParsedBOEDocument{}, errors.New("paste BOE text or upload a BOE PDF/image")
+	}
+	if len(trimmed) > MaxPromptCharacters {
+		trimmed = trimmed[:MaxPromptCharacters]
+	}
+
+	cfg, apiKey, err := s.requireReady(false)
+	if err != nil {
+		return models.ParsedBOEDocument{}, err
+	}
+
+	sanitizedText := trimmed
+	if cfg.RedactSensitiveData && sanitizedText != "" {
+		sanitizedText = RedactSensitiveText(trimmed)
+	}
+
+	cacheParts := []string{sanitizedText}
+	for _, img := range cleanImages {
+		sum := sha256.Sum256([]byte(img))
+		cacheParts = append(cacheParts, hex.EncodeToString(sum[:]))
+	}
+	cacheKey := computeCacheKey("extract_boe_calc", cacheParts...)
+	if cachedRaw, hit := s.getCachedValue(cacheKey); hit {
+		var cachedRes models.ParsedBOEDocument
+		if json.Unmarshal([]byte(cachedRaw), &cachedRes) == nil && (cachedRes.BeNumber != "" || len(cachedRes.Invoices) > 0) {
+			return cachedRes, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
+	defer cancel()
+
+	systemPrompt := "You extract Indian Customs ICEGATE Bill of Entry (BOE) valuation & item duties into strict JSON. " +
+		"Return ONLY valid JSON matching: {\"beNumber\":string,\"beDate\":\"YYYY-MM-DD\",\"location\":string,\"beType\":string,\"beStatus\":string,\"oocDate\":\"YYYY-MM-DD\"," +
+		"\"totalAssessableValue\":number,\"totalDuty\":number,\"interestInr\":number,\"totalAmountInr\":number,\"challanNumber\":string,\"paymentDate\":\"YYYY-MM-DD\",\"dutyPaid\":number," +
+		"\"exchangeRates\":{\"USD\":number},\"invoices\":[{\"invoiceSrNo\":number,\"invoiceNumber\":string,\"invoiceDate\":\"YYYY-MM-DD\",\"currency\":string,\"incoterm\":string," +
+		"\"invoiceValue\":number,\"exchangeRate\":number,\"freightCostInr\":number,\"miscChargesInr\":number,\"insuranceRate\":number,\"actualInsuranceInr\":number,\"assessableValueInr\":number," +
+		"\"tradeAgreement\":string,\"certificateOfOriginNo\":string,\"certificateOfOriginDate\":\"YYYY-MM-DD\"," +
+		"\"items\":[{\"invoiceSrNo\":number,\"itemSrNo\":number,\"cth\":string,\"description\":string,\"partNumber\":string,\"quantity\":number,\"unit\":string,\"unitPrice\":number," +
+		"\"assessableValueInr\":number,\"bcdRate\":number,\"swsRate\":number,\"igstRate\":number,\"bcdAmountInr\":number,\"swsAmountInr\":number,\"igstAmountInr\":number,\"totalDutyInr\":number," +
+		"\"notificationNo\":string,\"notificationSrNo\":string,\"calculationMethod\":\"Standard\"|\"CEPA\"}]}]}. " +
+		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown."
+
+	userPrompt := "Extract complete BOE header, challan, per-invoice valuation (freight, misc charges, insurance, exchange rate), and Part III item duties from this Bill of Entry."
+	if sanitizedText != "" {
+		userPrompt = fmt.Sprintf("Bill of Entry text:\n%s", sanitizedText)
+	}
+
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
+	if err != nil {
+		return models.ParsedBOEDocument{}, err
+	}
+
+	var parsed models.ParsedBOEDocument
+	if err := json.Unmarshal([]byte(extractJSONPayload(completion)), &parsed); err != nil {
+		return models.ParsedBOEDocument{}, fmt.Errorf("AI returned invalid BOE calculation JSON: %w", err)
+	}
+	parsed.BeNumber = strings.TrimSpace(parsed.BeNumber)
+	parsed.Location = strings.ToUpper(strings.TrimSpace(parsed.Location))
+	parsed.ChallanNumber = strings.TrimSpace(parsed.ChallanNumber)
+	parsed.Source = "ai_fallback"
+	parsed.ModelUsed = modelUsed
+	if parsed.ExchangeRates == nil {
+		parsed.ExchangeRates = make(map[string]float64)
+	}
+	for i := range parsed.Invoices {
+		parsed.Invoices[i].Currency = strings.ToUpper(strings.TrimSpace(parsed.Invoices[i].Currency))
+		parsed.Invoices[i].Incoterm = strings.ToUpper(strings.TrimSpace(parsed.Invoices[i].Incoterm))
+		if parsed.Invoices[i].InvoiceSrNo <= 0 {
+			parsed.Invoices[i].InvoiceSrNo = i + 1
+		}
+		for j := range parsed.Invoices[i].Items {
+			if parsed.Invoices[i].Items[j].CalculationMethod == "" {
+				parsed.Invoices[i].Items[j].CalculationMethod = "Standard"
+			}
+		}
+	}
+
+	if rawCache, mErr := json.Marshal(parsed); mErr == nil {
+		s.putCachedValue(cacheKey, string(rawCache))
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordUserActivity(sess.UserID, "AI_EXTRACT_BOE_CALC", "boe_calculations", parsed.BeNumber, "SUCCESS", "INFO", map[string]any{
+			"model":    modelUsed,
+			"images":   len(cleanImages),
+			"invoices": len(parsed.Invoices),
+		})
+	}
+	return parsed, nil
+}
+
 type rawCBICParseResponse struct {
 	NotificationNumber string                    `json:"notificationNumber"`
 	EffectiveFrom      string                    `json:"effectiveFrom"`

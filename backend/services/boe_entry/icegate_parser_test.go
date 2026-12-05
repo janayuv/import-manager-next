@@ -1,0 +1,204 @@
+package boe_entry_test
+
+import (
+	"math"
+	"testing"
+
+	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/boe_entry"
+)
+
+type mockBOEAIExtractor struct {
+	called bool
+	res    models.ParsedBOEDocument
+	err    error
+}
+
+func (m *mockBOEAIExtractor) ExtractBOECalculation(rawText string, imageDataURLs []string) (models.ParsedBOEDocument, error) {
+	m.called = true
+	return m.res, m.err
+}
+
+func TestParseICEGATEBOEText_MultiInvoiceKRWAndUSD(t *testing.T) {
+	sampleText := `
+INDIAN CUSTOMS
+PORT :
+BILL OF ENTRY FOR HOME CONSUMPTION
+INMAA1 4858782 04/11/2026 H
+OOC COPY
+PART - I - BILL OF ENTRY SUMMARY
+1.BE STATUS 2.MODE
+OOC COPY Sea
+1.BCD 2.ACD 3.SWS 4.NCCD 5.ADD 6.CVD 7.IGST 8.G.CESS 18.TOT.ASS VAL
+357251.3 0 35725.2 0 1356840 0 7145025
+9.SG 10.SAED 11.GSIA 12.TTA 13.HEALTH 14.TOTAL DUTY 15.INT 16.PNLTY 17.FINE 19.TOT. AMOUNT
+1749816 4315 0 0 1754131
+1.SR NO 2.CHALLAN NO 3.PAID ON 4.AMOUNT(Rs.)
+1 2064086969 11/11/2026 1749816
+1.S.NO 2.INVOICE NO 3.INV. AMT 4.CUR
+1 KWC-261014-001 50518800 KRW
+2 KWC-261014-002 27420 USD
+100 KRW=7.25INR
+1 USD=95.9INR
+OOC NO. 2074483711
+OOC DATE 11-11-2026
+
+PART - II - INVOICE & VALUATION DETAILS (Invoice 1 2 )
+1.S.NO 2.INVOICE NO. & DT.
+1 KWC-261014-001 14-OCT-26
+1.INV VALUE 2.FREIGHT 3.INSURANCE 4.HSS. 5.LOADING 6.COMMN 7.PAY TERMS 8.VALUATION METHOD
+50518800 314197 .015% OTH Rule 4 - Transaction Value
+14.Cur KRW 9.RELTD No
+15.Term FOB
+13.MISC CHARGE 14.ASS. VALUE
+166142 4143526.31
+1 87089900 ACOUSTIC ASSY- AIR ( BA K1.0)INDIA-53130471 2678.000000 2520.000000 PCS 6748560.00
+2 87089900 ACOUSTIC ASSY- AIR (AI3 K1.0/1.2)-548143 3576.000000 12240.000000 PCS 43770240.00
+
+PART - II - INVOICE & VALUATION DETAILS (Invoice 2 2 )
+1.S.NO 2.INVOICE NO. & DT.
+2 KWC-261014-002 14-OCT-26
+1.INV VALUE 2.FREIGHT 3.INSURANCE 4.HSS. 5.LOADING 6.COMMN 7.PAY TERMS 8.VALUATION METHOD
+27420 288443 .015% OTH Rule 4 - Transaction Value
+14.Cur USD 9.RELTD No
+15.Term FOB
+13.MISC CHARGE 14.ASS. VALUE
+83071 3001498.9
+1 87089900 HOSE AIR INTAKE-28138-GB500-R2.2(40193750) 5.820000 1000.000000 PCS 5820.00
+2 87089900 HOSE AIR INTAKE-28138-GB100- G1.6(40189050) 9.000000 2400.000000 PCS 21600.00
+
+PART - III - DUTIES
+1.INVSNO 2.ITEMSN 3.CTH 4.CETH 5.ITEM DESCRIPTION
+1 1 87089900 NOEXCISE ACOUSTIC ASSY- AIR ( BA K1.0)INDIA-53130471 N N N N
+11.UPI 12.COO 13.C.QTY 14.C.UQC 15.S.QTY 16.S.UQC
+2678 KR 2520 PCS 307.44 KGS S N N GNX200
+29.ASSESS VALUE 30. TOTAL DUTY
+553513.46 135555.5
+Notn No. 152/2009 009/2025 001/2017
+Notn SNo. 896 II544 56
+Rate 5 10 18 0 0
+Amount 27675.7 2767.6 105112.2 0 0
+Duty Fg 71846 0 0
+
+1.INVSNO 2.ITEMSN 3.CTH 4.CETH 5.ITEM DESCRIPTION
+1 2 87089900 NOEXCISE ACOUSTIC ASSY- AIR (AI3 K1.0/1.2)-548143 N N N N
+11.UPI 12.COO 13.C.QTY 14.C.UQC 15.S.QTY 16.S.UQC
+3576 KR 12240 PCS 1836 KGS S N N GNX200
+29.ASSESS VALUE 30. TOTAL DUTY
+3590012.85 879194.1
+Notn No. 152/2009 009/2025 001/2017
+Notn SNo. 896 II544 56
+Rate 5 10 18 0 0
+Amount 179500.6 17950.1 681743.4 0 0
+Duty Fg 465983.7 0 0
+
+1.INVSNO 2.ITEMSN 3.CTH 4.CETH 5.ITEM DESCRIPTION
+2 1 87089900 NOEXCISE HOSE AIR INTAKE-28138-GB500-R2.2(40193750) N N N N
+11.UPI 12.COO 13.C.QTY 14.C.UQC 15.S.QTY 16.S.UQC
+5.82 KR 1000 PCS 300 KGS S N N GNX200
+29.ASSESS VALUE 30. TOTAL DUTY
+637079.64 156020.8
+Notn No. 152/2009 009/2025 001/2017
+Notn SNo. 896 II544 56
+Rate 5 10 18 0 0
+Amount 31854 3185.4 120981.4 0 0
+Duty Fg 82692.9 0 0
+
+1.INVSNO 2.ITEMSN 3.CTH 4.CETH 5.ITEM DESCRIPTION
+2 2 87089900 NOEXCISE HOSE AIR INTAKE-28138-GB100- G1.6(40189050) N N N N
+11.UPI 12.COO 13.C.QTY 14.C.UQC 15.S.QTY 16.S.UQC
+9 KR 2400 PCS 1680 KGS S N N GNX200
+29.ASSESS VALUE 30. TOTAL DUTY
+2364419.26 579046.3
+Notn No. 152/2009 009/2025 001/2017
+Notn SNo. 896 II544 56
+Rate 5 10 18 0 0
+Amount 118221 11822.1 449003.2 0 0
+Duty Fg 306901.6 0 0
+
+PART - IV - ADDITIONAL DETAILS
+1 1 ORC COO KR K032-26-0623402|021120
+2 1 ORC COO KR K032-26-0623402|021120
+1 1 86100 MANTHRASHIPPING 2026110200102102 KOREA 02-NOV-25
+`
+
+	doc := boe_entry.ParseICEGATEBOEText(sampleText)
+	if doc.BeNumber != "4858782" || doc.BeDate != "2026-11-04" || doc.Location != "INMAA1" {
+		t.Fatalf("unexpected header: %+v", doc)
+	}
+	if doc.OocDate != "2026-11-11" {
+		t.Fatalf("expected OocDate 2026-11-11, got %q", doc.OocDate)
+	}
+	if doc.ChallanNumber != "2064086969" || doc.PaymentDate != "2026-11-11" || doc.DutyPaid != 1749816 {
+		t.Fatalf("unexpected payment/challan: %+v", doc)
+	}
+	if doc.TotalAssessableValue != 7145025 || doc.TotalDuty != 1749816 || doc.InterestINR != 4315 {
+		t.Fatalf("unexpected duty totals: %+v", doc)
+	}
+	if math.Abs(doc.ExchangeRates["KRW"]-0.0725) > 1e-6 || math.Abs(doc.ExchangeRates["USD"]-95.9) > 1e-6 {
+		t.Fatalf("unexpected exchange rates: %+v", doc.ExchangeRates)
+	}
+	if len(doc.Invoices) != 2 {
+		t.Fatalf("expected 2 invoice sections, got %d", len(doc.Invoices))
+	}
+
+	inv1 := doc.Invoices[0]
+	if inv1.InvoiceNumber != "KWC-261014-001" || inv1.Currency != "KRW" || inv1.Incoterm != "FOB" {
+		t.Fatalf("unexpected inv1 header: %+v", inv1)
+	}
+	if inv1.InvoiceValue != 50518800 || inv1.FreightCostINR != 314197 || inv1.MiscChargesINR != 166142 || inv1.InsuranceRate != 0.015 {
+		t.Fatalf("unexpected inv1 valuation: %+v", inv1)
+	}
+	if math.Abs(inv1.ExchangeRate-0.0725) > 1e-6 {
+		t.Fatalf("expected inv1 rate 0.0725, got %v", inv1.ExchangeRate)
+	}
+	if inv1.CertificateOfOriginNo != "K032-26-0623402" || inv1.CertificateOfOriginDate != "2025-11-02" {
+		t.Fatalf("unexpected inv1 COO: %+v", inv1)
+	}
+	if len(inv1.Items) != 2 || inv1.Items[0].PartNumber != "53130471" || inv1.Items[0].CalculationMethod != "CEPA" || inv1.Items[0].BCDRate != 5 || inv1.Items[0].IGSTRate != 18 {
+		t.Fatalf("unexpected inv1 items: %+v", inv1.Items)
+	}
+
+	inv2 := doc.Invoices[1]
+	if inv2.InvoiceNumber != "KWC-261014-002" || inv2.Currency != "USD" || inv2.FreightCostINR != 288443 || inv2.MiscChargesINR != 83071 {
+		t.Fatalf("unexpected inv2 valuation: %+v", inv2)
+	}
+	if len(inv2.Items) != 2 || inv2.Items[0].PartNumber != "40193750" || inv2.Items[1].PartNumber != "40189050" {
+		t.Fatalf("unexpected inv2 items: %+v", inv2.Items)
+	}
+}
+
+func TestParseBOEDocument_FallsBackToAIForScannedPDF(t *testing.T) {
+	svc := boe_entry.NewService(nil, nil, nil)
+	mockAI := &mockBOEAIExtractor{
+		res: models.ParsedBOEDocument{
+			BeNumber: "9911223",
+			BeDate:   "2026-11-10",
+			Location: "INMAA4",
+			Source:   "ai_fallback",
+			Invoices: []models.ParsedBOEInvoiceSection{
+				{
+					InvoiceSrNo:   1,
+					InvoiceNumber: "INV-SCAN-1",
+					Currency:      "USD",
+					ExchangeRate:  85.5,
+					Items: []models.ParsedBOEItem{
+						{ItemSrNo: 1, PartNumber: "P-100", BCDRate: 7.5, SWSRate: 10, IGSTRate: 18, CalculationMethod: "Standard"},
+					},
+				},
+			},
+		},
+	}
+	svc.SetAIExtractor(mockAI)
+
+	doc, err := svc.ParseBOEDocument("", []string{"data:image/jpeg;base64,/9j/4AAQ"})
+	if err != nil {
+		t.Fatalf("ParseBOEDocument AI fallback failed: %v", err)
+	}
+	if !mockAI.called {
+		t.Fatalf("expected AI fallback extractor to be called for empty text + image")
+	}
+	if doc.BeNumber != "9911223" || doc.Source != "ai_fallback" || len(doc.Invoices) != 1 {
+		t.Fatalf("unexpected AI fallback result: %+v", doc)
+	}
+}

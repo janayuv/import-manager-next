@@ -235,3 +235,69 @@ type BOECalculationDetail struct {
 	Reconciliation BOEReconciliationDiff `json:"reconciliation"`
 }
 
+// ParsedBOEItem represents one item row parsed from an Indian Customs ICEGATE BOE PDF (Part II + Part III).
+type ParsedBOEItem struct {
+	InvoiceSrNo        int     `json:"invoiceSrNo"`
+	ItemSrNo           int     `json:"itemSrNo"`
+	CTH                string  `json:"cth"`
+	Description        string  `json:"description"`
+	PartNumber         string  `json:"partNumber"`
+	Quantity           float64 `json:"quantity"`
+	Unit               string  `json:"unit"`
+	UnitPrice          float64 `json:"unitPrice"`
+	AssessableValueINR float64 `json:"assessableValueInr"`
+	BCDRate            float64 `json:"bcdRate"`
+	SWSRate            float64 `json:"swsRate"`
+	IGSTRate           float64 `json:"igstRate"`
+	BCDAmountINR       float64 `json:"bcdAmountInr"`
+	SWSAmountINR       float64 `json:"swsAmountInr"`
+	IGSTAmountINR      float64 `json:"igstAmountInr"`
+	TotalDutyINR       float64 `json:"totalDutyInr"`
+	NotificationNo     string  `json:"notificationNo"`
+	NotificationSrNo   string  `json:"notificationSrNo"`
+	CalculationMethod  string  `json:"calculationMethod"` // Standard or CEPA
+}
+
+// ParsedBOEInvoiceSection represents one commercial invoice valuation & duty section inside an ICEGATE BOE.
+type ParsedBOEInvoiceSection struct {
+	InvoiceSrNo             int             `json:"invoiceSrNo"`
+	InvoiceNumber           string          `json:"invoiceNumber"`
+	InvoiceDate             string          `json:"invoiceDate"`
+	Currency                string          `json:"currency"`
+	Incoterm                string          `json:"incoterm"`
+	InvoiceValue            float64         `json:"invoiceValue"`
+	ExchangeRate            float64         `json:"exchangeRate"`
+	FreightCostINR          float64         `json:"freightCostInr"`
+	MiscChargesINR          float64         `json:"miscChargesInr"`
+	InsuranceRate           float64         `json:"insuranceRate"`
+	ActualInsuranceINR      float64         `json:"actualInsuranceInr"`
+	AssessableValueINR      float64         `json:"assessableValueInr"`
+	TradeAgreement          string          `json:"tradeAgreement"`
+	CertificateOfOriginNo   string          `json:"certificateOfOriginNo"`
+	CertificateOfOriginDate string          `json:"certificateOfOriginDate"`
+	Items                   []ParsedBOEItem `json:"items"`
+}
+
+// ParsedBOEDocument represents the structured output of parsing an uploaded BOE PDF or image.
+type ParsedBOEDocument struct {
+	BeNumber             string                    `json:"beNumber"`
+	BeDate               string                    `json:"beDate"`
+	Location             string                    `json:"location"`
+	BeType               string                    `json:"beType"`
+	BeStatus             string                    `json:"beStatus"`
+	OocDate              string                    `json:"oocDate"`
+	TotalAssessableValue float64                   `json:"totalAssessableValue"`
+	TotalDuty            float64                   `json:"totalDuty"`
+	InterestINR          float64                   `json:"interestInr"`
+	TotalAmountINR       float64                   `json:"totalAmountInr"`
+	ChallanNumber        string                    `json:"challanNumber"`
+	PaymentDate          string                    `json:"paymentDate"`
+	DutyPaid             float64                   `json:"dutyPaid"`
+	ExchangeRates        map[string]float64        `json:"exchangeRates"`
+	Invoices             []ParsedBOEInvoiceSection `json:"invoices"`
+	Source               string                    `json:"source"` // "icegate_deterministic" | "ai_fallback"
+	ModelUsed            string                    `json:"modelUsed,omitempty"`
+	Warnings             []string                  `json:"warnings,omitempty"`
+}
+
+

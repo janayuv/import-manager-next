@@ -102,6 +102,15 @@ export function SaveAttachment(calcID: string, fileName: string, content: string
 }
 
 /**
+ * SaveAttachmentBase64 decodes a base64 (or data-URL) attachment payload and stores it via SaveAttachmentWithCategory.
+ */
+export function SaveAttachmentBase64(calcID: string, boeID: string, docCategory: string, fileName: string, base64Data: string): $CancellablePromise<models$0.BOEAttachment> {
+    return $Call.ByID(3428026959, calcID, boeID, docCategory, fileName, base64Data).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
  * SaveAttachmentWithCategory writes a categorized BOE attachment linked to a calculation and/or directly to a BOE detail.
  */
 export function SaveAttachmentWithCategory(calcID: string, boeID: string, docCategory: string, fileName: string, content: string): $CancellablePromise<models$0.BOEAttachment> {
@@ -122,6 +131,16 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
  */
 export function Update(id: string, $in: models$0.BOEDetailInput): $CancellablePromise<models$0.BOEDetail> {
     return $Call.ByID(2705047369, id, $in).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * UpsertFromParsedBOE creates or updates an active boe_details record matching (beNumber, beDate),
+ * ensuring it is not already claimed by a different active shipment.
+ */
+export function UpsertFromParsedBOE($in: models$0.BOEDetailInput, shipmentID: string): $CancellablePromise<models$0.BOEDetail> {
+    return $Call.ByID(103419960, $in, shipmentID).then(($result: any) => {
         return $$createType0($result);
     });
 }

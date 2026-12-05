@@ -3,6 +3,7 @@ package boe
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/janayuv/import-manager-next/backend/database/integrity"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/validation"
@@ -246,6 +248,74 @@ func (s *Service) Update(id string, in models.BOEDetailInput) (models.BOEDetail,
 	return after, nil
 }
 
+// UpsertFromParsedBOE creates or updates an active boe_details record matching (beNumber, beDate),
+// ensuring it is not already claimed by a different active shipment.
+func (s *Service) UpsertFromParsedBOE(in models.BOEDetailInput, shipmentID string) (models.BOEDetail, error) {
+	if _, err := s.sec.RequirePermission(security.PermDataWrite); err != nil {
+		return models.BOEDetail{}, err
+	}
+	rawIn := in
+	if err := normalizeBOEInput(&in); err != nil {
+		return models.BOEDetail{}, err
+	}
+
+	var existingID string
+	err := s.db.QueryRow(`
+		SELECT id FROM boe_details
+		WHERE be_number = ? AND be_date = ? AND deleted_at IS NULL
+		LIMIT 1`, in.BENumber, in.BEDate).Scan(&existingID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return models.BOEDetail{}, fmt.Errorf("lookup BOE: %w", err)
+	}
+	if existingID == "" {
+		return s.Create(in)
+	}
+
+	cleanShipID := strings.TrimSpace(shipmentID)
+	if cleanShipID != "" {
+		if err := repositories.EnsureActiveBOEAvailable(s.db, existingID, cleanShipID); err != nil {
+			return models.BOEDetail{}, err
+		}
+	}
+
+	before, err := s.getByIDRaw(existingID)
+	if err != nil {
+		return models.BOEDetail{}, err
+	}
+
+	merged := models.BOEDetailInput{
+		BENumber:             in.BENumber,
+		BEDate:               in.BEDate,
+		Location:             firstNonEmpty(rawIn.Location, before.Location),
+		TotalAssessmentValue: firstPositive(rawIn.TotalAssessmentValue, before.TotalAssessmentValue),
+		DutyAmount:           firstPositive(rawIn.DutyAmount, before.DutyAmount),
+		PaymentDate:          firstNonEmpty(rawIn.PaymentDate, before.PaymentDate),
+		DutyPaid:             firstPositive(rawIn.DutyPaid, before.DutyPaid),
+		ChallanNumber:        firstNonEmpty(rawIn.ChallanNumber, before.ChallanNumber),
+		RefID:                firstNonEmpty(rawIn.RefID, before.RefID),
+		TransactionID:        firstNonEmpty(rawIn.TransactionID, before.TransactionID),
+		BOEStage:             firstNonEmpty(rawIn.BOEStage, before.BOEStage),
+		FirstCopyDate:        firstNonEmpty(rawIn.FirstCopyDate, before.FirstCopyDate),
+		FinalCopyDate:        firstNonEmpty(rawIn.FinalCopyDate, before.FinalCopyDate),
+		OOCDate:              firstNonEmpty(rawIn.OOCDate, before.OOCDate),
+	}
+	return s.Update(existingID, merged)
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+func firstPositive(a, b float64) float64 {
+	if a > 0 {
+		return a
+	}
+	return b
+}
+
 // Delete soft-deletes a BOE detail entry after verifying no active calculations depend on it.
 func (s *Service) Delete(id string) error {
 	sess, err := s.sec.RequirePermission(security.PermDataDelete)
@@ -447,6 +517,19 @@ func scanBOEAttachments(rows *sql.Rows) ([]models.BOEAttachment, error) {
 // SaveAttachment writes a BOE attachment safely into the sandboxed attachmentsDir/boe folder and indexes it in DB.
 func (s *Service) SaveAttachment(calcID, fileName string, content []byte) (models.BOEAttachment, error) {
 	return s.SaveAttachmentWithCategory(calcID, "", "OTHER", fileName, content)
+}
+
+// SaveAttachmentBase64 decodes a base64 (or data-URL) attachment payload and stores it via SaveAttachmentWithCategory.
+func (s *Service) SaveAttachmentBase64(calcID, boeID, docCategory, fileName, base64Data string) (models.BOEAttachment, error) {
+	clean := strings.TrimSpace(base64Data)
+	if idx := strings.Index(clean, ";base64,"); idx >= 0 {
+		clean = clean[idx+len(";base64,"):]
+	}
+	raw, err := base64.StdEncoding.DecodeString(clean)
+	if err != nil {
+		return models.BOEAttachment{}, fmt.Errorf("invalid base64 attachment payload: %w", err)
+	}
+	return s.SaveAttachmentWithCategory(calcID, boeID, docCategory, fileName, raw)
 }
 
 // SaveAttachmentWithCategory writes a categorized BOE attachment linked to a calculation and/or directly to a BOE detail.

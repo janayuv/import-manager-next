@@ -191,6 +191,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	dashSvc := dashboard.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	settingsSvc := settings.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	aiSvc := ai.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore)
+	boeEntrySvc.SetAIExtractor(aiSvc)
 	restoreCtrl := connection.NewRestoreControl()
 	backupSvc := backup.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, restoreCtrl, cfg.Paths.BackupsDir, cfg.Paths.TempDir, dbKey)
 	gdriveSvc := google_drive.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, cfg.Paths.BackupsDir)
