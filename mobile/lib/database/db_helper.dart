@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -205,6 +206,7 @@ class DBHelper {
     try {
       // Shipments filtering & searching indexes
       await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_status ON shipments(deleted_at, status, eta);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_eta ON shipments(deleted_at, eta);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_inv ON shipments(deleted_at, invoice_number);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_supplier ON shipments(deleted_at, supplier_id);');
 
@@ -223,6 +225,9 @@ class DBHelper {
       // Landed Cost report indexes
       await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_part ON ldc_cached_report(part_no);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_inv ON ldc_cached_report(invoice_no);');
+      try {
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_boe_calc_deleted ON boe_calculations(deleted_at);');
+      } catch (_) {}
     } catch (e) {
       debugPrint('DBHelper index creation error: $e');
     }
@@ -641,32 +646,23 @@ class DBHelper {
   // ==========================================
   // 1. UPCOMING SHIPMENTS
   // ==========================================
-  Future<List<Shipment>> getUpcomingShipments({
+  ({String whereClause, List<dynamic> params}) _buildUpcomingShipmentsWhere({
     String? search,
     String? statusFilter,
-    String? sortBy,
-  }) async {
-    final db = await database;
-    var query = '''
-      SELECT s.*, sup.supplier_name
-      FROM shipments s
-      LEFT JOIN suppliers sup ON sup.id = s.supplier_id
-      WHERE s.deleted_at IS NULL
-    ''';
-
+  }) {
+    var where = 'WHERE s.deleted_at IS NULL';
     final params = <dynamic>[];
 
     if (statusFilter != null && statusFilter.isNotEmpty && statusFilter != 'all') {
-      query += ' AND LOWER(s.status) = ?';
+      where += ' AND LOWER(s.status) = ?';
       params.add(statusFilter.toLowerCase());
     } else {
-      // Upcoming shipments exclude delivered and cancelled
-      query += " AND LOWER(s.status) NOT IN ('delivered', 'cancelled', 'completed', 'closed')";
+      where += " AND LOWER(s.status) NOT IN ('delivered', 'cancelled', 'completed', 'closed')";
     }
 
     if (search != null && search.trim().isNotEmpty) {
       final term = '%${search.trim()}%';
-      query += ''' AND (
+      where += ''' AND (
         s.invoice_number LIKE ? OR 
         sup.supplier_name LIKE ? OR 
         s.vessel_name LIKE ? OR 
@@ -676,11 +672,64 @@ class DBHelper {
       params.addAll([term, term, term, term, term]);
     }
 
+    return (whereClause: where, params: params);
+  }
+
+  Future<Map<String, int>> getUpcomingShipmentCounts({
+    String? search,
+    String? statusFilter,
+  }) async {
+    final db = await database;
+    final built = _buildUpcomingShipmentsWhere(
+      search: search,
+      statusFilter: statusFilter,
+    );
+    final rows = await db.rawQuery('''
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN LOWER(s.status) = 'in-transit' THEN 1 ELSE 0 END), 0) AS in_transit,
+        COALESCE(SUM(CASE WHEN LOWER(s.status) = 'customs-clearance' THEN 1 ELSE 0 END), 0) AS customs
+      FROM shipments s
+      LEFT JOIN suppliers sup ON sup.id = s.supplier_id
+      ${built.whereClause}
+    ''', built.params);
+    final row = rows.isNotEmpty ? rows.first : const <String, Object?>{};
+    return {
+      'total': (row['total'] as num?)?.toInt() ?? 0,
+      'inTransit': (row['in_transit'] as num?)?.toInt() ?? 0,
+      'customs': (row['customs'] as num?)?.toInt() ?? 0,
+    };
+  }
+
+  Future<List<Shipment>> getUpcomingShipments({
+    String? search,
+    String? statusFilter,
+    String? sortBy,
+    int? limit,
+    int offset = 0,
+  }) async {
+    final db = await database;
+    final built = _buildUpcomingShipmentsWhere(
+      search: search,
+      statusFilter: statusFilter,
+    );
+    final params = List<dynamic>.from(built.params);
+    var query = '''
+      SELECT s.*, sup.supplier_name
+      FROM shipments s
+      LEFT JOIN suppliers sup ON sup.id = s.supplier_id
+      ${built.whereClause}
+    ''';
+
     if (sortBy == 'etd') {
       query += ' ORDER BY s.etd ASC';
     } else {
-      // Default order by ETA nearest first
       query += ' ORDER BY s.eta ASC';
+    }
+
+    if (limit != null) {
+      query += ' LIMIT ? OFFSET ?';
+      params.addAll([limit, offset]);
     }
 
     final rows = await db.rawQuery(query, params);
@@ -693,6 +742,8 @@ class DBHelper {
   Future<List<Shipment>> getShipmentsWithEtdEta({
     String? rangeFilter, // all, week, 15days, delayed
     String? search,
+    int? limit,
+    int offset = 0,
   }) async {
     final db = await database;
     var query = '''
@@ -711,24 +762,36 @@ class DBHelper {
     }
 
     query += ' ORDER BY s.eta ASC';
+
+    final hasDartRangeFilter =
+        rangeFilter == 'week' || rangeFilter == '15days' || rangeFilter == 'delayed';
+    if (!hasDartRangeFilter && limit != null) {
+      query += ' LIMIT ? OFFSET ?';
+      params.addAll([limit, offset]);
+    }
+
     final rows = await db.rawQuery(query, params);
     final all = rows.map((e) => Shipment.fromMap(e)).toList();
 
+    List<Shipment> filtered = all;
     if (rangeFilter == 'week') {
-      return all.where((s) {
+      filtered = all.where((s) {
         final d = s.daysUntilEta;
         return d != null && d >= 0 && d <= 7;
       }).toList();
     } else if (rangeFilter == '15days') {
-      return all.where((s) {
+      filtered = all.where((s) {
         final d = s.daysUntilEta;
         return d != null && d >= 0 && d <= 15;
       }).toList();
     } else if (rangeFilter == 'delayed') {
-      return all.where((s) => s.isDelayed).toList();
+      filtered = all.where((s) => s.isDelayed).toList();
     }
 
-    return all;
+    if (hasDartRangeFilter && limit != null) {
+      return filtered.skip(offset).take(limit).toList();
+    }
+    return filtered;
   }
 
   // ==========================================
@@ -737,6 +800,8 @@ class DBHelper {
   Future<List<ItemPart>> getItemsParts({
     String? search,
     String? category,
+    int? limit,
+    int offset = 0,
   }) async {
     final db = await database;
     var query = '''
@@ -764,6 +829,10 @@ class DBHelper {
     }
 
     query += ' ORDER BY i.part_number ASC';
+    if (limit != null) {
+      query += ' LIMIT ? OFFSET ?';
+      params.addAll([limit, offset]);
+    }
     final rows = await db.rawQuery(query, params);
     return rows.map((e) => ItemPart.fromMap(e)).toList();
   }
@@ -784,6 +853,8 @@ class DBHelper {
   Future<List<Invoice>> searchInvoices({
     String? query,
     String? status,
+    int? limit,
+    int offset = 0,
   }) async {
     final db = await database;
     var sql = '''
@@ -822,6 +893,10 @@ class DBHelper {
     }
 
     sql += ' ORDER BY s.invoice_date DESC';
+    if (limit != null) {
+      sql += ' LIMIT ? OFFSET ?';
+      params.addAll([limit, offset]);
+    }
     final rows = await db.rawQuery(sql, params);
     return rows.map((e) => Invoice.fromMap(e)).toList();
   }
@@ -965,63 +1040,12 @@ class DBHelper {
       ORDER BY s.invoice_date DESC
     ''');
 
-    final result = <LandedCostRow>[];
-
-    for (final row in boeRows) {
-      final resJsonStr = row['calculation_result_json']?.toString();
-      if (resJsonStr == null || resJsonStr.isEmpty) continue;
-
-      try {
-        final resData = json.decode(resJsonStr);
-        final items = resData['items'] ?? resData['calculatedItems'] as List? ?? [];
-        final totalAssessable = (resData['totalAssessableValue'] as num?)?.toDouble() ?? 1.0;
-        final interest = (resData['interest'] as num?)?.toDouble() ?? 0.0;
-        final logistics = (resData['allocatedExpenses'] as num?)?.toDouble() ?? 0.0;
-
-        for (final item in items) {
-          final partNo = (item['partNumber'] ?? item['partNo'] ?? '').toString();
-          final desc = (item['description'] ?? '').toString();
-          final assessable = (item['assessableValue'] as num?)?.toDouble() ?? 0.0;
-          final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
-          final unitPrice = (item['unitPrice'] as num?)?.toDouble() ?? 0.0;
-          final exRate = (resData['exchangeRate'] as num?)?.toDouble() ?? 1.0;
-          final computedMatVal = qty * unitPrice * exRate;
-          final materialVal = (item['itemValueInr'] as num?)?.toDouble() ?? (computedMatVal > 0 ? computedMatVal : assessable);
-          final bcd = (item['bcdValue'] as num?)?.toDouble() ?? 0.0;
-          final sws = (item['swsValue'] as num?)?.toDouble() ?? 0.0;
-          final igst = (item['igstValue'] as num?)?.toDouble() ?? 0.0;
-
-          final ratio = totalAssessable > 0 ? (assessable / totalAssessable) : 0.0;
-          final boeInt = interest * ratio;
-          final expTotal = logistics * ratio;
-          final ldcPerQty = qty > 0 ? ((materialVal + bcd + sws + boeInt + expTotal) / qty) : 0.0;
-
-          result.add(
-            LandedCostRow(
-              supplier: row['supplier_name']?.toString() ?? '',
-              supplierId: row['supplier_id']?.toString() ?? '',
-              invoiceNo: row['invoice_number']?.toString() ?? '',
-              invoiceDate: row['invoice_date']?.toString() ?? '',
-              partNo: partNo,
-              description: desc,
-              unit: (item['unit'] ?? 'PCS').toString(),
-              qty: qty,
-              unitPrice: unitPrice,
-              materialValue: materialVal,
-              assessableValue: assessable,
-              bcdAmount: bcd,
-              swsAmount: sws,
-              igstAmount: igst,
-              boeInterest: boeInt,
-              expensesTotal: expTotal,
-              ldcPerQty: ldcPerQty,
-            ),
-          );
-        }
-      } catch (e) {
-        debugPrint('Error parsing boe row: $e');
-      }
-    }
+    final plainRows = boeRows
+        .map((r) => Map<String, Object?>.from(r))
+        .toList(growable: false);
+    final result = plainRows.length > 15
+        ? await Isolate.run(() => _computeLdcRowsIsolate(plainRows))
+        : _computeLdcRowsIsolate(plainRows);
 
     return _filterLdcRows(result, search: search, supplierId: supplierId);
   }
@@ -1192,4 +1216,68 @@ class DBHelper {
       rethrow;
     }
   }
+}
+
+List<LandedCostRow> _computeLdcRowsIsolate(List<Map<String, Object?>> boeRows) {
+  final result = <LandedCostRow>[];
+
+  for (final row in boeRows) {
+    final resJsonStr = row['calculation_result_json']?.toString();
+    if (resJsonStr == null || resJsonStr.isEmpty) continue;
+
+    try {
+      final resData = json.decode(resJsonStr);
+      final items = resData['items'] ?? resData['calculatedItems'] as List? ?? [];
+      final totalAssessable = (resData['totalAssessableValue'] as num?)?.toDouble() ?? 1.0;
+      final interest = (resData['interest'] as num?)?.toDouble() ?? 0.0;
+      final logistics = (resData['allocatedExpenses'] as num?)?.toDouble() ?? 0.0;
+
+      for (final item in items) {
+        final partNo = (item['partNumber'] ?? item['partNo'] ?? '').toString();
+        final desc = (item['description'] ?? '').toString();
+        final assessable = (item['assessableValue'] as num?)?.toDouble() ?? 0.0;
+        final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
+        final unitPrice = (item['unitPrice'] as num?)?.toDouble() ?? 0.0;
+        final exRate = (resData['exchangeRate'] as num?)?.toDouble() ?? 1.0;
+        final computedMatVal = qty * unitPrice * exRate;
+        final materialVal = (item['itemValueInr'] as num?)?.toDouble() ??
+            (computedMatVal > 0 ? computedMatVal : assessable);
+        final bcd = (item['bcdValue'] as num?)?.toDouble() ?? 0.0;
+        final sws = (item['swsValue'] as num?)?.toDouble() ?? 0.0;
+        final igst = (item['igstValue'] as num?)?.toDouble() ?? 0.0;
+
+        final ratio = totalAssessable > 0 ? (assessable / totalAssessable) : 0.0;
+        final boeInt = interest * ratio;
+        final expTotal = logistics * ratio;
+        final ldcPerQty =
+            qty > 0 ? ((materialVal + bcd + sws + boeInt + expTotal) / qty) : 0.0;
+
+        result.add(
+          LandedCostRow(
+            supplier: row['supplier_name']?.toString() ?? '',
+            supplierId: row['supplier_id']?.toString() ?? '',
+            invoiceNo: row['invoice_number']?.toString() ?? '',
+            invoiceDate: row['invoice_date']?.toString() ?? '',
+            partNo: partNo,
+            description: desc,
+            unit: (item['unit'] ?? 'PCS').toString(),
+            qty: qty,
+            unitPrice: unitPrice,
+            materialValue: materialVal,
+            assessableValue: assessable,
+            bcdAmount: bcd,
+            swsAmount: sws,
+            igstAmount: igst,
+            boeInterest: boeInt,
+            expensesTotal: expTotal,
+            ldcPerQty: ldcPerQty,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error parsing boe row: $e');
+    }
+  }
+
+  return result;
 }

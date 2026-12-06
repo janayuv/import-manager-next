@@ -42,6 +42,8 @@ void main() {
     expect(indexNames.contains('idx_mob_items_desc'), isTrue);
     expect(indexNames.contains('idx_mob_invoices_shipment'), isTrue);
     expect(indexNames.contains('idx_mob_inv_lines_inv'), isTrue);
+    expect(indexNames.contains('idx_mob_shipments_eta'), isTrue);
+    expect(indexNames.contains('idx_mob_boe_calc_deleted'), isTrue);
 
     // Verify PRAGMA optimize runs cleanly
     await DBHelper.instance.optimizeDatabase();
@@ -99,5 +101,48 @@ void main() {
 
     expect(DBHelper.instance.dataVersion.value, equals(versionBefore + 1));
     expect(await File('$activePath.rollback').exists(), isFalse);
+  });
+
+  test('Paginated queries respect limit/offset and getUpcomingShipmentCounts matches full totals', () async {
+    final allShipments = await DBHelper.instance.getUpcomingShipments();
+    final counts = await DBHelper.instance.getUpcomingShipmentCounts();
+    expect(counts['total'], equals(allShipments.length));
+    expect(
+      counts['inTransit'],
+      equals(allShipments.where((s) => s.status.toLowerCase() == 'in-transit').length),
+    );
+    expect(
+      counts['customs'],
+      equals(allShipments.where((s) => s.status.toLowerCase() == 'customs-clearance').length),
+    );
+
+    if (allShipments.length >= 3) {
+      final page1 = await DBHelper.instance.getUpcomingShipments(limit: 2, offset: 0);
+      final page2 = await DBHelper.instance.getUpcomingShipments(limit: 2, offset: 2);
+      expect(page1.length, equals(2));
+      expect(page1.map((e) => e.id).toList(), equals(allShipments.take(2).map((e) => e.id).toList()));
+      expect(page2.first.id, equals(allShipments[2].id));
+    }
+
+    final allParts = await DBHelper.instance.getItemsParts();
+    if (allParts.length >= 3) {
+      final partSlice = await DBHelper.instance.getItemsParts(limit: 2, offset: 1);
+      expect(partSlice.length, equals(2));
+      expect(partSlice.map((e) => e.id).toList(), equals(allParts.skip(1).take(2).map((e) => e.id).toList()));
+    }
+
+    final allInvoices = await DBHelper.instance.searchInvoices();
+    if (allInvoices.length >= 2) {
+      final invSlice = await DBHelper.instance.searchInvoices(limit: 2, offset: 0);
+      expect(invSlice.length, equals(2));
+      expect(invSlice.map((e) => e.id).toList(), equals(allInvoices.take(2).map((e) => e.id).toList()));
+    }
+
+    final allEtdEta = await DBHelper.instance.getShipmentsWithEtdEta();
+    if (allEtdEta.length >= 2) {
+      final etdSlice = await DBHelper.instance.getShipmentsWithEtdEta(limit: 2, offset: 0);
+      expect(etdSlice.length, equals(2));
+      expect(etdSlice.map((e) => e.id).toList(), equals(allEtdEta.take(2).map((e) => e.id).toList()));
+    }
   });
 }
