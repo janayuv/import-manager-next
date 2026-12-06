@@ -19,7 +19,7 @@ class _SyncBackupScreenState extends State<SyncBackupScreen> {
   bool _loading = true;
   bool _syncing = false;
   String _syncStageMessage = '';
-  String _appVersion = '2.10.14';
+  String _appVersion = '2.10.15';
 
   final TextEditingController _passphraseCtrl = TextEditingController();
   bool _obscurePassphrase = true;

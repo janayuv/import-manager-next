@@ -82,7 +82,7 @@ class AppUpdateService {
         return info.version.trim();
       }
     } catch (_) {}
-    return '2.10.14';
+    return '2.10.15';
   }
 
   /// Compares two semantic version strings (stripping leading 'v'/'V', '-prerelease', and '+build').
