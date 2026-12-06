@@ -270,6 +270,7 @@ func (s *Service) Start(preferredPort int) error {
 	mux.HandleFunc("/api/mobile/status", s.handleStatus)
 	mux.HandleFunc("/api/mobile/login", s.handleLogin)
 	mux.HandleFunc("/api/mobile/sync/latest", s.handleSyncLatest)
+	mux.HandleFunc("/api/mobile/gdrive/client-config", s.handleDriveClientConfig)
 
 	srv := &http.Server{
 		Handler:      mux,
@@ -529,6 +530,79 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func (s *Service) authenticateRequest(w http.ResponseWriter, r *http.Request) bool {
+	token := s.extractToken(r)
+	if s.validateToken(token) {
+		return true
+	}
+
+	remoteIP := clientIP(r)
+	if s.isLockedOut(remoteIP) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Too many failed login attempts. Please try again later."})
+		return false
+	}
+
+	user, pass, ok := r.BasicAuth()
+	if !ok || !s.authenticateBasic(user, pass) {
+		if ok {
+			s.recordFailedLogin(remoteIP)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Unauthorized. Please login first."})
+		return false
+	}
+	s.clearFailedLogin(remoteIP)
+	return true
+}
+
+func (s *Service) handleDriveClientConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authenticateRequest(w, r) {
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if s.secrets == nil {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Desktop credential store is unavailable."})
+		return
+	}
+
+	raw, err := s.secrets.GetSecret(crypto.GoogleDriveOAuthClientAccount)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Google Drive OAuth client is not configured on Desktop."})
+		return
+	}
+
+	var parsed struct {
+		ClientID     string `json:"clientId"`
+		ClientSecret string `json:"clientSecret"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || strings.TrimSpace(parsed.ClientID) == "" {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Google Drive OAuth client configuration on Desktop is incomplete."})
+		return
+	}
+
+	if s.auditSvc != nil {
+		_ = s.auditSvc.RecordUserActivity("mobile", "MOBILE_SYNC_GDRIVE_CLIENT_CONFIG", "mobile_sync", "gdrive_client", "SUCCESS", "INFO", map[string]any{
+			"remoteAddr": r.RemoteAddr,
+		})
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"clientId":     strings.TrimSpace(parsed.ClientID),
+		"clientSecret": strings.TrimSpace(parsed.ClientSecret),
+	})
+}
+
 func (s *Service) handleSyncLatest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -536,28 +610,8 @@ func (s *Service) handleSyncLatest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 1. Authenticate token
-	token := s.extractToken(r)
-	if !s.validateToken(token) {
-		remoteIP := clientIP(r)
-		if s.isLockedOut(remoteIP) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Too many failed login attempts. Please try again later."})
-			return
-		}
-
-		// Also check Basic Auth as fallback
-		user, pass, ok := r.BasicAuth()
-		if !ok || !s.authenticateBasic(user, pass) {
-			if ok {
-				s.recordFailedLogin(remoteIP)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Unauthorized. Please login first."})
-			return
-		}
-		s.clearFailedLogin(remoteIP)
+	if !s.authenticateRequest(w, r) {
+		return
 	}
 
 	// 2. Locate or generate latest .imbk2 backup

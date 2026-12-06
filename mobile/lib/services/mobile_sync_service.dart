@@ -25,9 +25,13 @@ class MobileSyncService {
   // Default desktop companion sync port
   static const String defaultPort = '8766';
 
+  final http.Client _httpClient;
   String? _serverUrl;
   String? _email;
   String? _authToken;
+
+  MobileSyncService({http.Client? httpClient})
+      : _httpClient = httpClient ?? http.Client();
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -64,10 +68,12 @@ class MobileSyncService {
   Future<Map<String, dynamic>> testConnection(String serverUrl) async {
     final base = normalizeUrl(serverUrl);
     final url = Uri.parse('$base/api/mobile/status');
-    final response = await http.get(url).timeout(const Duration(seconds: 5));
+    final response =
+        await _httpClient.get(url).timeout(const Duration(seconds: 5));
 
     if (response.statusCode != 200) {
-      throw Exception('Server responded with status ${response.statusCode}: ${response.body}');
+      throw Exception(
+          'Server responded with status ${response.statusCode}: ${response.body}');
     }
     return json.decode(response.body) as Map<String, dynamic>;
   }
@@ -81,17 +87,19 @@ class MobileSyncService {
     final base = normalizeUrl(serverUrl);
     final url = Uri.parse('$base/api/mobile/login');
 
-    final response = await http.post(
-      url,
-      headers: {
-        HttpHeaders.contentTypeHeader: 'application/json',
-      },
-      body: json.encode({
-        'email': email.trim(),
-        'username': email.trim(),
-        'password': password.trim(),
-      }),
-    ).timeout(const Duration(seconds: 8));
+    final response = await _httpClient
+        .post(
+          url,
+          headers: {
+            HttpHeaders.contentTypeHeader: 'application/json',
+          },
+          body: json.encode({
+            'email': email.trim(),
+            'username': email.trim(),
+            'password': password.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
 
     if (response.statusCode != 200) {
       String errMsg = 'Authentication failed (${response.statusCode})';
@@ -121,51 +129,113 @@ class MobileSyncService {
     return token;
   }
 
+  Future<http.Response> _authenticatedGet(
+    String path, {
+    String? serverUrl,
+    String? email,
+    String? password,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final String base = serverUrl != null && serverUrl.trim().isNotEmpty
+        ? normalizeUrl(serverUrl)
+        : effectiveServerUrl;
+
+    if (password != null &&
+        password.isNotEmpty &&
+        email != null &&
+        email.isNotEmpty) {
+      await login(serverUrl: base, email: email, password: password);
+    }
+
+    if (_authToken == null || _authToken!.isEmpty) {
+      throw Exception(
+          'Not authenticated. Please enter Email and Password to connect.');
+    }
+
+    final url = Uri.parse('$base$path');
+    var response = await _httpClient.get(
+      url,
+      headers: {
+        HttpHeaders.authorizationHeader: 'Bearer $_authToken',
+        'X-Auth-Token': _authToken!,
+      },
+    ).timeout(timeout);
+
+    if (response.statusCode == 401 &&
+        password != null &&
+        password.isNotEmpty &&
+        email != null) {
+      await login(serverUrl: base, email: email, password: password);
+      response = await _httpClient.get(
+        url,
+        headers: {
+          HttpHeaders.authorizationHeader: 'Bearer $_authToken',
+          'X-Auth-Token': _authToken!,
+        },
+      ).timeout(timeout);
+    }
+
+    if (response.statusCode == 401) {
+      throw Exception(
+          'Session expired or invalid credentials. Please log in again.');
+    }
+    return response;
+  }
+
+  /// Fetches the Google Drive Desktop OAuth clientId & clientSecret saved on PC.
+  Future<Map<String, String>> fetchDriveClientConfig({
+    String? serverUrl,
+    String? email,
+    String? password,
+  }) async {
+    final response = await _authenticatedGet(
+      '/api/mobile/gdrive/client-config',
+      serverUrl: serverUrl,
+      email: email,
+      password: password,
+      timeout: const Duration(seconds: 10),
+    );
+
+    if (response.statusCode != 200) {
+      String errMsg =
+          'Could not fetch Drive config from PC (${response.statusCode})';
+      try {
+        final parsed = json.decode(response.body);
+        if (parsed is Map && parsed['error'] != null) {
+          errMsg = parsed['error'].toString();
+        }
+      } catch (_) {}
+      throw Exception(errMsg);
+    }
+
+    final data = json.decode(response.body) as Map<String, dynamic>;
+    final clientId = data['clientId']?.toString().trim() ?? '';
+    final clientSecret = data['clientSecret']?.toString().trim() ?? '';
+    if (clientId.isEmpty) {
+      throw Exception('Desktop returned an empty Google OAuth Client ID.');
+    }
+    return {
+      'clientId': clientId,
+      'clientSecret': clientSecret,
+    };
+  }
+
   /// Fetches the latest .imbk2 backup payload directly from desktop server
   Future<MobileSyncResult> fetchLatestBackup({
     String? serverUrl,
     String? email,
     String? password,
   }) async {
-    String base = serverUrl != null && serverUrl.trim().isNotEmpty
-        ? normalizeUrl(serverUrl)
-        : effectiveServerUrl;
+    final response = await _authenticatedGet(
+      '/api/mobile/sync/latest',
+      serverUrl: serverUrl,
+      email: email,
+      password: password,
+    );
 
-    // If password provided, perform fresh login
-    if (password != null && password.isNotEmpty && email != null && email.isNotEmpty) {
-      await login(serverUrl: base, email: email, password: password);
-    }
-
-    if (_authToken == null || _authToken!.isEmpty) {
-      throw Exception('Not authenticated. Please enter Email and Password to connect.');
-    }
-
-    final url = Uri.parse('$base/api/mobile/sync/latest');
-    var response = await http.get(
-      url,
-      headers: {
-        HttpHeaders.authorizationHeader: 'Bearer $_authToken',
-        'X-Auth-Token': _authToken!,
-      },
-    ).timeout(const Duration(seconds: 30));
-
-    // If session expired (401) and credentials are known, auto-relogin if password was provided
-    if (response.statusCode == 401 && password != null && password.isNotEmpty && email != null) {
-      await login(serverUrl: base, email: email, password: password);
-      response = await http.get(
-        url,
-        headers: {
-          HttpHeaders.authorizationHeader: 'Bearer $_authToken',
-          'X-Auth-Token': _authToken!,
-        },
-      ).timeout(const Duration(seconds: 30));
-    }
-
-    if (response.statusCode == 401) {
-      throw Exception('Session expired or invalid credentials. Please log in again.');
-    }
     if (response.statusCode != 200) {
-      throw Exception('Failed to download live backup from desktop: ${response.statusCode}');
+      throw Exception(
+          'Failed to download live backup from desktop: ${response.statusCode}');
     }
 
     String filename = response.headers['x-backup-filename'] ?? '';
@@ -175,7 +245,8 @@ class MobileSyncService {
       if (match != null) filename = match.group(1)!;
     }
     if (filename.isEmpty) {
-      filename = 'desktop_live_sync_${DateTime.now().millisecondsSinceEpoch}.imbk2';
+      filename =
+          'desktop_live_sync_${DateTime.now().millisecondsSinceEpoch}.imbk2';
     }
 
     return MobileSyncResult(

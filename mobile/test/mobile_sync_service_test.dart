@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:import_manager_mobile/services/mobile_sync_service.dart';
 
@@ -43,5 +46,33 @@ void main() {
 
     await service.clearAuth();
     expect(service.isAuthenticated, isFalse);
+  });
+
+  test('MobileSyncService fetchDriveClientConfig parses clientId and clientSecret', () async {
+    SharedPreferences.setMockInitialValues({
+      'direct_sync_server_url': 'http://192.168.1.20:8766',
+      'direct_sync_email': 'owner@example.com',
+      'direct_sync_auth_token': 'token_abc',
+    });
+
+    final mockClient = MockClient((request) async {
+      expect(request.url.toString(), equals('http://192.168.1.20:8766/api/mobile/gdrive/client-config'));
+      expect(request.headers['authorization'], equals('Bearer token_abc'));
+      return http.Response(
+        json.encode({
+          'clientId': '123-abc.apps.googleusercontent.com',
+          'clientSecret': 'sec_xyz',
+        }),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+
+    final service = MobileSyncService(httpClient: mockClient);
+    await service.init();
+
+    final cfg = await service.fetchDriveClientConfig();
+    expect(cfg['clientId'], equals('123-abc.apps.googleusercontent.com'));
+    expect(cfg['clientSecret'], equals('sec_xyz'));
   });
 }

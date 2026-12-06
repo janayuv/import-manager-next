@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -355,5 +356,76 @@ func TestMobileSyncFollowsActiveCompany(t *testing.T) {
 	}
 	if code, body := fetch(base, login(base)); code != http.StatusOK || body != "PAYLOAD_COMPANY_B" {
 		t.Fatalf("company B sync: got %d %q", code, body)
+	}
+}
+
+func TestHandleDriveClientConfigRequiresAuthAndReturnsSavedClient(t *testing.T) {
+	const passphrase = "Sync#Pass2026"
+	secrets := &mockSecrets{
+		data: map[string]string{
+			"ImportManager_BackupPassphrase_v1": passphrase,
+			"ImportManager_GoogleDriveOAuthClient_v1": `{"clientId":"123-abc.apps.googleusercontent.com","clientSecret":"sec_xyz"}`,
+			"ImportManager_GoogleDriveTokens_v1":      `{"refreshToken":"never-expose-refresh-token"}`,
+		},
+	}
+
+	svc := mobile_sync.NewService(nil, nil, nil, nil, secrets, t.TempDir(), "v2.10.13", nil)
+	if err := svc.Start(0); err != nil {
+		t.Fatalf("start mobile_sync: %v", err)
+	}
+	defer svc.Stop()
+
+	info, err := svc.GetServerInfo()
+	if err != nil || !info.IsRunning {
+		t.Fatalf("expected running server, got %+v (err=%v)", info, err)
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", info.Port)
+
+	// 1. Unauthenticated request must return 401
+	unauthResp, err := http.Get(base + "/api/mobile/gdrive/client-config")
+	if err != nil {
+		t.Fatalf("unauthenticated request failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", unauthResp.StatusCode)
+	}
+
+	// 2. Login and fetch client-config with Bearer token
+	loginBody, _ := json.Marshal(map[string]string{"email": "phone@example.com", "password": passphrase})
+	loginResp, err := http.Post(base+"/api/mobile/login", "application/json", bytes.NewReader(loginBody))
+	if err != nil {
+		t.Fatalf("login failed: %v", err)
+	}
+	defer loginResp.Body.Close()
+	var lr mobile_sync.LoginResponse
+	_ = json.NewDecoder(loginResp.Body).Decode(&lr)
+	if lr.Token == "" {
+		t.Fatalf("expected non-empty token")
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/mobile/gdrive/client-config", nil)
+	req.Header.Set("Authorization", "Bearer "+lr.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authenticated client-config request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+
+	rawBytes := new(bytes.Buffer)
+	_, _ = rawBytes.ReadFrom(resp.Body)
+	if strings.Contains(rawBytes.String(), "never-expose-refresh-token") {
+		t.Fatalf("response must never expose refresh token: %s", rawBytes.String())
+	}
+
+	var cfg map[string]string
+	if err := json.Unmarshal(rawBytes.Bytes(), &cfg); err != nil {
+		t.Fatalf("decode client-config: %v", err)
+	}
+	if cfg["clientId"] != "123-abc.apps.googleusercontent.com" || cfg["clientSecret"] != "sec_xyz" {
+		t.Fatalf("unexpected client-config payload: %+v", cfg)
 	}
 }
