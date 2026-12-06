@@ -89,18 +89,20 @@ func TestTransitShipmentReportAndCSVExport(t *testing.T) {
 	svc := shipment.NewService(db, secSvc, auditSvc)
 
 	// Create 4 test shipments covering each status
-	// 1: In Transit (future ETA)
+	// 1: In Transit (future ETA relative to today so test remains date-independent)
+	futureETD := time.Now().UTC().AddDate(0, 0, -10).Format("2006-01-02")
+	futureETA := time.Now().UTC().AddDate(0, 0, 15).Format("2006-01-02")
 	_, err = svc.Create(models.ShipmentInput{
 		SupplierID:    sup.ID,
 		InvoiceNumber: "INV-TRANSIT-01",
-		InvoiceDate:   "2026-11-10",
+		InvoiceDate:   futureETD,
 		GoodsCategory: "RAW",
 		InvoiceValue:  10000,
 		InvoiceCurrency: "USD",
 		Incoterm:      "FOB",
 		VesselName:    "EVER GIVEN V.102",
-		ETD:           "2026-11-10",
-		ETA:           "2026-12-05", // 25 days transit
+		ETD:           futureETD,
+		ETA:           futureETA, // 25 days transit
 		Status:        "in-transit",
 	})
 	if err != nil {
