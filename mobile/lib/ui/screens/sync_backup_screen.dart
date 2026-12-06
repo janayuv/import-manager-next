@@ -891,12 +891,14 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
   late final TextEditingController _cSecCtrl;
   late final TextEditingController _rTokenCtrl;
   late final TextEditingController _manualTokenCtrl;
+  late final TextEditingController _callbackPasteCtrl;
 
   bool _obscureDirectPass = true;
   bool _obscureSecret = true;
   bool _signingInDrive = false;
   bool _copyingFromPc = false;
   bool _showManualFallback = false;
+  String? _driveInlineError;
 
   @override
   void initState() {
@@ -910,6 +912,7 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
     _cSecCtrl = TextEditingController(text: gdrive.effectiveClientSecret);
     _rTokenCtrl = TextEditingController(text: gdrive.effectiveRefreshToken);
     _manualTokenCtrl = TextEditingController();
+    _callbackPasteCtrl = TextEditingController();
   }
 
   @override
@@ -924,6 +927,7 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
     _cSecCtrl.dispose();
     _rTokenCtrl.dispose();
     _manualTokenCtrl.dispose();
+    _callbackPasteCtrl.dispose();
     super.dispose();
   }
 
@@ -1238,7 +1242,11 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
                               ? null
                               : () async {
                                   final nav = Navigator.of(context);
-                                  setState(() => _signingInDrive = true);
+                                  _callbackPasteCtrl.clear();
+                                  setState(() {
+                                    _signingInDrive = true;
+                                    _driveInlineError = null;
+                                  });
                                   try {
                                     final signedEmail = await gdrive.signInWithBrowser(
                                       clientId: _cIdCtrl.text.trim(),
@@ -1253,8 +1261,13 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
                                       );
                                     }
                                   } catch (e) {
+                                    final msg =
+                                        'Google Sign-In error: ${e.toString().replaceAll('Exception: ', '')}';
+                                    if (mounted) {
+                                      setState(() => _driveInlineError = msg);
+                                    }
                                     widget.onShowMessage(
-                                      'Google Sign-In error: ${e.toString().replaceAll('Exception: ', '')}',
+                                      msg,
                                       AppColors.delayed,
                                     );
                                   } finally {
@@ -1264,7 +1277,79 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
                                   }
                                 },
                         ),
+                        if (_driveInlineError != null) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: AppColors.delayed.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: AppColors.delayed.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Text(
+                              _driveInlineError!,
+                              style: const TextStyle(fontSize: 11, color: AppColors.delayed),
+                            ),
+                          ),
+                        ],
                         if (_signingInDrive) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.darkSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppColors.darkBorder),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const Text(
+                                  'If the browser shows a timeout on 127.0.0.1, copy the callback URL from the browser address bar and paste it here:',
+                                  style: TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+                                ),
+                                const SizedBox(height: 6),
+                                TextField(
+                                  controller: _callbackPasteCtrl,
+                                  style: const TextStyle(fontSize: 11, color: Colors.white),
+                                  decoration: InputDecoration(
+                                    hintText: 'http://127.0.0.1:.../callback?state=...&code=...',
+                                    hintStyle: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: AppColors.darkBackground,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.link, size: 15),
+                                  label: const Text('Complete from URL', style: TextStyle(fontSize: 12)),
+                                  onPressed: () {
+                                    try {
+                                      setState(() => _driveInlineError = null);
+                                      gdrive.completeSignInFromCallbackInput(
+                                        _callbackPasteCtrl.text,
+                                      );
+                                    } catch (e) {
+                                      setState(() {
+                                        _driveInlineError =
+                                            e.toString().replaceAll('Exception: ', '');
+                                      });
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
                           const SizedBox(height: 6),
                           TextButton.icon(
                             icon: const Icon(Icons.close, size: 16),

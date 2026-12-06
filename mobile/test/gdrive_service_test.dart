@@ -130,6 +130,7 @@ void main() {
           final resp = await req.close();
           await resp.drain<void>();
           expect(resp.statusCode, equals(200));
+          expect(resp.headers.value(HttpHeaders.connectionHeader), equals('close'));
         } finally {
           client.close(force: true);
         }
@@ -306,5 +307,60 @@ void main() {
       ),
       throwsException,
     );
+  });
+
+  test('completeSignInFromCallbackInput completes active flow and validates state', () async {
+    final mockClient = MockClient((request) async {
+      if (request.url.toString() == 'https://oauth2.googleapis.com/token') {
+        return http.Response(
+          json.encode({
+            'access_token': 'at_pasted',
+            'refresh_token': 'rt_pasted',
+            'expires_in': 3600,
+            'scope': 'https://www.googleapis.com/auth/drive.readonly',
+          }),
+          200,
+        );
+      }
+      if (request.url.toString() == 'https://www.googleapis.com/oauth2/v2/userinfo') {
+        return http.Response(json.encode({'email': 'pasted@example.com'}), 200);
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+
+    final service = GDriveService(httpClient: mockClient);
+    await service.init();
+
+    expect(
+      () => service.completeSignInFromCallbackInput('http://127.0.0.1:1234/callback?code=c&state=s'),
+      throwsException,
+    );
+
+    final email = await service.signInWithBrowser(
+      clientId: 'desktop_cid',
+      urlOpener: (Uri authUri) async {
+        final redirect = Uri.parse(authUri.queryParameters['redirect_uri']!);
+        final state = authUri.queryParameters['state']!;
+
+        expect(
+          () => service.completeSignInFromCallbackInput(
+            redirect.replace(queryParameters: {'code': 'auth_manual', 'state': 'bad_state'}).toString(),
+          ),
+          throwsException,
+        );
+
+        service.completeSignInFromCallbackInput(
+          redirect.replace(queryParameters: {'code': 'auth_manual', 'state': state}).toString(),
+        );
+      },
+    );
+
+    expect(email, equals('pasted@example.com'));
+    expect(service.isAuthenticated, isTrue);
+    expect(service.effectiveRefreshToken, equals('rt_pasted'));
   });
 }

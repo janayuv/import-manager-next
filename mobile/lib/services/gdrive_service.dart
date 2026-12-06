@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -37,8 +37,21 @@ class GDriveService {
   String? _clientSecret;
   String? _accountEmail;
 
+  static const MethodChannel _keepAliveChannel =
+      MethodChannel('com.importmanager.app/oauth_keepalive');
+
   HttpServer? _activeOAuthServer;
   Completer<String>? _activeOAuthCompleter;
+  String? _activeOAuthState;
+
+  Future<void> _setAndroidKeepAlive(bool active) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _keepAliveChannel.invokeMethod(active ? 'start' : 'stop');
+    } catch (_) {
+      // Safe fallback outside Android Activity lifecycle (e.g. tests).
+    }
+  }
 
   GDriveService({http.Client? httpClient})
       : _httpClient = httpClient ?? http.Client();
@@ -193,6 +206,7 @@ class GDriveService {
 
   /// Cancels any active loopback OAuth browser sign-in flow and closes the local listener.
   Future<void> cancelSignIn() async {
+    _activeOAuthState = null;
     final completer = _activeOAuthCompleter;
     _activeOAuthCompleter = null;
     if (completer != null && !completer.isCompleted) {
@@ -205,13 +219,62 @@ class GDriveService {
         await srv.close(force: true);
       } catch (_) {}
     }
+    await _setAndroidKeepAlive(false);
   }
 
-  /// Launches the external browser for Google OAuth2 + PKCE loopback authorization and returns the signed-in email.
+  /// Completes an active loopback OAuth flow if the user pastes the callback URL
+  /// from their browser address bar (e.g. when a VPN or browser blocks 127.0.0.1).
+  void completeSignInFromCallbackInput(String rawInput) {
+    final completer = _activeOAuthCompleter;
+    if (completer == null || completer.isCompleted) {
+      throw Exception(
+        'No active Google sign-in session is waiting. Tap "Sign in with Google" first.',
+      );
+    }
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Paste the callback URL or authorization code from your browser.');
+    }
+
+    String extractedCode = '';
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && (parsed.hasScheme || parsed.queryParameters.isNotEmpty)) {
+      final error = parsed.queryParameters['error'];
+      if (error != null && error.isNotEmpty) {
+        throw Exception('Google sign-in failed: $error');
+      }
+      final returnedState = parsed.queryParameters['state'] ?? '';
+      if (_activeOAuthState != null && returnedState != _activeOAuthState) {
+        throw Exception('Callback URL state mismatch. Please retry Sign in with Google.');
+      }
+      extractedCode = parsed.queryParameters['code']?.trim() ?? '';
+    } else if (trimmed.contains('code=')) {
+      final queryOnly = Uri(query: trimmed.startsWith('?') ? trimmed.substring(1) : trimmed);
+      final error = queryOnly.queryParameters['error'];
+      if (error != null && error.isNotEmpty) {
+        throw Exception('Google sign-in failed: $error');
+      }
+      final returnedState = queryOnly.queryParameters['state'] ?? '';
+      if (_activeOAuthState != null && returnedState != _activeOAuthState) {
+        throw Exception('Callback URL state mismatch. Please retry Sign in with Google.');
+      }
+      extractedCode = queryOnly.queryParameters['code']?.trim() ?? '';
+    } else {
+      extractedCode = trimmed;
+    }
+
+    if (extractedCode.isEmpty) {
+      throw Exception('Could not find an authorization code in the pasted callback URL.');
+    }
+    completer.complete(extractedCode);
+  }
+
+  /// Launches the browser (Custom Tabs when supported, external browser fallback)
+  /// for Google OAuth2 + PKCE loopback authorization and returns the signed-in email.
   Future<String> signInWithBrowser({
     required String clientId,
     String clientSecret = '',
-    Duration timeout = const Duration(minutes: 2),
+    Duration timeout = const Duration(minutes: 3),
     Future<void> Function(Uri authUri)? urlOpener,
   }) async {
     final trimmedClientId = clientId.trim();
@@ -221,72 +284,91 @@ class GDriveService {
     }
 
     await cancelSignIn();
+    await _setAndroidKeepAlive(true);
 
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    late final HttpServer server;
+    try {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    } catch (e) {
+      await _setAndroidKeepAlive(false);
+      rethrow;
+    }
     _activeOAuthServer = server;
     final completer = Completer<String>();
     _activeOAuthCompleter = completer;
 
     final redirectUri = 'http://127.0.0.1:${server.port}/callback';
     final state = _generateStateNonce();
+    _activeOAuthState = state;
     final verifier = generateCodeVerifier();
 
     server.listen((HttpRequest request) async {
-      if (request.uri.path != '/callback') {
-        request.response.statusCode = HttpStatus.notFound;
-        await request.response.close();
-        return;
-      }
+      try {
+        request.response.headers.set(HttpHeaders.connectionHeader, 'close');
+        if (request.uri.path != '/callback') {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
 
-      final params = request.uri.queryParameters;
-      final error = params['error'];
-      final returnedState = params['state'] ?? '';
-      final code = params['code'] ?? '';
+        final params = request.uri.queryParameters;
+        final error = params['error'];
+        final returnedState = params['state'] ?? '';
+        final code = params['code'] ?? '';
 
-      request.response.headers.contentType = ContentType.html;
+        request.response.headers.contentType = ContentType.html;
 
-      if (error != null && error.isNotEmpty) {
-        request.response.statusCode = HttpStatus.badRequest;
+        if (error != null && error.isNotEmpty) {
+          request.response.statusCode = HttpStatus.badRequest;
+          request.response.write(_oauthResultHtml(
+            title: 'Google Sign-In Declined',
+            message: 'Google returned error: $error. You can close this tab and try again.',
+            isError: true,
+          ));
+          await request.response.close();
+          if (!completer.isCompleted) {
+            completer.completeError(Exception('Google sign-in failed: $error'));
+          }
+          return;
+        }
+
+        if (returnedState != state || code.isEmpty) {
+          request.response.statusCode = HttpStatus.badRequest;
+          request.response.write(_oauthResultHtml(
+            title: 'Invalid OAuth Callback',
+            message: 'State validation failed or authorization code is missing. Please retry.',
+            isError: true,
+          ));
+          await request.response.close();
+          if (!completer.isCompleted) {
+            completer.completeError(
+              Exception('Google OAuth state mismatch or missing authorization code.'),
+            );
+          }
+          return;
+        }
+
+        request.response.statusCode = HttpStatus.ok;
         request.response.write(_oauthResultHtml(
-          title: 'Google Sign-In Declined',
-          message: 'Google returned error: $error. You can close this tab and try again.',
-          isError: true,
+          title: 'Connected to Import Tracker',
+          message:
+              'Google Drive authorization succeeded. You may close this browser tab and return to the app.',
+          isError: false,
         ));
         await request.response.close();
         if (!completer.isCompleted) {
-          completer.completeError(Exception('Google sign-in failed: $error'));
+          completer.complete(code);
         }
-        return;
+      } catch (_) {
+        try {
+          request.response.statusCode = HttpStatus.internalServerError;
+          request.response.headers.set(HttpHeaders.connectionHeader, 'close');
+          await request.response.close();
+        } catch (_) {}
       }
+    }, onError: (_) {});
 
-      if (returnedState != state || code.isEmpty) {
-        request.response.statusCode = HttpStatus.badRequest;
-        request.response.write(_oauthResultHtml(
-          title: 'Invalid OAuth Callback',
-          message: 'State validation failed or authorization code is missing. Please retry.',
-          isError: true,
-        ));
-        await request.response.close();
-        if (!completer.isCompleted) {
-          completer.completeError(
-            Exception('Google OAuth state mismatch or missing authorization code.'),
-          );
-        }
-        return;
-      }
-
-      request.response.statusCode = HttpStatus.ok;
-      request.response.write(_oauthResultHtml(
-        title: 'Connected to Import Tracker',
-        message: 'Google Drive authorization succeeded. You may close this browser tab and return to the app.',
-        isError: false,
-      ));
-      await request.response.close();
-      if (!completer.isCompleted) {
-        completer.complete(code);
-      }
-    });
-
+    var openedInAppBrowser = false;
     try {
       Object? earlyError;
       StackTrace? earlyStack;
@@ -309,10 +391,22 @@ class GDriveService {
       if (urlOpener != null) {
         await urlOpener(authUri);
       } else {
-        final launched = await launchUrl(
-          authUri,
-          mode: LaunchMode.externalApplication,
-        );
+        bool launched = false;
+        try {
+          launched = await launchUrl(
+            authUri,
+            mode: LaunchMode.inAppBrowserView,
+          );
+          openedInAppBrowser = launched;
+        } catch (_) {
+          launched = false;
+        }
+        if (!launched) {
+          launched = await launchUrl(
+            authUri,
+            mode: LaunchMode.externalApplication,
+          );
+        }
         if (!launched) {
           throw Exception('Could not open browser for Google sign-in.');
         }
@@ -327,6 +421,11 @@ class GDriveService {
       if (earlyError != null) {
         Error.throwWithStackTrace(earlyError!, earlyStack!);
       }
+      if (urlOpener == null && openedInAppBrowser) {
+        try {
+          await closeInAppWebView();
+        } catch (_) {}
+      }
 
       await exchangeAuthCodeWithPkce(
         clientId: trimmedClientId,
@@ -338,6 +437,9 @@ class GDriveService {
 
       return effectiveAccountEmail;
     } finally {
+      if (_activeOAuthState == state) {
+        _activeOAuthState = null;
+      }
       if (_activeOAuthCompleter == completer) {
         _activeOAuthCompleter = null;
       }
@@ -347,6 +449,7 @@ class GDriveService {
       try {
         await server.close(force: true);
       } catch (_) {}
+      await _setAndroidKeepAlive(false);
     }
   }
 
