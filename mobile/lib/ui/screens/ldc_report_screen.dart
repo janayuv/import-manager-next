@@ -21,6 +21,8 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   List<LandedCostRow> _rows = [];
   LandedCostSummary? _summary;
   bool _loading = true;
+  bool _dirty = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
   String _search = '';
   int _lastDataVersion = -1;
@@ -46,11 +48,25 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dirty && TickerMode.valuesOf(context).enabled) {
+      _dirty = false;
+      _loadReport();
+    }
+  }
+
   void _onDataSourceChanged() {
     if (!mounted) return;
     final currentVer = DBHelper.instance.dataVersion.value;
     final currentComp = CompanyService.instance.activeCompany.id;
     if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
+      if (!TickerMode.valuesOf(context).enabled) {
+        _dirty = true;
+        return;
+      }
+      _dirty = false;
       _loadReport();
     }
   }
@@ -69,8 +85,10 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   }
 
   Future<void> _loadReport() async {
+    final gen = ++_requestGeneration;
     _lastDataVersion = DBHelper.instance.dataVersion.value;
     _lastCompanyId = CompanyService.instance.activeCompany.id;
+    _dirty = false;
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -78,7 +96,7 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
     try {
       final data = await DBHelper.instance.getLandedCostRows(search: _search);
       final sum = LandedCostSummary.fromRows(data);
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _rows = data;
           _summary = sum;
@@ -86,13 +104,13 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading LDC report: $e\n$st');
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _errorMessage = 'Could not load Landed Duty Cost records.';
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loading = false);
     }
   }
 
@@ -134,39 +152,44 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            CompanyService.instance.activeCompany.shortCode,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                    AnimatedBuilder(
+                      animation: CompanyService.instance,
+                      builder: (context, _) {
+                        final active = CompanyService.instance.activeCompany;
+                        return Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                active.shortCode,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(
-                          child: Text(
-                            CompanyService.instance.activeCompany.name,
-                            style: textTheme.labelLarge,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (CompanyService.instance.activeCompany.iecCode != null &&
-                            CompanyService.instance.activeCompany.iecCode!.isNotEmpty)
-                          Text(
-                            'IEC: ${CompanyService.instance.activeCompany.iecCode}',
-                            style: textTheme.labelSmall?.copyWith(color: sem.mutedText),
-                          ),
-                      ],
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: Text(
+                                active.name,
+                                style: textTheme.labelLarge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (active.iecCode != null && active.iecCode!.isNotEmpty)
+                              Text(
+                                'IEC: ${active.iecCode}',
+                                style: textTheme.labelSmall?.copyWith(color: sem.mutedText),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 10),
                     Divider(height: 1, color: sem.divider),

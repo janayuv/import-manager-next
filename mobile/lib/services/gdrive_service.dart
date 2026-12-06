@@ -132,9 +132,7 @@ class GDriveService {
   }) async {
     _clientId = clientId.trim();
     _clientSecret = clientSecret.trim();
-    if (email != null && email.isNotEmpty) {
-      _accountEmail = email.trim();
-    }
+    _accountEmail = (email != null && email.trim().isNotEmpty) ? email.trim() : null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_clientIdPrefKey, _clientId!);
     if (_clientSecret!.isNotEmpty) {
@@ -144,6 +142,8 @@ class GDriveService {
     }
     if (_accountEmail != null) {
       await prefs.setString(_accountEmailPrefKey, _accountEmail!);
+    } else {
+      await prefs.remove(_accountEmailPrefKey);
     }
   }
 
@@ -288,6 +288,17 @@ class GDriveService {
     });
 
     try {
+      Object? earlyError;
+      StackTrace? earlyStack;
+      final Future<String> safeCodeFuture = completer.future.then(
+        (value) => value,
+        onError: (Object err, StackTrace st) {
+          earlyError = err;
+          earlyStack = st;
+          return '';
+        },
+      );
+
       final authUri = await buildPkceAuthorizationUrl(
         clientId: trimmedClientId,
         redirectUri: redirectUri,
@@ -307,12 +318,15 @@ class GDriveService {
         }
       }
 
-      final code = await completer.future.timeout(
+      final code = await safeCodeFuture.timeout(
         timeout,
         onTimeout: () => throw Exception(
           'Google sign-in timed out. Please complete sign-in in your browser and try again.',
         ),
       );
+      if (earlyError != null) {
+        Error.throwWithStackTrace(earlyError!, earlyStack!);
+      }
 
       await exchangeAuthCodeWithPkce(
         clientId: trimmedClientId,
@@ -341,14 +355,17 @@ class GDriveService {
     required String message,
     required bool isError,
   }) {
+    const htmlEscape = HtmlEscape();
+    final safeTitle = htmlEscape.convert(title);
+    final safeMessage = htmlEscape.convert(message);
     final accent = isError ? '#EF4444' : '#10B981';
     return '''<!doctype html>
 <html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>$title</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>$safeTitle</title></head>
 <body style="font-family:sans-serif;background:#0F172A;color:#F8FAFC;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
   <div style="max-width:420px;background:#1E293B;border:1px solid #334155;border-radius:14px;padding:24px;text-align:center;">
-    <h2 style="color:$accent;margin-top:0;">$title</h2>
-    <p style="color:#CBD5E1;line-height:1.5;">$message</p>
+    <h2 style="color:$accent;margin-top:0;">$safeTitle</h2>
+    <p style="color:#CBD5E1;line-height:1.5;">$safeMessage</p>
   </div>
 </body>
 </html>''';
@@ -374,15 +391,23 @@ class GDriveService {
       body['client_secret'] = clientSecret.trim();
     }
 
-    final response = await _httpClient.post(
-      Uri.parse('https://oauth2.googleapis.com/token'),
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: body,
-    );
+    final response = await _httpClient
+        .post(
+          Uri.parse('https://oauth2.googleapis.com/token'),
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: body,
+        )
+        .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {
       throw Exception('OAuth token exchange failed (${response.statusCode}): ${response.body}');
     }
     final data = json.decode(response.body) as Map<String, dynamic>;
+    final grantedScope = data['scope']?.toString().trim() ?? '';
+    if (grantedScope.isNotEmpty && !grantedScope.toLowerCase().contains('drive')) {
+      throw Exception(
+        'Google Drive permission was not granted during sign-in. Please allow Google Drive access and try again.',
+      );
+    }
     final accessToken = data['access_token'] as String?;
     final refreshToken = data['refresh_token'] as String?;
     final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 3600;
@@ -470,13 +495,15 @@ class GDriveService {
     }
 
     final url = Uri.parse('https://oauth2.googleapis.com/token');
-    final response = await _httpClient.post(
-      url,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: body,
-    );
+    final response = await _httpClient
+        .post(
+          url,
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: body,
+        )
+        .timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
       throw Exception('OAuth token refresh failed (${response.statusCode}): ${response.body}');
@@ -520,18 +547,21 @@ class GDriveService {
     await init();
   }
 
-  Future<http.Response> _driveGetWithAutoRefresh(Uri url) async {
+  Future<http.Response> _driveGetWithAutoRefresh(
+    Uri url, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
     await ensureValidAccessToken();
     var res = await _httpClient.get(
       url,
       headers: {HttpHeaders.authorizationHeader: 'Bearer $_accessToken'},
-    );
+    ).timeout(timeout);
     if (res.statusCode == 401 && hasOAuthCredentials) {
       await refreshAccessToken();
       res = await _httpClient.get(
         url,
         headers: {HttpHeaders.authorizationHeader: 'Bearer $_accessToken'},
-      );
+      ).timeout(timeout);
     }
     if (res.statusCode == 403 || res.statusCode == 401) {
       throw Exception(_formatDriveHttpError(res.statusCode, res.body));
@@ -621,7 +651,10 @@ class GDriveService {
     final url = Uri.parse(
       'https://www.googleapis.com/drive/v3/files/$fileId?alt=media',
     );
-    final res = await _driveGetWithAutoRefresh(url);
+    final res = await _driveGetWithAutoRefresh(
+      url,
+      timeout: const Duration(seconds: 60),
+    );
     return res.bodyBytes;
   }
 }

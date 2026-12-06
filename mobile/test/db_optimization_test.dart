@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:import_manager_mobile/database/db_helper.dart';
+import 'package:import_manager_mobile/services/sync_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -144,5 +148,70 @@ void main() {
       expect(etdSlice.length, equals(2));
       expect(etdSlice.map((e) => e.id).toList(), equals(allEtdEta.take(2).map((e) => e.id).toList()));
     }
+  });
+
+  test('replaceDatabaseWithFile restores rollback when schema initialization fails', () async {
+    await DBHelper.instance.database;
+    final countsBefore = await DBHelper.instance.getRecordCounts();
+    final versionBefore = DBHelper.instance.dataVersion.value;
+
+    final tempDir = await Directory.systemTemp.createTemp('db_rollback_test_');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+
+    // Valid SQLite with all 4 required table names, but shipments lacks deleted_at so _ensureIndexes fails.
+    final badSchemaPath = p.join(tempDir.path, 'bad_schema.db');
+    final badDb = await databaseFactoryFfi.openDatabase(badSchemaPath);
+    await badDb.execute('CREATE TABLE shipments (id TEXT PRIMARY KEY);');
+    await badDb.execute('CREATE TABLE suppliers (id TEXT PRIMARY KEY);');
+    await badDb.execute('CREATE TABLE items (id TEXT PRIMARY KEY);');
+    await badDb.execute('CREATE TABLE invoices (id TEXT PRIMARY KEY);');
+    await badDb.close();
+
+    await expectLater(
+      DBHelper.instance.replaceDatabaseWithFile(badSchemaPath),
+      throwsException,
+    );
+
+    final countsAfter = await DBHelper.instance.getRecordCounts();
+    expect(countsAfter, equals(countsBefore));
+    expect(DBHelper.instance.dataVersion.value, equals(versionBefore));
+    final dbDir = await getDatabasesPath();
+    final activePath = p.join(dbDir, DBHelper.instance.activeDbFileName);
+    expect(await File('$activePath.rollback').exists(), isFalse);
+  });
+
+  test('SyncService.restoreFromBytes cleans up decrypted staging file when restore fails', () async {
+    SharedPreferences.setMockInitialValues({});
+    final mockTempDir = await Directory.systemTemp.createTemp('sync_staging_test_');
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getTemporaryDirectory') {
+        return mockTempDir.path;
+      }
+      return mockTempDir.path;
+    });
+    addTearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      if (await mockTempDir.exists()) {
+        await mockTempDir.delete(recursive: true);
+      }
+    });
+
+    final fakeSqlite = Uint8List.fromList(utf8.encode('SQLite format 3\x00_corrupt_body'));
+    await expectLater(
+      SyncService.instance.restoreFromBytes(fakeSqlite, 'corrupt.db'),
+      throwsException,
+    );
+
+    final leftover = mockTempDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => p.basename(f.path).startsWith('restored_staging_'))
+        .toList();
+    expect(leftover, isEmpty);
   });
 }

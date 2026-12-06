@@ -23,6 +23,8 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
+  bool _dirty = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
   String _rangeFilter = 'all'; // all, week, 15days, delayed
   String _search = '';
@@ -52,11 +54,25 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dirty && TickerMode.valuesOf(context).enabled) {
+      _dirty = false;
+      _loadData();
+    }
+  }
+
   void _onDataSourceChanged() {
     if (!mounted) return;
     final currentVer = DBHelper.instance.dataVersion.value;
     final currentComp = CompanyService.instance.activeCompany.id;
     if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
+      if (!TickerMode.valuesOf(context).enabled) {
+        _dirty = true;
+        return;
+      }
+      _dirty = false;
       _loadData();
     }
   }
@@ -83,8 +99,10 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   }
 
   Future<void> _loadData() async {
+    final gen = ++_requestGeneration;
     _lastDataVersion = DBHelper.instance.dataVersion.value;
     _lastCompanyId = CompanyService.instance.activeCompany.id;
+    _dirty = false;
     setState(() {
       _loading = true;
       _loadingMore = false;
@@ -97,7 +115,7 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
         limit: _pageSize,
         offset: 0,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _shipments = list;
           _hasMore = list.length >= _pageSize;
@@ -105,17 +123,18 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading ETD/ETA: $e\n$st');
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _errorMessage = 'Could not load ETD/ETA timeline records.';
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadMore() async {
+    final gen = _requestGeneration;
     setState(() => _loadingMore = true);
     try {
       final nextPage = await DBHelper.instance.getShipmentsWithEtdEta(
@@ -124,7 +143,7 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
         limit: _pageSize,
         offset: _shipments.length,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _shipments.addAll(nextPage);
           _hasMore = nextPage.length >= _pageSize;
@@ -133,7 +152,7 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
     } catch (e) {
       debugPrint('Error loading more ETD/ETA: $e');
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loadingMore = false);
     }
   }
 

@@ -168,14 +168,15 @@ class SyncService {
     final tempDbFile = File('${tempDir.path}/restored_staging_${DateTime.now().millisecondsSinceEpoch}.db');
     await tempDbFile.writeAsBytes(sqliteBytes);
 
-    // 3. Atomically validate and replace app database
-    await DBHelper.instance.replaceDatabaseWithFile(tempDbFile.path);
-    await CompanyService.instance.syncFromActiveDatabase();
-
-    // Clean up temporary staging file
+    // 3. Atomically validate and replace app database (always delete staging file)
     try {
-      await tempDbFile.delete();
-    } catch (_) {}
+      await DBHelper.instance.replaceDatabaseWithFile(tempDbFile.path);
+      await CompanyService.instance.syncFromActiveDatabase();
+    } finally {
+      try {
+        await tempDbFile.delete();
+      } catch (_) {}
+    }
 
     // 4. Update sync metadata
     final prefs = await SharedPreferences.getInstance();

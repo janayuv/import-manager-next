@@ -27,6 +27,8 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
+  bool _dirty = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
   String _searchQuery = '';
   String _selectedStatus = 'all';
@@ -64,11 +66,25 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dirty && TickerMode.valuesOf(context).enabled) {
+      _dirty = false;
+      _loadShipments();
+    }
+  }
+
   void _onDataSourceChanged() {
     if (!mounted) return;
     final currentVer = DBHelper.instance.dataVersion.value;
     final currentComp = CompanyService.instance.activeCompany.id;
     if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
+      if (!TickerMode.valuesOf(context).enabled) {
+        _dirty = true;
+        return;
+      }
+      _dirty = false;
       _loadShipments();
     }
   }
@@ -95,8 +111,10 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   }
 
   Future<void> _loadShipments() async {
+    final gen = ++_requestGeneration;
     _lastDataVersion = DBHelper.instance.dataVersion.value;
     _lastCompanyId = CompanyService.instance.activeCompany.id;
+    _dirty = false;
     setState(() {
       _loading = true;
       _loadingMore = false;
@@ -113,7 +131,7 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
         search: _searchQuery,
         statusFilter: _selectedStatus,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _shipments = list;
           _totalCount = counts['total'] ?? list.length;
@@ -124,17 +142,18 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading upcoming shipments: $e\n$st');
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _errorMessage = 'Could not load upcoming shipments. Pull down or tap Retry.';
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadMoreShipments() async {
+    final gen = _requestGeneration;
     setState(() => _loadingMore = true);
     try {
       final nextPage = await DBHelper.instance.getUpcomingShipments(
@@ -143,7 +162,7 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
         limit: _pageSize,
         offset: _shipments.length,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _shipments.addAll(nextPage);
           _hasMore = nextPage.length >= _pageSize;
@@ -152,7 +171,7 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
     } catch (e) {
       debugPrint('Error loading more shipments: $e');
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loadingMore = false);
     }
   }
 

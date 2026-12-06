@@ -3,12 +3,14 @@ import '../../constants/app_colors.dart';
 import '../../services/app_update_service.dart';
 
 class AppUpdateDialog extends StatefulWidget {
-  const AppUpdateDialog({super.key});
+  final AppUpdateService? updateService;
 
-  static Future<void> show(BuildContext context) {
+  const AppUpdateDialog({super.key, this.updateService});
+
+  static Future<void> show(BuildContext context, {AppUpdateService? updateService}) {
     return showDialog<void>(
       context: context,
-      builder: (_) => const AppUpdateDialog(),
+      builder: (_) => AppUpdateDialog(updateService: updateService),
     );
   }
 
@@ -21,8 +23,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   bool _downloading = false;
   double _downloadProgress = 0.0;
   String? _downloadedPath;
+  String? _actionError;
   AppUpdateCheckResult? _result;
   String _currentVersion = '...';
+
+  AppUpdateService get _service => widget.updateService ?? AppUpdateService.instance;
 
   @override
   void initState() {
@@ -31,7 +36,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   }
 
   Future<void> _initAndCheck() async {
-    final ver = await AppUpdateService.instance.getCurrentVersion();
+    final ver = await _service.getCurrentVersion();
     if (mounted) {
       setState(() => _currentVersion = ver);
     }
@@ -42,8 +47,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     setState(() {
       _checking = true;
       _downloadedPath = null;
+      _actionError = null;
     });
-    final res = await AppUpdateService.instance.checkForUpdate();
+    final res = await _service.checkForUpdate();
     if (mounted) {
       setState(() {
         _result = res;
@@ -55,24 +61,25 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   Future<void> _handleDownloadAndInstall() async {
     final result = _result;
-    if (result == null || result.downloadUrl.isEmpty) return;
+    if (result == null) return;
+    if (result.downloadUrl.isEmpty) {
+      await _service.openReleasePage(result.releaseUrl);
+      return;
+    }
 
     if (_downloadedPath != null) {
+      setState(() => _actionError = null);
       try {
-        await AppUpdateService.instance.installApk(
+        await _service.installApk(
           _downloadedPath!,
           fallbackReleaseUrl: result.releaseUrl,
         );
         if (mounted) Navigator.pop(context);
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(e.toString().replaceAll('Exception: ', '')),
-              backgroundColor: AppColors.delayed,
-              duration: const Duration(seconds: 6),
-            ),
-          );
+          setState(() {
+            _actionError = e.toString().replaceAll('Exception: ', '');
+          });
         }
       }
       return;
@@ -81,10 +88,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     setState(() {
       _downloading = true;
       _downloadProgress = 0.0;
+      _actionError = null;
     });
 
     try {
-      final path = await AppUpdateService.instance.downloadUpdate(
+      final path = await _service.downloadUpdate(
         result,
         onProgress: (p) {
           if (mounted) setState(() => _downloadProgress = p);
@@ -96,21 +104,17 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           _downloading = false;
         });
       }
-      await AppUpdateService.instance.installApk(
+      await _service.installApk(
         path,
         fallbackReleaseUrl: result.releaseUrl,
       );
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        setState(() => _downloading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.delayed,
-            duration: const Duration(seconds: 6),
-          ),
-        );
+        setState(() {
+          _downloading = false;
+          _actionError = e.toString().replaceAll('Exception: ', '');
+        });
       }
     }
   }
@@ -123,6 +127,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final res = _result;
+    final hasDownloadableApk = res?.downloadUrl.isNotEmpty == true;
 
     return AlertDialog(
       backgroundColor: AppColors.darkCard,
@@ -208,7 +213,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${res.assetName}${res.assetSize > 0 ? ' • ${_formatSize(res.assetSize)}' : ''}',
+                        hasDownloadableApk
+                            ? '${res.assetName}${res.assetSize > 0 ? ' • ${_formatSize(res.assetSize)}' : ''}'
+                            : 'No Android APK attached to this release yet. Open GitHub Release to check assets.',
                         style: const TextStyle(fontSize: 11.5, color: AppColors.darkMutedText),
                       ),
                     ],
@@ -289,18 +296,37 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ],
                   ),
                 ),
+              if (_actionError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.delayed.withAlpha(28),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.delayed.withAlpha(110)),
+                  ),
+                  child: Text(
+                    _actionError!,
+                    style: const TextStyle(fontSize: 12, color: AppColors.delayedLight),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => AppUpdateService.instance.openReleasePage(res?.releaseUrl ?? ''),
+          onPressed: () => _service.openReleasePage(res?.releaseUrl ?? ''),
           child: const Text('GitHub'),
         ),
         TextButton(
           onPressed: (_checking || _downloading) ? null : _handleCheck,
           child: const Text('Check Again'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
         ),
         if (res?.updateAvailable == true)
           FilledButton(
@@ -308,13 +334,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             child: Text(
               _downloading
                   ? 'Downloading...'
-                  : (_downloadedPath != null ? 'Install Now' : 'Update'),
+                  : !hasDownloadableApk
+                      ? 'Open Release'
+                      : (_downloadedPath != null ? 'Install Now' : 'Update'),
             ),
-          )
-        else
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
           ),
       ],
     );

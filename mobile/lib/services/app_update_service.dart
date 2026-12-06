@@ -246,7 +246,7 @@ class AppUpdateService {
       final apkAsset = _selectBestApkAsset(assets);
       final checksumAsset = _selectChecksumAsset(assets);
 
-      String downloadUrl = release['html_url']?.toString() ?? '';
+      String downloadUrl = '';
       String assetName = 'Release Page';
       int assetSize = 0;
       String checksumUrl = '';

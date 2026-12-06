@@ -157,5 +157,33 @@ void main() {
       await CompanyService.instance.deleteCompany(extraComp.id);
       expect(CompanyService.instance.companies.any((c) => c.id == extraComp.id), isFalse);
     });
+
+    test('syncFromActiveDatabase merges PC restored company_profile even when IDs differ', () async {
+      final secondary = await CompanyService.instance.createCompany(
+        const CreateCompanyInput(
+          name: 'Slot Two',
+          shortCode: 'SLOT2',
+        ),
+      );
+      addTearDown(() async {
+        final primary = CompanyService.instance.companies.firstWhere((c) => c.isDefault);
+        await CompanyService.instance.switchCompany(primary.id);
+        await CompanyService.instance.deleteCompany(secondary.id);
+      });
+
+      final db = await DBHelper.instance.database;
+      await db.delete('company_profile');
+      await db.rawInsert('''
+        INSERT INTO company_profile (
+          id, company_name, short_code, iec_code, base_currency, is_default, created_at, updated_at
+        ) VALUES ('pc_hex_999', 'Restored Global Corp', 'RGC', '0588776655', 'USD', 1, '2026-12-01T00:00:00Z', '2026-12-06T00:00:00Z')
+      ''');
+
+      await CompanyService.instance.syncFromActiveDatabase();
+      final active = CompanyService.instance.activeCompany;
+      expect(active.name, equals('Restored Global Corp'));
+      expect(active.shortCode, equals('RGC'));
+      expect(active.iecCode, equals('0588776655'));
+    });
   });
 }

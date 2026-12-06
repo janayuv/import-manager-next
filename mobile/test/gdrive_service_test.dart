@@ -246,4 +246,65 @@ void main() {
       expect(e.toString(), isNot(contains('874914396315')));
     }
   });
+
+  test('signInWithBrowser escapes HTML in OAuth error callback page', () async {
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+
+    final service = GDriveService(httpClient: MockClient((_) async => http.Response('{}', 200)));
+    await service.init();
+
+    await expectLater(
+      service.signInWithBrowser(
+        clientId: 'desktop_cid',
+        urlOpener: (Uri authUri) async {
+          final redirect = Uri.parse(authUri.queryParameters['redirect_uri']!);
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: {'error': '<script>alert(1)</script>'}),
+            );
+            final resp = await req.close();
+            final htmlBody = await resp.transform(utf8.decoder).join();
+            expect(resp.statusCode, equals(400));
+            expect(htmlBody, isNot(contains('<script>alert(1)</script>')));
+            expect(htmlBody, contains('&lt;script&gt;'));
+          } finally {
+            client.close(force: true);
+          }
+        },
+      ),
+      throwsException,
+    );
+  });
+
+  test('exchangeAuthCodeWithPkce rejects token response missing drive scope', () async {
+    final mockClient = MockClient((request) async {
+      if (request.url.toString() == 'https://oauth2.googleapis.com/token') {
+        return http.Response(
+          json.encode({
+            'access_token': 'at_no_drive',
+            'refresh_token': 'rt_no_drive',
+            'expires_in': 3600,
+            'scope': 'https://www.googleapis.com/auth/userinfo.email',
+          }),
+          200,
+        );
+      }
+      return http.Response('Not Found', 404);
+    });
+    final service = GDriveService(httpClient: mockClient);
+    await service.init();
+
+    await expectLater(
+      service.exchangeAuthCodeWithPkce(
+        clientId: 'desktop_cid',
+        code: 'code_1',
+        redirectUri: 'http://127.0.0.1:9999/callback',
+        codeVerifier: 'verifier_1',
+      ),
+      throwsException,
+    );
+  });
 }

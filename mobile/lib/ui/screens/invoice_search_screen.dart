@@ -24,6 +24,8 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
+  bool _dirty = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
   String _query = '';
   String _selectedStatus = 'All';
@@ -55,11 +57,25 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dirty && TickerMode.valuesOf(context).enabled) {
+      _dirty = false;
+      _loadInvoices();
+    }
+  }
+
   void _onDataSourceChanged() {
     if (!mounted) return;
     final currentVer = DBHelper.instance.dataVersion.value;
     final currentComp = CompanyService.instance.activeCompany.id;
     if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
+      if (!TickerMode.valuesOf(context).enabled) {
+        _dirty = true;
+        return;
+      }
+      _dirty = false;
       _loadInvoices();
     }
   }
@@ -86,8 +102,10 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   }
 
   Future<void> _loadInvoices() async {
+    final gen = ++_requestGeneration;
     _lastDataVersion = DBHelper.instance.dataVersion.value;
     _lastCompanyId = CompanyService.instance.activeCompany.id;
+    _dirty = false;
     setState(() {
       _loading = true;
       _loadingMore = false;
@@ -100,7 +118,7 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
         limit: _pageSize,
         offset: 0,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _invoices = list;
           _hasMore = list.length >= _pageSize;
@@ -108,17 +126,18 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading invoices: $e\n$st');
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _errorMessage = 'Could not load invoices. Pull down or tap Retry.';
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadMoreInvoices() async {
+    final gen = _requestGeneration;
     setState(() => _loadingMore = true);
     try {
       final nextPage = await DBHelper.instance.searchInvoices(
@@ -127,7 +146,7 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
         limit: _pageSize,
         offset: _invoices.length,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _invoices.addAll(nextPage);
           _hasMore = nextPage.length >= _pageSize;
@@ -136,7 +155,7 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
     } catch (e) {
       debugPrint('Error loading more invoices: $e');
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loadingMore = false);
     }
   }
 

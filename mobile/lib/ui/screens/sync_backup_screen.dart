@@ -337,504 +337,23 @@ class _SyncBackupScreenState extends State<SyncBackupScreen> {
   }
 
   void _showConnectionSettingsDialog({int initialTabIndex = 0}) {
-    final gdrive = SyncService.instance.gdrive;
-    final mobileSync = SyncService.instance.mobileSync;
-
-    // Direct Sync Controllers
-    final serverUrlCtrl = TextEditingController(text: mobileSync.effectiveServerUrl);
-    final directEmailCtrl = TextEditingController(text: mobileSync.effectiveEmail);
-    final directPassCtrl = TextEditingController(text: _passphraseCtrl.text);
-    bool obscureDirectPass = true;
-
-    // Google Drive Controllers
-    final cIdCtrl = TextEditingController(text: gdrive.effectiveClientId);
-    final cSecCtrl = TextEditingController(text: gdrive.effectiveClientSecret);
-    final rTokenCtrl = TextEditingController(text: gdrive.effectiveRefreshToken);
-    final manualTokenCtrl = TextEditingController();
-    bool obscureSecret = true;
-    bool signingInDrive = false;
-    bool copyingFromPc = false;
-    bool showManualFallback = false;
-
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => DefaultTabController(
-        length: 2,
-        initialIndex: initialTabIndex,
-        child: StatefulBuilder(
-          builder: (ctx, setDlgState) {
-            return AlertDialog(
-              backgroundColor: AppColors.darkCard,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-              contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              title: Column(
-                children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.sync_alt, color: AppColors.accent, size: 22),
-                      SizedBox(width: 8),
-                      Text(
-                        'Sync & Connection Options',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TabBar(
-                    indicatorColor: AppColors.primary,
-                    labelColor: Colors.white,
-                    unselectedLabelColor: const Color(0xFF94A3B8),
-                    labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
-                    tabs: const [
-                      Tab(icon: Icon(Icons.password, size: 18), text: 'Email & Password'),
-                      Tab(icon: Icon(Icons.cloud_outlined, size: 18), text: 'Google Drive'),
-                    ],
-                  ),
-                ],
-              ),
-              content: SizedBox(
-                width: double.maxFinite,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 420),
-                  child: TabBarView(
-                    children: [
-                      // Tab 1: Email & Password Connect (Direct Local / LAN Sync)
-                      SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary.withAlpha(25),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: AppColors.primary.withAlpha(70)),
-                              ),
-                              child: const Row(
-                                children: [
-                                  Icon(Icons.bolt, color: AppColors.accent, size: 18),
-                                  SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Sync directly with Desktop Import Manager over Wi-Fi.',
-                                      style: TextStyle(fontSize: 11.5, color: Color(0xFFCBD5E1)),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: serverUrlCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Desktop Server Address / IP',
-                                hintText: 'http://192.168.1.5:8766',
-                                prefixIcon: Icon(Icons.lan_outlined, size: 18),
-                                isDense: true,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: directEmailCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Email or Username',
-                                hintText: 'admin or user@gmail.com',
-                                prefixIcon: Icon(Icons.person_outline, size: 18),
-                                isDense: true,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: directPassCtrl,
-                              obscureText: obscureDirectPass,
-                              decoration: InputDecoration(
-                                labelText: 'Password or Backup Passphrase',
-                                prefixIcon: const Icon(Icons.lock_outline, size: 18),
-                                isDense: true,
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    obscureDirectPass
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 18,
-                                  ),
-                                  onPressed: () =>
-                                      setDlgState(() => obscureDirectPass = !obscureDirectPass),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            ElevatedButton.icon(
-                              icon: const Icon(Icons.login, size: 18),
-                              label: const Text('Connect & Sync Live Data'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: () async {
-                                Navigator.pop(ctx);
-                                await _handleDirectSync(
-                                  serverUrl: serverUrlCtrl.text.trim(),
-                                  email: directEmailCtrl.text.trim(),
-                                  password: directPassCtrl.text.trim(),
-                                );
-                              },
-                            ),
-                            const SizedBox(height: 8),
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.network_check, size: 18),
-                              label: const Text('Test Server Connection'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFCBD5E1),
-                                side: const BorderSide(color: AppColors.darkBorder),
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: () async {
-                                try {
-                                  final status =
-                                      await mobileSync.testConnection(serverUrlCtrl.text.trim());
-                                  if (ctx.mounted && mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          '✓ Server Online: ${status['activeCompany'] ?? 'Desktop App'} (v${status['version']})',
-                                        ),
-                                        backgroundColor: AppColors.delivered,
-                                      ),
-                                    );
-                                  }
-                                } catch (e) {
-                                  if (ctx.mounted && mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Connection failed: ${e.toString().replaceAll('Exception: ', '')}',
-                                        ),
-                                        backgroundColor: AppColors.delayed,
-                                      ),
-                                    );
-                                  }
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Tab 2: Google Drive Cloud Sync (OAuth Loopback + PC LAN Config Copy)
-                      SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: AppColors.darkSurface,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: AppColors.darkBorder),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(
-                                        gdrive.isAuthenticated
-                                            ? Icons.check_circle
-                                            : Icons.cloud_queue,
-                                        color: gdrive.isAuthenticated
-                                            ? AppColors.delivered
-                                            : AppColors.accent,
-                                        size: 16,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        gdrive.isAuthenticated
-                                            ? 'Google Drive Connected'
-                                            : 'Sign In to Google Drive',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12.5,
-                                          color: gdrive.isAuthenticated
-                                              ? AppColors.delivered
-                                              : Colors.white,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    gdrive.effectiveAccountEmail.isNotEmpty
-                                        ? 'Account: ${gdrive.effectiveAccountEmail}'
-                                        : 'Use the same Desktop OAuth Client ID & Secret as PC, or copy them over Wi-Fi.',
-                                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFCBD5E1)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            OutlinedButton.icon(
-                              icon: copyingFromPc
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    )
-                                  : const Icon(Icons.wifi_tethering, size: 18),
-                              label: const Text('Copy Drive Config from PC (Wi-Fi)'),
-                              onPressed: copyingFromPc || signingInDrive
-                                  ? null
-                                  : () async {
-                                      setDlgState(() => copyingFromPc = true);
-                                      try {
-                                        final cfg = await mobileSync.fetchDriveClientConfig(
-                                          serverUrl: serverUrlCtrl.text.trim(),
-                                          email: directEmailCtrl.text.trim().isNotEmpty
-                                              ? directEmailCtrl.text.trim()
-                                              : null,
-                                          password: directPassCtrl.text.trim().isNotEmpty
-                                              ? directPassCtrl.text.trim()
-                                              : null,
-                                        );
-                                        cIdCtrl.text = cfg['clientId'] ?? '';
-                                        cSecCtrl.text = cfg['clientSecret'] ?? '';
-                                        await gdrive.setClientCredentials(
-                                          clientId: cIdCtrl.text,
-                                          clientSecret: cSecCtrl.text,
-                                        );
-                                        if (ctx.mounted && mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                '✓ Copied Drive OAuth Client ID & Secret from PC. Tap Sign in with Google.',
-                                              ),
-                                              backgroundColor: AppColors.delivered,
-                                            ),
-                                          );
-                                        }
-                                      } catch (e) {
-                                        if (ctx.mounted && mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                'Copy from PC failed: ${e.toString().replaceAll('Exception: ', '')}',
-                                              ),
-                                              backgroundColor: AppColors.delayed,
-                                            ),
-                                          );
-                                        }
-                                      } finally {
-                                        if (ctx.mounted) {
-                                          setDlgState(() => copyingFromPc = false);
-                                        }
-                                      }
-                                    },
-                            ),
-                            const SizedBox(height: 10),
-                            TextField(
-                              controller: cIdCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'OAuth Client ID',
-                                hintText: '123456-abc.apps.googleusercontent.com',
-                                isDense: true,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: cSecCtrl,
-                              obscureText: obscureSecret,
-                              decoration: InputDecoration(
-                                labelText: 'OAuth Client Secret',
-                                isDense: true,
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    obscureSecret
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 18,
-                                  ),
-                                  onPressed: () =>
-                                      setDlgState(() => obscureSecret = !obscureSecret),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            ElevatedButton.icon(
-                              icon: signingInDrive
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Icon(Icons.login, size: 18),
-                              label: Text(
-                                signingInDrive ? 'Waiting for Google Sign-In...' : 'Sign in with Google',
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: signingInDrive
-                                  ? null
-                                  : () async {
-                                      setDlgState(() => signingInDrive = true);
-                                      try {
-                                        final signedEmail = await gdrive.signInWithBrowser(
-                                          clientId: cIdCtrl.text.trim(),
-                                          clientSecret: cSecCtrl.text.trim(),
-                                        );
-                                        await _loadState();
-                                        if (ctx.mounted && mounted) {
-                                          Navigator.pop(ctx);
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                '✓ Connected Google Drive${signedEmail.isNotEmpty ? ' as $signedEmail' : ''}!',
-                                              ),
-                                              backgroundColor: AppColors.delivered,
-                                            ),
-                                          );
-                                        }
-                                      } catch (e) {
-                                        if (ctx.mounted && mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                'Google Sign-In error: ${e.toString().replaceAll('Exception: ', '')}',
-                                              ),
-                                              backgroundColor: AppColors.delayed,
-                                            ),
-                                          );
-                                        }
-                                      } finally {
-                                        if (ctx.mounted) {
-                                          setDlgState(() => signingInDrive = false);
-                                        }
-                                      }
-                                    },
-                            ),
-                            if (signingInDrive) ...[
-                              const SizedBox(height: 6),
-                              TextButton.icon(
-                                icon: const Icon(Icons.close, size: 16),
-                                label: const Text('Cancel Sign-In'),
-                                onPressed: () => gdrive.cancelSignIn(),
-                              ),
-                            ],
-                            const SizedBox(height: 8),
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.link_off, size: 18),
-                              label: const Text('Disconnect'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFCBD5E1),
-                                side: const BorderSide(color: AppColors.darkBorder),
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: signingInDrive
-                                  ? null
-                                  : () async {
-                                      await gdrive.resetToDefaultCredentials();
-                                      cIdCtrl.clear();
-                                      cSecCtrl.clear();
-                                      rTokenCtrl.clear();
-                                      await _loadState();
-                                      if (ctx.mounted && mounted) {
-                                        Navigator.pop(ctx);
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('✓ Disconnected Google Drive'),
-                                            backgroundColor: AppColors.delivered,
-                                          ),
-                                        );
-                                      }
-                                    },
-                            ),
-                            TextButton.icon(
-                              icon: Icon(
-                                showManualFallback ? Icons.expand_less : Icons.expand_more,
-                                size: 18,
-                              ),
-                              label: Text(
-                                showManualFallback
-                                    ? 'Hide Manual Token Fallback'
-                                    : 'Manual Token Fallback',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onPressed: () =>
-                                  setDlgState(() => showManualFallback = !showManualFallback),
-                            ),
-                            if (showManualFallback) ...[
-                              TextField(
-                                controller: rTokenCtrl,
-                                decoration:
-                                    const InputDecoration(labelText: 'OAuth Refresh Token', isDense: true),
-                              ),
-                              const SizedBox(height: 8),
-                              TextField(
-                                controller: manualTokenCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Manual Access Token (Optional)',
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.accent,
-                                  foregroundColor: Colors.black,
-                                ),
-                                onPressed: () async {
-                                  if (manualTokenCtrl.text.trim().isNotEmpty) {
-                                    await gdrive.setAccessToken(manualTokenCtrl.text.trim());
-                                  }
-                                  if (rTokenCtrl.text.trim().isNotEmpty) {
-                                    await gdrive.setRefreshToken(rTokenCtrl.text.trim());
-                                  }
-                                  await gdrive.setClientCredentials(
-                                    clientId: cIdCtrl.text.trim(),
-                                    clientSecret: cSecCtrl.text.trim(),
-                                  );
-                                  await _loadState();
-                                  if (ctx.mounted && mounted) {
-                                    Navigator.pop(ctx);
-                                  }
-                                },
-                                child: const Text('Save Manual Tokens'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    if (signingInDrive) {
-                      gdrive.cancelSignIn();
-                    }
-                    Navigator.pop(ctx);
-                  },
-                  child: const Text('Close'),
-                ),
-              ],
-            );
-          },
+      builder: (ctx) => _ConnectionSettingsDialog(
+        initialTabIndex: initialTabIndex,
+        initialPassphrase: _passphraseCtrl.text,
+        onDirectSync: (serverUrl, email, password) => _handleDirectSync(
+          serverUrl: serverUrl,
+          email: email,
+          password: password,
         ),
+        onRefreshState: _loadState,
+        onShowMessage: (msg, color) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(msg), backgroundColor: color),
+          );
+        },
       ),
     );
   }
@@ -1340,6 +859,522 @@ class _SyncBackupScreenState extends State<SyncBackupScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ConnectionSettingsDialog extends StatefulWidget {
+  final int initialTabIndex;
+  final String initialPassphrase;
+  final Future<void> Function(String serverUrl, String email, String password) onDirectSync;
+  final Future<void> Function() onRefreshState;
+  final void Function(String message, Color color) onShowMessage;
+
+  const _ConnectionSettingsDialog({
+    required this.initialTabIndex,
+    required this.initialPassphrase,
+    required this.onDirectSync,
+    required this.onRefreshState,
+    required this.onShowMessage,
+  });
+
+  @override
+  State<_ConnectionSettingsDialog> createState() => _ConnectionSettingsDialogState();
+}
+
+class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
+  late final TextEditingController _serverUrlCtrl;
+  late final TextEditingController _directEmailCtrl;
+  late final TextEditingController _directPassCtrl;
+  late final TextEditingController _cIdCtrl;
+  late final TextEditingController _cSecCtrl;
+  late final TextEditingController _rTokenCtrl;
+  late final TextEditingController _manualTokenCtrl;
+
+  bool _obscureDirectPass = true;
+  bool _obscureSecret = true;
+  bool _signingInDrive = false;
+  bool _copyingFromPc = false;
+  bool _showManualFallback = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final gdrive = SyncService.instance.gdrive;
+    final mobileSync = SyncService.instance.mobileSync;
+    _serverUrlCtrl = TextEditingController(text: mobileSync.effectiveServerUrl);
+    _directEmailCtrl = TextEditingController(text: mobileSync.effectiveEmail);
+    _directPassCtrl = TextEditingController(text: widget.initialPassphrase);
+    _cIdCtrl = TextEditingController(text: gdrive.effectiveClientId);
+    _cSecCtrl = TextEditingController(text: gdrive.effectiveClientSecret);
+    _rTokenCtrl = TextEditingController(text: gdrive.effectiveRefreshToken);
+    _manualTokenCtrl = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    if (_signingInDrive) {
+      SyncService.instance.gdrive.cancelSignIn();
+    }
+    _serverUrlCtrl.dispose();
+    _directEmailCtrl.dispose();
+    _directPassCtrl.dispose();
+    _cIdCtrl.dispose();
+    _cSecCtrl.dispose();
+    _rTokenCtrl.dispose();
+    _manualTokenCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gdrive = SyncService.instance.gdrive;
+    final mobileSync = SyncService.instance.mobileSync;
+
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && _signingInDrive) {
+          gdrive.cancelSignIn();
+        }
+      },
+      child: DefaultTabController(
+        length: 2,
+        initialIndex: widget.initialTabIndex,
+        child: AlertDialog(
+          backgroundColor: AppColors.darkCard,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+          title: const Column(
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.sync_alt, color: AppColors.accent, size: 22),
+                  SizedBox(width: 8),
+                  Text(
+                    'Sync & Connection Options',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              SizedBox(height: 12),
+              TabBar(
+                indicatorColor: AppColors.primary,
+                labelColor: Colors.white,
+                unselectedLabelColor: Color(0xFF94A3B8),
+                labelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                tabs: [
+                  Tab(icon: Icon(Icons.password, size: 18), text: 'Email & Password'),
+                  Tab(icon: Icon(Icons.cloud_outlined, size: 18), text: 'Google Drive'),
+                ],
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 420),
+              child: TabBarView(
+                children: [
+                  SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withAlpha(25),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.primary.withAlpha(70)),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.bolt, color: AppColors.accent, size: 18),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Sync directly with Desktop Import Manager over Wi-Fi.',
+                                  style: TextStyle(fontSize: 11.5, color: Color(0xFFCBD5E1)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _serverUrlCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Desktop Server Address / IP',
+                            hintText: 'http://192.168.1.5:8766',
+                            prefixIcon: Icon(Icons.lan_outlined, size: 18),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _directEmailCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Email or Username',
+                            hintText: 'admin or user@gmail.com',
+                            prefixIcon: Icon(Icons.person_outline, size: 18),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _directPassCtrl,
+                          obscureText: _obscureDirectPass,
+                          decoration: InputDecoration(
+                            labelText: 'Password or Backup Passphrase',
+                            prefixIcon: const Icon(Icons.lock_outline, size: 18),
+                            isDense: true,
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscureDirectPass
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                                size: 18,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _obscureDirectPass = !_obscureDirectPass),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.login, size: 18),
+                          label: const Text('Connect & Sync Live Data'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () async {
+                            final url = _serverUrlCtrl.text.trim();
+                            final email = _directEmailCtrl.text.trim();
+                            final pass = _directPassCtrl.text.trim();
+                            Navigator.pop(context);
+                            await widget.onDirectSync(url, email, pass);
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.network_check, size: 18),
+                          label: const Text('Test Server Connection'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFCBD5E1),
+                            side: const BorderSide(color: AppColors.darkBorder),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () async {
+                            try {
+                              final status =
+                                  await mobileSync.testConnection(_serverUrlCtrl.text.trim());
+                              widget.onShowMessage(
+                                '✓ Server Online: ${status['activeCompany'] ?? 'Desktop App'} (v${status['version']})',
+                                AppColors.delivered,
+                              );
+                            } catch (e) {
+                              widget.onShowMessage(
+                                'Connection failed: ${e.toString().replaceAll('Exception: ', '')}',
+                                AppColors.delayed,
+                              );
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.darkSurface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.darkBorder),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    gdrive.isAuthenticated ? Icons.check_circle : Icons.cloud_queue,
+                                    color: gdrive.isAuthenticated
+                                        ? AppColors.delivered
+                                        : AppColors.accent,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    gdrive.isAuthenticated
+                                        ? 'Google Drive Connected'
+                                        : 'Sign In to Google Drive',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12.5,
+                                      color: gdrive.isAuthenticated
+                                          ? AppColors.delivered
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                gdrive.effectiveAccountEmail.isNotEmpty
+                                    ? 'Account: ${gdrive.effectiveAccountEmail}'
+                                    : 'Use the same Desktop OAuth Client ID & Secret as PC, or copy them over Wi-Fi.',
+                                style: const TextStyle(fontSize: 11.5, color: Color(0xFFCBD5E1)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          icon: _copyingFromPc
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.wifi_tethering, size: 18),
+                          label: const Text('Copy Drive Config from PC (Wi-Fi)'),
+                          onPressed: _copyingFromPc || _signingInDrive
+                              ? null
+                              : () async {
+                                  setState(() => _copyingFromPc = true);
+                                  try {
+                                    final cfg = await mobileSync.fetchDriveClientConfig(
+                                      serverUrl: _serverUrlCtrl.text.trim(),
+                                      email: _directEmailCtrl.text.trim().isNotEmpty
+                                          ? _directEmailCtrl.text.trim()
+                                          : null,
+                                      password: _directPassCtrl.text.trim().isNotEmpty
+                                          ? _directPassCtrl.text.trim()
+                                          : null,
+                                    );
+                                    _cIdCtrl.text = cfg['clientId'] ?? '';
+                                    _cSecCtrl.text = cfg['clientSecret'] ?? '';
+                                    await gdrive.setClientCredentials(
+                                      clientId: _cIdCtrl.text,
+                                      clientSecret: _cSecCtrl.text,
+                                    );
+                                    widget.onShowMessage(
+                                      '✓ Copied Drive OAuth Client ID & Secret from PC. Tap Sign in with Google.',
+                                      AppColors.delivered,
+                                    );
+                                  } catch (e) {
+                                    widget.onShowMessage(
+                                      'Copy from PC failed: ${e.toString().replaceAll('Exception: ', '')}',
+                                      AppColors.delayed,
+                                    );
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _copyingFromPc = false);
+                                    }
+                                  }
+                                },
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _cIdCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'OAuth Client ID',
+                            hintText: '123456-abc.apps.googleusercontent.com',
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _cSecCtrl,
+                          obscureText: _obscureSecret,
+                          decoration: InputDecoration(
+                            labelText: 'OAuth Client Secret',
+                            isDense: true,
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscureSecret
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                                size: 18,
+                              ),
+                              onPressed: () => setState(() => _obscureSecret = !_obscureSecret),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          icon: _signingInDrive
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.login, size: 18),
+                          label: Text(
+                            _signingInDrive
+                                ? 'Waiting for Google Sign-In...'
+                                : 'Sign in with Google',
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _signingInDrive
+                              ? null
+                              : () async {
+                                  final nav = Navigator.of(context);
+                                  setState(() => _signingInDrive = true);
+                                  try {
+                                    final signedEmail = await gdrive.signInWithBrowser(
+                                      clientId: _cIdCtrl.text.trim(),
+                                      clientSecret: _cSecCtrl.text.trim(),
+                                    );
+                                    await widget.onRefreshState();
+                                    if (mounted) {
+                                      nav.pop();
+                                      widget.onShowMessage(
+                                        '✓ Connected Google Drive${signedEmail.isNotEmpty ? ' as $signedEmail' : ''}!',
+                                        AppColors.delivered,
+                                      );
+                                    }
+                                  } catch (e) {
+                                    widget.onShowMessage(
+                                      'Google Sign-In error: ${e.toString().replaceAll('Exception: ', '')}',
+                                      AppColors.delayed,
+                                    );
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _signingInDrive = false);
+                                    }
+                                  }
+                                },
+                        ),
+                        if (_signingInDrive) ...[
+                          const SizedBox(height: 6),
+                          TextButton.icon(
+                            icon: const Icon(Icons.close, size: 16),
+                            label: const Text('Cancel Sign-In'),
+                            onPressed: () => gdrive.cancelSignIn(),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.link_off, size: 18),
+                          label: const Text('Disconnect'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFCBD5E1),
+                            side: const BorderSide(color: AppColors.darkBorder),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _signingInDrive
+                              ? null
+                              : () async {
+                                  final nav = Navigator.of(context);
+                                  await gdrive.resetToDefaultCredentials();
+                                  _cIdCtrl.clear();
+                                  _cSecCtrl.clear();
+                                  _rTokenCtrl.clear();
+                                  await widget.onRefreshState();
+                                  if (mounted) {
+                                    nav.pop();
+                                    widget.onShowMessage(
+                                      '✓ Disconnected Google Drive',
+                                      AppColors.delivered,
+                                    );
+                                  }
+                                },
+                        ),
+                        TextButton.icon(
+                          icon: Icon(
+                            _showManualFallback ? Icons.expand_less : Icons.expand_more,
+                            size: 18,
+                          ),
+                          label: Text(
+                            _showManualFallback
+                                ? 'Hide Manual Token Fallback'
+                                : 'Manual Token Fallback',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onPressed: () =>
+                              setState(() => _showManualFallback = !_showManualFallback),
+                        ),
+                        if (_showManualFallback) ...[
+                          TextField(
+                            controller: _rTokenCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'OAuth Refresh Token',
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _manualTokenCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Manual Access Token (Optional)',
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.accent,
+                              foregroundColor: Colors.black,
+                            ),
+                            onPressed: () async {
+                              final nav = Navigator.of(context);
+                              if (_manualTokenCtrl.text.trim().isNotEmpty) {
+                                await gdrive.setAccessToken(_manualTokenCtrl.text.trim());
+                              }
+                              if (_rTokenCtrl.text.trim().isNotEmpty) {
+                                await gdrive.setRefreshToken(_rTokenCtrl.text.trim());
+                              }
+                              await gdrive.setClientCredentials(
+                                clientId: _cIdCtrl.text.trim(),
+                                clientSecret: _cSecCtrl.text.trim(),
+                              );
+                              await widget.onRefreshState();
+                              if (mounted) {
+                                nav.pop();
+                              }
+                            },
+                            child: const Text('Save Manual Tokens'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                if (_signingInDrive) {
+                  gdrive.cancelSignIn();
+                }
+                Navigator.pop(context);
+              },
+              child: const Text('Close'),
+            ),
+          ],
+        ),
       ),
     );
   }

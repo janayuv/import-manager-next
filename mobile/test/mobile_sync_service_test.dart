@@ -75,4 +75,36 @@ void main() {
     expect(cfg['clientId'], equals('123-abc.apps.googleusercontent.com'));
     expect(cfg['clientSecret'], equals('sec_xyz'));
   });
+
+  test('MobileSyncService reuses existing auth token before re-logging in with password', () async {
+    SharedPreferences.setMockInitialValues({
+      'direct_sync_server_url': 'http://192.168.1.20:8766',
+      'direct_sync_email': 'owner@example.com',
+      'direct_sync_auth_token': 'existing_valid_token',
+    });
+
+    int loginCalls = 0;
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/api/mobile/login') {
+        loginCalls++;
+        return http.Response(json.encode({'token': 'new_token'}), 200);
+      }
+      expect(request.headers['authorization'], equals('Bearer existing_valid_token'));
+      return http.Response(
+        json.encode({'clientId': 'cid', 'clientSecret': 'csec'}),
+        200,
+      );
+    });
+
+    final service = MobileSyncService(httpClient: mockClient);
+    await service.init();
+
+    final cfg = await service.fetchDriveClientConfig(
+      serverUrl: 'http://192.168.1.20:8766',
+      email: 'owner@example.com',
+      password: 'maybe_wrong_passphrase',
+    );
+    expect(cfg['clientId'], equals('cid'));
+    expect(loginCalls, equals(0));
+  });
 }

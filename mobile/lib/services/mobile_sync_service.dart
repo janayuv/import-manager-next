@@ -140,7 +140,9 @@ class MobileSyncService {
         ? normalizeUrl(serverUrl)
         : effectiveServerUrl;
 
-    if (password != null &&
+    final bool serverChanged = _serverUrl != null && _serverUrl != base;
+    if ((_authToken == null || _authToken!.isEmpty || serverChanged) &&
+        password != null &&
         password.isNotEmpty &&
         email != null &&
         email.isNotEmpty) {

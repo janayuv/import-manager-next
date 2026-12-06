@@ -122,67 +122,68 @@ class DBHelper {
   }
 
   Future<void> _ensureSchema(Database db) async {
-    try {
-      final tables = await db.rawQuery(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='shipments'",
-      );
-      if (tables.isEmpty) {
-        await _createDB(db);
-      } else {
-        await db.execute('''
-          CREATE TABLE IF NOT EXISTS ldc_cached_report (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            supplier TEXT,
-            supplier_id TEXT,
-            invoice_no TEXT,
-            invoice_date TEXT,
-            part_no TEXT,
-            description TEXT,
-            unit TEXT,
-            qty REAL,
-            unit_price REAL,
-            material_value REAL,
-            assessable_value REAL,
-            bcd_amount REAL,
-            sws_amount REAL,
-            igst_amount REAL,
-            boe_interest REAL,
-            expenses_total REAL,
-            ldc_per_qty REAL
-          )
-        ''');
-      }
-
-      try {
-        await db.execute('ALTER TABLE shipments ADD COLUMN is_frozen BOOLEAN NOT NULL DEFAULT 0;');
-      } catch (_) {}
-      try {
-        await db.execute('ALTER TABLE ldc_cached_report ADD COLUMN material_value REAL;');
-      } catch (_) {}
-
-      // Ensure company_profile table
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='shipments'",
+    );
+    if (tables.isEmpty) {
+      await _createDB(db);
+    } else {
       await db.execute('''
-        CREATE TABLE IF NOT EXISTS company_profile (
-          id TEXT PRIMARY KEY,
-          company_name TEXT NOT NULL,
-          short_code TEXT NOT NULL,
-          iec_code TEXT,
-          gstin TEXT,
-          pan TEXT,
-          registered_address TEXT,
-          bank_name TEXT,
-          bank_account_no TEXT,
-          bank_branch TEXT,
-          bank_swift TEXT,
-          base_currency TEXT NOT NULL DEFAULT 'INR',
-          financial_year TEXT,
-          is_default BOOLEAN NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+        CREATE TABLE IF NOT EXISTS ldc_cached_report (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          supplier TEXT,
+          supplier_id TEXT,
+          invoice_no TEXT,
+          invoice_date TEXT,
+          part_no TEXT,
+          description TEXT,
+          unit TEXT,
+          qty REAL,
+          unit_price REAL,
+          material_value REAL,
+          assessable_value REAL,
+          bcd_amount REAL,
+          sws_amount REAL,
+          igst_amount REAL,
+          boe_interest REAL,
+          expenses_total REAL,
+          ldc_per_qty REAL
         )
       ''');
+    }
 
-      // Seed default company profile if empty
+    try {
+      await db.execute('ALTER TABLE shipments ADD COLUMN is_frozen BOOLEAN NOT NULL DEFAULT 0;');
+    } catch (_) {}
+    try {
+      await db.execute('ALTER TABLE ldc_cached_report ADD COLUMN material_value REAL;');
+    } catch (_) {}
+
+    // Ensure company_profile table (for fresh mobile DBs; preserve existing PC schema if present)
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS company_profile (
+        id TEXT PRIMARY KEY,
+        company_name TEXT NOT NULL,
+        short_code TEXT NOT NULL,
+        iec_code TEXT,
+        gstin TEXT,
+        pan TEXT,
+        registered_address TEXT,
+        bank_name TEXT,
+        bank_account_no TEXT,
+        bank_branch TEXT,
+        bank_swift TEXT,
+        base_currency TEXT NOT NULL DEFAULT 'INR',
+        financial_year TEXT,
+        is_default BOOLEAN NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    final colRows = await db.rawQuery('PRAGMA table_info(company_profile)');
+    final colNames = colRows.map((c) => c['name']?.toString() ?? '').toSet();
+    if (colNames.contains('company_name') && colNames.contains('is_default')) {
       final profRows = await db.rawQuery("SELECT count(*) as cnt FROM company_profile");
       final profCount = Sqflite.firstIntValue(profRows) ?? 0;
       if (profCount == 0) {
@@ -195,42 +196,36 @@ class DBHelper {
           )
         ''', [nowStr, nowStr]);
       }
-
-      await _ensureIndexes(db);
-    } catch (e) {
-      debugPrint('DBHelper schema check error: $e');
     }
+
+    await _ensureIndexes(db);
   }
 
   Future<void> _ensureIndexes(Database db) async {
+    // Shipments filtering & searching indexes
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_status ON shipments(deleted_at, status, eta);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_eta ON shipments(deleted_at, eta);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_inv ON shipments(deleted_at, invoice_number);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_supplier ON shipments(deleted_at, supplier_id);');
+
+    // Parts & Customs Duty catalog indexes
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_part ON items(deleted_at, part_number);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_desc ON items(deleted_at, item_description);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_hsn ON items(deleted_at, hsn_code);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_category ON items(deleted_at, category);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_supplier ON items(deleted_at, supplier_id);');
+
+    // Invoices & Line items relational indexes
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_invoices_shipment ON invoices(deleted_at, shipment_id);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_inv_lines_inv ON invoice_line_items(deleted_at, invoice_id);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_inv_lines_item ON invoice_line_items(deleted_at, item_id);');
+
+    // Landed Cost report indexes
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_part ON ldc_cached_report(part_no);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_inv ON ldc_cached_report(invoice_no);');
     try {
-      // Shipments filtering & searching indexes
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_status ON shipments(deleted_at, status, eta);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_eta ON shipments(deleted_at, eta);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_inv ON shipments(deleted_at, invoice_number);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_shipments_supplier ON shipments(deleted_at, supplier_id);');
-
-      // Parts & Customs Duty catalog indexes
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_part ON items(deleted_at, part_number);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_desc ON items(deleted_at, item_description);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_hsn ON items(deleted_at, hsn_code);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_category ON items(deleted_at, category);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_items_supplier ON items(deleted_at, supplier_id);');
-
-      // Invoices & Line items relational indexes
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_invoices_shipment ON invoices(deleted_at, shipment_id);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_inv_lines_inv ON invoice_line_items(deleted_at, invoice_id);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_inv_lines_item ON invoice_line_items(deleted_at, item_id);');
-
-      // Landed Cost report indexes
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_part ON ldc_cached_report(part_no);');
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_ldc_inv ON ldc_cached_report(invoice_no);');
-      try {
-        await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_boe_calc_deleted ON boe_calculations(deleted_at);');
-      } catch (_) {}
-    } catch (e) {
-      debugPrint('DBHelper index creation error: $e');
-    }
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_mob_boe_calc_deleted ON boe_calculations(deleted_at);');
+    } catch (_) {}
   }
 
   /// Compact and optimize SQLite query execution plans
@@ -1210,7 +1205,19 @@ class DBHelper {
           await _deleteAuxFiles(targetPath);
           await File(rollbackPath).copy(targetPath);
           await File(rollbackPath).delete();
-          _database = await openDatabase(targetPath);
+          _database = await openDatabase(
+            targetPath,
+            onConfigure: (db) async {
+              try {
+                await db.execute('PRAGMA synchronous = NORMAL;');
+                await db.execute('PRAGMA temp_store = MEMORY;');
+                await db.execute('PRAGMA cache_size = -8000;');
+              } catch (_) {}
+            },
+          );
+          try {
+            await _database!.rawQuery('PRAGMA journal_mode = WAL;');
+          } catch (_) {}
         } catch (_) {}
       }
       rethrow;

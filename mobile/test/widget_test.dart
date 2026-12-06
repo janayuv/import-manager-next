@@ -1,10 +1,15 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:import_manager_mobile/constants/app_design_system.dart';
 import 'package:import_manager_mobile/constants/app_theme.dart';
+import 'package:import_manager_mobile/database/db_helper.dart';
 import 'package:import_manager_mobile/main.dart';
+import 'package:import_manager_mobile/services/app_update_service.dart';
 import 'package:import_manager_mobile/ui/screens/etd_eta_tracker_screen.dart';
 import 'package:import_manager_mobile/ui/screens/invoice_search_screen.dart';
 import 'package:import_manager_mobile/ui/screens/ldc_report_screen.dart';
@@ -13,6 +18,7 @@ import 'package:import_manager_mobile/ui/screens/parts_duty_screen.dart';
 import 'package:import_manager_mobile/ui/screens/sync_backup_screen.dart';
 import 'package:import_manager_mobile/ui/screens/upcoming_shipments_screen.dart';
 import 'package:import_manager_mobile/ui/widgets/app_state_view.dart';
+import 'package:import_manager_mobile/ui/widgets/app_update_dialog.dart';
 import 'package:import_manager_mobile/ui/widgets/status_badge.dart';
 
 void main() {
@@ -172,5 +178,74 @@ void main() {
     expect(find.text('OAuth Client ID'), findsOneWidget);
     expect(find.text('OAuth Client Secret'), findsOneWidget);
     expect(find.text('Test & Force Token Refresh'), findsNothing);
+  });
+
+  testWidgets('MainNavigationShell disables TickerMode for offstage visited tabs on dataVersion change',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const MainNavigationShell(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Visit Parts & Duty then return to Shipments
+    await tester.tap(find.text('Parts & Duty'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Shipments'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is TickerMode && !w.enabled,
+        skipOffstage: false,
+      ),
+      findsAtLeastNWidgets(1),
+    );
+    DBHelper.instance.dataVersion.value++;
+    await tester.pump();
+  });
+
+  testWidgets('AppUpdateDialog shows Open Release and Close when release lacks APK asset',
+      (WidgetTester tester) async {
+    final mockUpdateSvc = AppUpdateService(
+      httpClient: MockClient((_) async => http.Response(
+            json.encode({
+              'tag_name': 'v2.10.15',
+              'name': 'Desktop-only release',
+              'html_url': 'https://github.com/janayuv/import-manager-next/releases/tag/v2.10.15',
+              'assets': [
+                {
+                  'name': 'import-manager-installer.exe',
+                  'size': 25000000,
+                  'browser_download_url':
+                      'https://github.com/janayuv/import-manager-next/releases/download/v2.10.15/import-manager-installer.exe',
+                },
+              ],
+            }),
+            200,
+          )),
+      versionProvider: () async => '2.10.14',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: Scaffold(
+          body: AppUpdateDialog(updateService: mockUpdateSvc),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Open Release'), findsOneWidget);
+    expect(find.text('Close'), findsOneWidget);
+    expect(find.text('Update'), findsNothing);
   });
 }

@@ -27,6 +27,8 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
+  bool _dirty = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
   int _lastDataVersion = -1;
   String _lastCompanyId = '';
@@ -54,11 +56,25 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dirty && TickerMode.valuesOf(context).enabled) {
+      _dirty = false;
+      _initData();
+    }
+  }
+
   void _onDataSourceChanged() {
     if (!mounted) return;
     final currentVer = DBHelper.instance.dataVersion.value;
     final currentComp = CompanyService.instance.activeCompany.id;
     if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
+      if (!TickerMode.valuesOf(context).enabled) {
+        _dirty = true;
+        return;
+      }
+      _dirty = false;
       _initData();
     }
   }
@@ -85,22 +101,30 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
   }
 
   Future<void> _initData() async {
+    final gen = ++_requestGeneration;
     try {
       final cats = await DBHelper.instance.getPartCategories();
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
+        final nextCategories = ['All', ...cats];
         setState(() {
-          _categories = ['All', ...cats];
+          _categories = nextCategories;
+          if (!nextCategories.contains(_selectedCategory)) {
+            _selectedCategory = 'All';
+          }
         });
       }
     } catch (e) {
       debugPrint('Error loading categories: $e');
     }
+    if (!mounted || gen != _requestGeneration) return;
     await _loadParts();
   }
 
   Future<void> _loadParts() async {
+    final gen = ++_requestGeneration;
     _lastDataVersion = DBHelper.instance.dataVersion.value;
     _lastCompanyId = CompanyService.instance.activeCompany.id;
+    _dirty = false;
     setState(() {
       _loading = true;
       _loadingMore = false;
@@ -113,7 +137,7 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
         limit: _pageSize,
         offset: 0,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _items = list;
           _hasMore = list.length >= _pageSize;
@@ -121,17 +145,18 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
       }
     } catch (e, st) {
       debugPrint('Error loading parts: $e\n$st');
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _errorMessage = 'Could not load parts & duty records.';
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadMoreParts() async {
+    final gen = _requestGeneration;
     setState(() => _loadingMore = true);
     try {
       final nextPage = await DBHelper.instance.getItemsParts(
@@ -140,7 +165,7 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
         limit: _pageSize,
         offset: _items.length,
       );
-      if (mounted) {
+      if (mounted && gen == _requestGeneration) {
         setState(() {
           _items.addAll(nextPage);
           _hasMore = nextPage.length >= _pageSize;
@@ -149,7 +174,7 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
     } catch (e) {
       debugPrint('Error loading more parts: $e');
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && gen == _requestGeneration) setState(() => _loadingMore = false);
     }
   }
 

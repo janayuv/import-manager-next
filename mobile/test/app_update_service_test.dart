@@ -169,4 +169,36 @@ void main() {
     expect(await File('${tempDir.path}/bad-mobile.apk').exists(), isFalse);
     expect(await File('${tempDir.path}/bad-mobile.apk.download').exists(), isFalse);
   });
+
+  test('checkForUpdate keeps downloadUrl empty when release has no APK asset', () async {
+    final mockClient = MockClient((request) async {
+      return http.Response(
+        json.encode({
+          'tag_name': 'v2.10.15',
+          'name': 'Desktop-only release',
+          'html_url': 'https://github.com/janayuv/import-manager-next/releases/tag/v2.10.15',
+          'assets': [
+            {
+              'name': 'import-manager-installer.exe',
+              'size': 25000000,
+              'browser_download_url':
+                  'https://github.com/janayuv/import-manager-next/releases/download/v2.10.15/import-manager-installer.exe',
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final service = AppUpdateService(
+      httpClient: mockClient,
+      versionProvider: () async => '2.10.14',
+    );
+
+    final result = await service.checkForUpdate();
+    expect(result.updateAvailable, isTrue);
+    expect(result.downloadUrl, isEmpty);
+    expect(result.releaseUrl,
+        equals('https://github.com/janayuv/import-manager-next/releases/tag/v2.10.15'));
+  });
 }

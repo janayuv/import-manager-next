@@ -75,20 +75,30 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     if (!_visitedTabs.contains(index)) {
       return const SizedBox.shrink();
     }
+    final Widget screen;
     switch (index) {
       case 0:
-        return const UpcomingShipmentsScreen();
+        screen = const UpcomingShipmentsScreen();
+        break;
       case 1:
-        return const EtdEtaTrackerScreen();
+        screen = const EtdEtaTrackerScreen();
+        break;
       case 2:
-        return const PartsDutyScreen();
+        screen = const PartsDutyScreen();
+        break;
       case 3:
-        return const InvoiceSearchScreen();
+        screen = const InvoiceSearchScreen();
+        break;
       case 4:
-        return const LdcReportScreen();
+        screen = const LdcReportScreen();
+        break;
       default:
         return const SizedBox.shrink();
     }
+    return TickerMode(
+      enabled: index == _currentIndex,
+      child: screen,
+    );
   }
 
   Widget _buildNavIcon(int index, IconData iconData) {

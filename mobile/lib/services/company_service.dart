@@ -86,31 +86,30 @@ class CompanyService extends ChangeNotifier {
       final dbProfile = await DBHelper.instance.getActiveCompanyProfile();
       if (dbProfile == null) return;
       final current = activeCompany;
-      if (dbProfile.id == current.id || current.id == 'comp_default') {
-        final merged = current.copyWith(
-          name: dbProfile.name.isNotEmpty ? dbProfile.name : current.name,
-          iecCode: dbProfile.iecCode ?? current.iecCode,
-          gstin: dbProfile.gstin ?? current.gstin,
-          pan: dbProfile.pan ?? current.pan,
-          registeredAddress: dbProfile.registeredAddress ?? current.registeredAddress,
-          bankName: dbProfile.bankName ?? current.bankName,
-          bankAccountNo: dbProfile.bankAccountNo ?? current.bankAccountNo,
-          bankBranch: dbProfile.bankBranch ?? current.bankBranch,
-          bankSwift: dbProfile.bankSwift ?? current.bankSwift,
-          baseCurrency: dbProfile.baseCurrency.isNotEmpty ? dbProfile.baseCurrency : current.baseCurrency,
-          financialYear: dbProfile.financialYear ?? current.financialYear,
-          updatedAt: dbProfile.updatedAt,
-        );
-        _activeCompany = merged;
-        final idx = _companies.indexWhere((c) => c.id == current.id);
-        if (idx != -1) {
-          _companies[idx] = merged;
-          final prefs = await SharedPreferences.getInstance();
-          await _saveRegistry(prefs);
-        }
-        if (notify) {
-          notifyListeners();
-        }
+      final merged = current.copyWith(
+        name: dbProfile.name.isNotEmpty ? dbProfile.name : current.name,
+        shortCode: dbProfile.shortCode.isNotEmpty ? dbProfile.shortCode : current.shortCode,
+        iecCode: dbProfile.iecCode ?? current.iecCode,
+        gstin: dbProfile.gstin ?? current.gstin,
+        pan: dbProfile.pan ?? current.pan,
+        registeredAddress: dbProfile.registeredAddress ?? current.registeredAddress,
+        bankName: dbProfile.bankName ?? current.bankName,
+        bankAccountNo: dbProfile.bankAccountNo ?? current.bankAccountNo,
+        bankBranch: dbProfile.bankBranch ?? current.bankBranch,
+        bankSwift: dbProfile.bankSwift ?? current.bankSwift,
+        baseCurrency: dbProfile.baseCurrency.isNotEmpty ? dbProfile.baseCurrency : current.baseCurrency,
+        financialYear: dbProfile.financialYear ?? current.financialYear,
+        updatedAt: dbProfile.updatedAt,
+      );
+      _activeCompany = merged;
+      final idx = _companies.indexWhere((c) => c.id == current.id);
+      if (idx != -1) {
+        _companies[idx] = merged;
+        final prefs = await SharedPreferences.getInstance();
+        await _saveRegistry(prefs);
+      }
+      if (notify) {
+        notifyListeners();
       }
     } catch (e) {
       debugPrint('Sync SQLite profile error: $e');
