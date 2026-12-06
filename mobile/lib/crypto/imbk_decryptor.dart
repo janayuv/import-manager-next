@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
@@ -23,58 +24,84 @@ class ImbkDecryptor {
     return header == 'SQLite format 3';
   }
 
-  static Future<Uint8List> decrypt(Uint8List payload, String passphrase) async {
+  static Future<Uint8List> decrypt(Uint8List payload, String passphrase) {
     if (payload.length < 5 + saltLength + nonceLength + tagLength) {
-      throw Exception('Backup file payload is truncated or too small');
+      return Future.error(
+        Exception('Backup file payload is truncated or too small'),
+      );
     }
 
     final header = String.fromCharCodes(payload.sublist(0, 5));
-    int iterations;
+    final int iterations;
     if (header == magicV2) {
       iterations = itersV2;
     } else if (header == magicV1) {
       iterations = itersV1;
     } else {
-      throw Exception('Unsupported backup header "$header". Expected IMBK2 or IMBK1.');
-    }
-
-    final salt = payload.sublist(5, 5 + saltLength);
-    final nonce = payload.sublist(5 + saltLength, 5 + saltLength + nonceLength);
-    final cipherAndTag = payload.sublist(5 + saltLength + nonceLength);
-
-    if (cipherAndTag.length < tagLength) {
-      throw Exception('Invalid ciphertext: missing GCM authentication tag');
-    }
-
-    final cipherText = cipherAndTag.sublist(0, cipherAndTag.length - tagLength);
-    final macTag = cipherAndTag.sublist(cipherAndTag.length - tagLength);
-
-    final pbkdf2 = Pbkdf2(
-      macAlgorithm: Hmac.sha256(),
-      iterations: iterations,
-      bits: 256,
-    );
-
-    final secretKey = await pbkdf2.deriveKeyFromPassword(
-      password: passphrase,
-      nonce: salt,
-    );
-
-    final gcm = AesGcm.with256bits();
-    final secretBox = SecretBox(
-      cipherText,
-      nonce: nonce,
-      mac: Mac(macTag),
-    );
-
-    try {
-      final decrypted = await gcm.decrypt(
-        secretBox,
-        secretKey: secretKey,
+      return Future.error(
+        Exception('Unsupported backup header "$header". Expected IMBK2 or IMBK1.'),
       );
-      return Uint8List.fromList(decrypted);
-    } catch (e) {
-      throw Exception('Decryption failed: Incorrect backup passphrase or corrupted file.');
     }
+
+    return Isolate.run(
+      () => _decryptInIsolate(payload, passphrase, iterations),
+    );
+  }
+}
+
+Future<Uint8List> _decryptInIsolate(
+  Uint8List payload,
+  String passphrase,
+  int iterations,
+) async {
+  final salt = payload.sublist(5, 5 + ImbkDecryptor.saltLength);
+  final nonce = payload.sublist(
+    5 + ImbkDecryptor.saltLength,
+    5 + ImbkDecryptor.saltLength + ImbkDecryptor.nonceLength,
+  );
+  final cipherAndTag = payload.sublist(
+    5 + ImbkDecryptor.saltLength + ImbkDecryptor.nonceLength,
+  );
+
+  if (cipherAndTag.length < ImbkDecryptor.tagLength) {
+    throw Exception('Invalid ciphertext: missing GCM authentication tag');
+  }
+
+  final cipherText = cipherAndTag.sublist(
+    0,
+    cipherAndTag.length - ImbkDecryptor.tagLength,
+  );
+  final macTag = cipherAndTag.sublist(
+    cipherAndTag.length - ImbkDecryptor.tagLength,
+  );
+
+  final pbkdf2 = Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: iterations,
+    bits: 256,
+  );
+
+  final secretKey = await pbkdf2.deriveKeyFromPassword(
+    password: passphrase,
+    nonce: salt,
+  );
+
+  final gcm = AesGcm.with256bits();
+  final secretBox = SecretBox(
+    cipherText,
+    nonce: nonce,
+    mac: Mac(macTag),
+  );
+
+  try {
+    final decrypted = await gcm.decrypt(
+      secretBox,
+      secretKey: secretKey,
+    );
+    return Uint8List.fromList(decrypted);
+  } catch (e) {
+    throw Exception(
+      'Decryption failed: Incorrect backup passphrase or corrupted file.',
+    );
   }
 }

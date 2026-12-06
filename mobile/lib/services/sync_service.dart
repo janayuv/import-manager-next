@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../crypto/imbk_decryptor.dart';
 import '../database/db_helper.dart';
 import '../models/sync_status.dart';
+import 'company_service.dart';
 import 'gdrive_service.dart';
 import 'mobile_sync_service.dart';
 
@@ -167,8 +168,9 @@ class SyncService {
     final tempDbFile = File('${tempDir.path}/restored_staging_${DateTime.now().millisecondsSinceEpoch}.db');
     await tempDbFile.writeAsBytes(sqliteBytes);
 
-    // 3. Atomically replace app database
+    // 3. Atomically validate and replace app database
     await DBHelper.instance.replaceDatabaseWithFile(tempDbFile.path);
+    await CompanyService.instance.syncFromActiveDatabase();
 
     // Clean up temporary staging file
     try {

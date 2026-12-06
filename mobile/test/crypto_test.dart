@@ -44,5 +44,10 @@ void main() {
     final decrypted = await ImbkDecryptor.decrypt(encodedPayload, passphrase);
     expect(utf8.decode(decrypted), utf8.decode(plaintext));
     expect(ImbkDecryptor.isSqliteDatabase(decrypted), isTrue);
+
+    await expectLater(
+      ImbkDecryptor.decrypt(encodedPayload, 'WrongPassphrase!'),
+      throwsException,
+    );
   });
 }

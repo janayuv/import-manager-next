@@ -67,27 +67,7 @@ class CompanyService extends ChangeNotifier {
       }
 
       // Synchronize company profile from SQLite if needed
-      try {
-        final dbProfile = await DBHelper.instance.getActiveCompanyProfile();
-        if (dbProfile != null && dbProfile.id == activeCompany.id) {
-          // Merge profile details
-          _activeCompany = activeCompany.copyWith(
-            name: dbProfile.name.isNotEmpty ? dbProfile.name : activeCompany.name,
-            iecCode: dbProfile.iecCode ?? activeCompany.iecCode,
-            gstin: dbProfile.gstin ?? activeCompany.gstin,
-            pan: dbProfile.pan ?? activeCompany.pan,
-            registeredAddress: dbProfile.registeredAddress ?? activeCompany.registeredAddress,
-            bankName: dbProfile.bankName ?? activeCompany.bankName,
-            bankAccountNo: dbProfile.bankAccountNo ?? activeCompany.bankAccountNo,
-            bankBranch: dbProfile.bankBranch ?? activeCompany.bankBranch,
-            bankSwift: dbProfile.bankSwift ?? activeCompany.bankSwift,
-            baseCurrency: dbProfile.baseCurrency.isNotEmpty ? dbProfile.baseCurrency : activeCompany.baseCurrency,
-            financialYear: dbProfile.financialYear ?? activeCompany.financialYear,
-          );
-        }
-      } catch (e) {
-        debugPrint('Sync SQLite profile error: $e');
-      }
+      await syncFromActiveDatabase(notify: false);
 
       _initialized = true;
       notifyListeners();
@@ -97,6 +77,43 @@ class CompanyService extends ChangeNotifier {
       _activeCompany = _companies.first;
       _initialized = true;
       notifyListeners();
+    }
+  }
+
+  /// Reloads company_profile metadata from the active SQLite database and notifies listeners.
+  Future<void> syncFromActiveDatabase({bool notify = true}) async {
+    try {
+      final dbProfile = await DBHelper.instance.getActiveCompanyProfile();
+      if (dbProfile == null) return;
+      final current = activeCompany;
+      if (dbProfile.id == current.id || current.id == 'comp_default') {
+        final merged = current.copyWith(
+          name: dbProfile.name.isNotEmpty ? dbProfile.name : current.name,
+          iecCode: dbProfile.iecCode ?? current.iecCode,
+          gstin: dbProfile.gstin ?? current.gstin,
+          pan: dbProfile.pan ?? current.pan,
+          registeredAddress: dbProfile.registeredAddress ?? current.registeredAddress,
+          bankName: dbProfile.bankName ?? current.bankName,
+          bankAccountNo: dbProfile.bankAccountNo ?? current.bankAccountNo,
+          bankBranch: dbProfile.bankBranch ?? current.bankBranch,
+          bankSwift: dbProfile.bankSwift ?? current.bankSwift,
+          baseCurrency: dbProfile.baseCurrency.isNotEmpty ? dbProfile.baseCurrency : current.baseCurrency,
+          financialYear: dbProfile.financialYear ?? current.financialYear,
+          updatedAt: dbProfile.updatedAt,
+        );
+        _activeCompany = merged;
+        final idx = _companies.indexWhere((c) => c.id == current.id);
+        if (idx != -1) {
+          _companies[idx] = merged;
+          final prefs = await SharedPreferences.getInstance();
+          await _saveRegistry(prefs);
+        }
+        if (notify) {
+          notifyListeners();
+        }
+      }
+    } catch (e) {
+      debugPrint('Sync SQLite profile error: $e');
     }
   }
 

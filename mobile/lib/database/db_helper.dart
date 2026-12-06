@@ -16,7 +16,15 @@ class DBHelper {
   static final DBHelper instance = DBHelper._init();
   static Database? _database;
   static Completer<Database>? _initCompleter;
+  final ValueNotifier<int> dataVersion = ValueNotifier<int>(0);
   String _activeDbFileName = 'import_manager_mobile.db';
+
+  static const List<String> _requiredCoreTables = [
+    'shipments',
+    'suppliers',
+    'items',
+    'invoices',
+  ];
 
   DBHelper._init();
 
@@ -496,6 +504,7 @@ class DBHelper {
     }
     _activeDbFileName = dbFileName;
     await database;
+    dataVersion.value++;
   }
 
   /// Creates a dedicated, fresh database file for a new company with 0 records
@@ -1038,9 +1047,79 @@ class DBHelper {
     }
   }
 
-  /// Hot-swaps the active SQLite database with a restored snapshot file
-  Future<void> replaceDatabaseWithFile(String newDbFilePath) async {
+  /// Validates that [filePath] is a readable SQLite database containing required Import Manager tables.
+  Future<void> validateDatabaseFile(String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw Exception('Database file not found on disk');
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.length < 16 ||
+        String.fromCharCodes(bytes.sublist(0, 15)) != 'SQLite format 3') {
+      throw Exception('Invalid backup file: not a valid SQLite database');
+    }
+
+    Database? stagingDb;
+    try {
+      stagingDb = await openDatabase(filePath, readOnly: true);
+      final checkRows = await stagingDb.rawQuery('PRAGMA quick_check;');
+      final checkResult = checkRows.isNotEmpty
+          ? checkRows.first.values.first?.toString().toLowerCase()
+          : '';
+      if (checkResult != 'ok') {
+        throw Exception('Database integrity check failed ($checkResult)');
+      }
+
+      final tableRows = await stagingDb.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table'",
+      );
+      final tableNames = tableRows.map((r) => r['name']?.toString() ?? '').toSet();
+      final missing = _requiredCoreTables
+          .where((table) => !tableNames.contains(table))
+          .toList();
+      if (missing.isNotEmpty) {
+        throw Exception(
+          'Backup database is missing required tables: ${missing.join(', ')}',
+        );
+      }
+    } finally {
+      if (stagingDb != null) {
+        try {
+          await stagingDb.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _deleteAuxFiles(String dbFilePath) async {
+    for (final ext in ['-wal', '-shm']) {
+      final aux = File('$dbFilePath$ext');
+      if (await aux.exists()) {
+        try {
+          await aux.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Closes any open database handle (used by tests before cleanup).
+  Future<void> closeForTest() async {
     if (_database != null) {
+      try {
+        await _database!.close();
+      } catch (_) {}
+      _database = null;
+    }
+  }
+
+  /// Hot-swaps the active SQLite database with a validated snapshot file and rolls back on failure.
+  Future<void> replaceDatabaseWithFile(String newDbFilePath) async {
+    await validateDatabaseFile(newDbFilePath);
+
+    if (_database != null) {
+      try {
+        await _database!.rawQuery('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch (_) {}
       try {
         await _database!.close();
       } catch (_) {}
@@ -1049,28 +1128,68 @@ class DBHelper {
 
     final dbPath = await getDatabasesPath();
     final targetPath = p.join(dbPath, _activeDbFileName);
-
+    final rollbackPath = '$targetPath.rollback';
     final sourceFile = File(newDbFilePath);
-    if (!await sourceFile.exists()) {
-      throw Exception('Restored database file not found on disk');
-    }
 
     await Directory(dbPath).create(recursive: true);
 
+    final existingFile = File(targetPath);
+    bool hasRollback = false;
     try {
-      final oldFile = File(targetPath);
-      if (await oldFile.exists()) await oldFile.delete();
-      final walFile = File('$targetPath-wal');
-      if (await walFile.exists()) await walFile.delete();
-      final shmFile = File('$targetPath-shm');
-      if (await shmFile.exists()) await shmFile.delete();
-    } catch (_) {}
+      final prevRollback = File(rollbackPath);
+      if (await prevRollback.exists()) {
+        try {
+          await prevRollback.delete();
+        } catch (_) {}
+      }
+      if (await existingFile.exists()) {
+        await existingFile.copy(rollbackPath);
+        hasRollback = true;
+        try {
+          await existingFile.delete();
+        } catch (_) {}
+      }
+      await _deleteAuxFiles(targetPath);
 
-    // Replace the database file
-    await sourceFile.copy(targetPath);
+      await sourceFile.copy(targetPath);
+      _database = await openDatabase(
+        targetPath,
+        onConfigure: (db) async {
+          try {
+            await db.execute('PRAGMA synchronous = NORMAL;');
+            await db.execute('PRAGMA temp_store = MEMORY;');
+            await db.execute('PRAGMA cache_size = -8000;');
+          } catch (_) {}
+        },
+      );
+      try {
+        await _database!.rawQuery('PRAGMA journal_mode = WAL;');
+      } catch (_) {}
+      await _ensureSchema(_database!);
 
-    // Reopen database cleanly
-    _database = await openDatabase(targetPath);
-    await _ensureSchema(_database!);
+      if (hasRollback) {
+        try {
+          await File(rollbackPath).delete();
+        } catch (_) {}
+      }
+      dataVersion.value++;
+    } catch (e) {
+      if (_database != null) {
+        try {
+          await _database!.close();
+        } catch (_) {}
+        _database = null;
+      }
+      if (hasRollback && await File(rollbackPath).exists()) {
+        try {
+          if (await existingFile.exists()) await existingFile.delete();
+          await _deleteAuxFiles(targetPath);
+          await File(rollbackPath).copy(targetPath);
+          await File(rollbackPath).delete();
+          _database = await openDatabase(targetPath);
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 }
