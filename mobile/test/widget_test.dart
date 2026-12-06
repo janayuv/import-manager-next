@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:import_manager_mobile/constants/app_design_system.dart';
 import 'package:import_manager_mobile/constants/app_theme.dart';
@@ -9,6 +10,7 @@ import 'package:import_manager_mobile/ui/screens/invoice_search_screen.dart';
 import 'package:import_manager_mobile/ui/screens/ldc_report_screen.dart';
 import 'package:import_manager_mobile/ui/screens/main_navigation_shell.dart';
 import 'package:import_manager_mobile/ui/screens/parts_duty_screen.dart';
+import 'package:import_manager_mobile/ui/screens/sync_backup_screen.dart';
 import 'package:import_manager_mobile/ui/screens/upcoming_shipments_screen.dart';
 import 'package:import_manager_mobile/ui/widgets/app_state_view.dart';
 import 'package:import_manager_mobile/ui/widgets/status_badge.dart';
@@ -139,5 +141,36 @@ void main() {
 
     expect(find.byType(PartsDutyScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(LdcReportScreen, skipOffstage: false), findsNothing);
+  });
+
+  testWidgets('SyncBackupScreen shows App Updates card and Google Drive Sign-In controls',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const SyncBackupScreen(),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('App Updates'), findsOneWidget);
+    expect(find.text('Check for Updates'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Connection Settings'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.text('Google Drive'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Sign in with Google'), findsOneWidget);
+    expect(find.text('Copy Drive Config from PC (Wi-Fi)'), findsOneWidget);
+    expect(find.text('OAuth Client ID'), findsOneWidget);
+    expect(find.text('OAuth Client Secret'), findsOneWidget);
+    expect(find.text('Test & Force Token Refresh'), findsNothing);
   });
 }

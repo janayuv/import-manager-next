@@ -103,20 +103,16 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
       _errorMessage = null;
     });
     try {
-      final results = await Future.wait([
-        DBHelper.instance.getUpcomingShipments(
-          search: _searchQuery,
-          statusFilter: _selectedStatus,
-          limit: _pageSize,
-          offset: 0,
-        ),
-        DBHelper.instance.getUpcomingShipmentCounts(
-          search: _searchQuery,
-          statusFilter: _selectedStatus,
-        ),
-      ]);
-      final list = results[0] as List<Shipment>;
-      final counts = results[1] as Map<String, int>;
+      final list = await DBHelper.instance.getUpcomingShipments(
+        search: _searchQuery,
+        statusFilter: _selectedStatus,
+        limit: _pageSize,
+        offset: 0,
+      );
+      final counts = await DBHelper.instance.getUpcomingShipmentCounts(
+        search: _searchQuery,
+        statusFilter: _selectedStatus,
+      );
       if (mounted) {
         setState(() {
           _shipments = list;

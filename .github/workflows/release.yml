@@ -24,6 +24,12 @@ jobs:
           go-version: "1.26.x"
           cache: true
 
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -56,6 +62,46 @@ jobs:
         run: |
           wails3 task windows:package
 
+      - name: Run Flutter Mobile Tests & Build Release APK
+        shell: pwsh
+        env:
+          HAS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          Push-Location mobile
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $buildName = ""
+          if ($env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+.*)$') {
+            $buildName = $Matches[1]
+          } else {
+            $pubspecLine = Select-String -Path "pubspec.yaml" -Pattern '^version:\s*([^+]+)' | Select-Object -First 1
+            if ($pubspecLine) { $buildName = $pubspecLine.Matches[0].Groups[1].Value.Trim() }
+          }
+
+          $keystoreTemp = "$env:RUNNER_TEMP\release-keystore.jks"
+          if ($env:HAS_ANDROID_KEYSTORE -eq 'true') {
+            [IO.File]::WriteAllBytes($keystoreTemp, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+            $env:ANDROID_KEYSTORE_PATH = $keystoreTemp
+          }
+
+          $buildArgs = @("build", "apk", "--release", "--android-skip-build-dependency-validation")
+          if ($buildName) { $buildArgs += "--build-name=$buildName" }
+          if ($env:GITHUB_RUN_NUMBER) { $buildArgs += "--build-number=$env:GITHUB_RUN_NUMBER" }
+          & flutter @buildArgs
+          $apkExit = $LASTEXITCODE
+          if (Test-Path $keystoreTemp) { Remove-Item $keystoreTemp -Force }
+          Pop-Location
+          if ($apkExit -ne 0) { exit $apkExit }
+          New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+          Copy-Item "mobile\build\app\outputs\flutter-apk\app-release.apk" "bin\import-manager-mobile.apk" -Force
+
       - name: Sign Binary & Installer (when Authenticode secret configured)
         if: ${{ env.HAS_WINDOWS_SIGN_CERT == 'true' }}
         shell: pwsh
@@ -75,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item "bin\SHA256SUMS.txt" -ErrorAction SilentlyContinue
-          Get-ChildItem "bin\*.exe", "bin\*.zip" -ErrorAction SilentlyContinue | ForEach-Object {
+          Get-ChildItem "bin\*.exe", "bin\*.zip", "bin\*.apk" -ErrorAction SilentlyContinue | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Out-File -Append -Encoding utf8 "bin\SHA256SUMS.txt"
           }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../constants/app_design_system.dart';
+import '../../services/app_update_service.dart';
 import 'upcoming_shipments_screen.dart';
 import 'etd_eta_tracker_screen.dart';
 import 'parts_duty_screen.dart';
@@ -30,6 +31,12 @@ class _NavTarget {
 class _MainNavigationShellState extends State<MainNavigationShell> {
   int _currentIndex = 0;
   final Set<int> _visitedTabs = <int>{0};
+
+  @override
+  void initState() {
+    super.initState();
+    AppUpdateService.instance.checkOnceOnStartup();
+  }
 
   static const List<_NavTarget> _destinations = [
     _NavTarget(
@@ -84,6 +91,23 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     }
   }
 
+  Widget _buildNavIcon(int index, IconData iconData) {
+    final icon = Icon(iconData, size: AppIconSizes.lg);
+    if (index != 5) return icon;
+    return ValueListenableBuilder<AppUpdateCheckResult?>(
+      valueListenable: AppUpdateService.instance.latestCheck,
+      builder: (context, res, child) {
+        final hasUpdate = res?.updateAvailable == true;
+        return Badge(
+          isLabelVisible: hasUpdate,
+          smallSize: 8,
+          child: child,
+        );
+      },
+      child: icon,
+    );
+  }
+
   void _onSelectIndex(int index) {
     HapticFeedback.selectionClick();
     if (index == 5) {
@@ -122,15 +146,15 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
                   labelType: isWideDesktop
                       ? NavigationRailLabelType.none
                       : NavigationRailLabelType.all,
-                  destinations: _destinations
-                      .map(
-                        (d) => NavigationRailDestination(
-                          icon: Icon(d.icon, size: AppIconSizes.lg),
-                          selectedIcon: Icon(d.selectedIcon, size: AppIconSizes.lg),
-                          label: Text(d.label),
-                        ),
-                      )
-                      .toList(),
+                  destinations: _destinations.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final d = entry.value;
+                    return NavigationRailDestination(
+                      icon: _buildNavIcon(idx, d.icon),
+                      selectedIcon: _buildNavIcon(idx, d.selectedIcon),
+                      label: Text(d.label),
+                    );
+                  }).toList(),
                 ),
                 const VerticalDivider(width: 1, thickness: 1),
                 Expanded(child: content),
@@ -144,15 +168,15 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
           bottomNavigationBar: NavigationBar(
             selectedIndex: _currentIndex,
             onDestinationSelected: _onSelectIndex,
-            destinations: _destinations
-                .map(
-                  (d) => NavigationDestination(
-                    icon: Icon(d.icon, size: AppIconSizes.lg),
-                    selectedIcon: Icon(d.selectedIcon, size: AppIconSizes.lg),
-                    label: d.label,
-                  ),
-                )
-                .toList(),
+            destinations: _destinations.asMap().entries.map((entry) {
+              final idx = entry.key;
+              final d = entry.value;
+              return NavigationDestination(
+                icon: _buildNavIcon(idx, d.icon),
+                selectedIcon: _buildNavIcon(idx, d.selectedIcon),
+                label: d.label,
+              );
+            }).toList(),
           ),
         );
       },
