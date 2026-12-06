@@ -18,12 +18,19 @@ class InvoiceSearchScreen extends StatefulWidget {
 }
 
 class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
+  static const int _pageSize = 50;
+
   List<Invoice> _invoices = [];
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _errorMessage;
   String _query = '';
   String _selectedStatus = 'All';
+  int _lastDataVersion = -1;
+  String _lastCompanyId = '';
   late final TextEditingController _searchController;
+  late final ScrollController _scrollController;
   Timer? _debounceTimer;
 
   final List<String> _statuses = ['All', 'Finalized', 'Draft'];
@@ -32,21 +39,36 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    CompanyService.instance.addListener(_onCompanyChanged);
+    _scrollController = ScrollController()..addListener(_onScroll);
+    CompanyService.instance.addListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.addListener(_onDataSourceChanged);
     _loadInvoices();
   }
 
   @override
   void dispose() {
-    CompanyService.instance.removeListener(_onCompanyChanged);
+    CompanyService.instance.removeListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.removeListener(_onDataSourceChanged);
     _debounceTimer?.cancel();
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onCompanyChanged() {
-    if (mounted) {
+  void _onDataSourceChanged() {
+    if (!mounted) return;
+    final currentVer = DBHelper.instance.dataVersion.value;
+    final currentComp = CompanyService.instance.activeCompany.id;
+    if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
       _loadInvoices();
+    }
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 300) {
+      _loadMoreInvoices();
     }
   }
 
@@ -64,18 +86,24 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
   }
 
   Future<void> _loadInvoices() async {
+    _lastDataVersion = DBHelper.instance.dataVersion.value;
+    _lastCompanyId = CompanyService.instance.activeCompany.id;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _errorMessage = null;
     });
     try {
       final list = await DBHelper.instance.searchInvoices(
         query: _query,
         status: _selectedStatus,
+        limit: _pageSize,
+        offset: 0,
       );
       if (mounted) {
         setState(() {
           _invoices = list;
+          _hasMore = list.length >= _pageSize;
         });
       }
     } catch (e, st) {
@@ -87,6 +115,28 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadMoreInvoices() async {
+    setState(() => _loadingMore = true);
+    try {
+      final nextPage = await DBHelper.instance.searchInvoices(
+        query: _query,
+        status: _selectedStatus,
+        limit: _pageSize,
+        offset: _invoices.length,
+      );
+      if (mounted) {
+        setState(() {
+          _invoices.addAll(nextPage);
+          _hasMore = nextPage.length >= _pageSize;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading more invoices: $e');
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -188,13 +238,23 @@ class _InvoiceSearchScreenState extends State<InvoiceSearchScreen> {
                               subtitle: 'Adjust the status filter or try a different invoice number.',
                             )
                           : ListView.builder(
+                              controller: _scrollController,
+                              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                               padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-                              itemCount: _invoices.length,
+                              itemCount: _invoices.length + (_loadingMore ? 1 : 0),
                               itemBuilder: (context, index) {
+                                if (index >= _invoices.length) {
+                                  return const Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  );
+                                }
                                 final inv = _invoices[index];
-                                return InvoiceCard(
-                                  invoice: inv,
-                                  onTap: () => InvoiceDetailSheet.show(context, inv),
+                                return RepaintBoundary(
+                                  child: InvoiceCard(
+                                    invoice: inv,
+                                    onTap: () => InvoiceDetailSheet.show(context, inv),
+                                  ),
                                 );
                               },
                             ),

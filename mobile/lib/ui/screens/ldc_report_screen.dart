@@ -23,6 +23,8 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   bool _loading = true;
   String? _errorMessage;
   String _search = '';
+  int _lastDataVersion = -1;
+  String _lastCompanyId = '';
   late final TextEditingController _searchController;
   Timer? _debounceTimer;
 
@@ -30,20 +32,25 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    CompanyService.instance.addListener(_onCompanyChanged);
+    CompanyService.instance.addListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.addListener(_onDataSourceChanged);
     _loadReport();
   }
 
   @override
   void dispose() {
-    CompanyService.instance.removeListener(_onCompanyChanged);
+    CompanyService.instance.removeListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.removeListener(_onDataSourceChanged);
     _debounceTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onCompanyChanged() {
-    if (mounted) {
+  void _onDataSourceChanged() {
+    if (!mounted) return;
+    final currentVer = DBHelper.instance.dataVersion.value;
+    final currentComp = CompanyService.instance.activeCompany.id;
+    if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
       _loadReport();
     }
   }
@@ -62,6 +69,8 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
   }
 
   Future<void> _loadReport() async {
+    _lastDataVersion = DBHelper.instance.dataVersion.value;
+    _lastCompanyId = CompanyService.instance.activeCompany.id;
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -245,10 +254,13 @@ class _LdcReportScreenState extends State<LdcReportScreen> {
                               subtitle: 'Clear your filter or restore an updated .imbk2 backup.',
                             )
                           : ListView.builder(
+                              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                               padding: const EdgeInsets.only(bottom: AppSpacing.xl),
                               itemCount: _rows.length,
                               itemBuilder: (context, index) {
-                                return LdcRowCard(row: _rows[index]);
+                                return RepaintBoundary(
+                                  child: LdcRowCard(row: _rows[index]),
+                                );
                               },
                             ),
             ),

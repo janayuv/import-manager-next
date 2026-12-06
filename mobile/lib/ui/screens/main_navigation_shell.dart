@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../constants/app_design_system.dart';
 import 'upcoming_shipments_screen.dart';
 import 'etd_eta_tracker_screen.dart';
@@ -28,6 +29,7 @@ class _NavTarget {
 
 class _MainNavigationShellState extends State<MainNavigationShell> {
   int _currentIndex = 0;
+  final Set<int> _visitedTabs = <int>{0};
 
   static const List<_NavTarget> _destinations = [
     _NavTarget(
@@ -62,15 +64,28 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     ),
   ];
 
-  final List<Widget> _screens = const [
-    UpcomingShipmentsScreen(),
-    EtdEtaTrackerScreen(),
-    PartsDutyScreen(),
-    InvoiceSearchScreen(),
-    LdcReportScreen(),
-  ];
+  Widget _buildTabScreen(int index) {
+    if (!_visitedTabs.contains(index)) {
+      return const SizedBox.shrink();
+    }
+    switch (index) {
+      case 0:
+        return const UpcomingShipmentsScreen();
+      case 1:
+        return const EtdEtaTrackerScreen();
+      case 2:
+        return const PartsDutyScreen();
+      case 3:
+        return const InvoiceSearchScreen();
+      case 4:
+        return const LdcReportScreen();
+      default:
+        return const SizedBox.shrink();
+    }
+  }
 
   void _onSelectIndex(int index) {
+    HapticFeedback.selectionClick();
     if (index == 5) {
       Navigator.push(
         context,
@@ -78,7 +93,11 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
       );
       return;
     }
-    setState(() => _currentIndex = index);
+    if (_currentIndex == index) return;
+    setState(() {
+      _visitedTabs.add(index);
+      _currentIndex = index;
+    });
   }
 
   @override
@@ -89,7 +108,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         final isWideDesktop = constraints.maxWidth >= AppBreakpoints.desktop;
         final content = IndexedStack(
           index: _currentIndex,
-          children: _screens,
+          children: List<Widget>.generate(5, _buildTabScreen),
         );
 
         if (isTabletOrDesktop) {
@@ -100,7 +119,9 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
                   extended: isWideDesktop,
                   selectedIndex: _currentIndex,
                   onDestinationSelected: _onSelectIndex,
-                  labelType: isWideDesktop ? NavigationRailLabelType.none : NavigationRailLabelType.all,
+                  labelType: isWideDesktop
+                      ? NavigationRailLabelType.none
+                      : NavigationRailLabelType.all,
                   destinations: _destinations
                       .map(
                         (d) => NavigationRailDestination(

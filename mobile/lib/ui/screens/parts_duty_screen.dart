@@ -18,34 +18,56 @@ class PartsDutyScreen extends StatefulWidget {
 }
 
 class _PartsDutyScreenState extends State<PartsDutyScreen> {
+  static const int _pageSize = 50;
+
   List<ItemPart> _items = [];
   List<String> _categories = ['All'];
   String _selectedCategory = 'All';
   String _searchQuery = '';
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _errorMessage;
+  int _lastDataVersion = -1;
+  String _lastCompanyId = '';
   late final TextEditingController _searchController;
+  late final ScrollController _scrollController;
   Timer? _debounceTimer;
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    CompanyService.instance.addListener(_onCompanyChanged);
+    _scrollController = ScrollController()..addListener(_onScroll);
+    CompanyService.instance.addListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.addListener(_onDataSourceChanged);
     _initData();
   }
 
   @override
   void dispose() {
-    CompanyService.instance.removeListener(_onCompanyChanged);
+    CompanyService.instance.removeListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.removeListener(_onDataSourceChanged);
     _debounceTimer?.cancel();
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onCompanyChanged() {
-    if (mounted) {
+  void _onDataSourceChanged() {
+    if (!mounted) return;
+    final currentVer = DBHelper.instance.dataVersion.value;
+    final currentComp = CompanyService.instance.activeCompany.id;
+    if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
       _initData();
+    }
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 300) {
+      _loadMoreParts();
     }
   }
 
@@ -77,18 +99,24 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
   }
 
   Future<void> _loadParts() async {
+    _lastDataVersion = DBHelper.instance.dataVersion.value;
+    _lastCompanyId = CompanyService.instance.activeCompany.id;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _errorMessage = null;
     });
     try {
       final list = await DBHelper.instance.getItemsParts(
         search: _searchQuery,
         category: _selectedCategory,
+        limit: _pageSize,
+        offset: 0,
       );
       if (mounted) {
         setState(() {
           _items = list;
+          _hasMore = list.length >= _pageSize;
         });
       }
     } catch (e, st) {
@@ -100,6 +128,28 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadMoreParts() async {
+    setState(() => _loadingMore = true);
+    try {
+      final nextPage = await DBHelper.instance.getItemsParts(
+        search: _searchQuery,
+        category: _selectedCategory,
+        limit: _pageSize,
+        offset: _items.length,
+      );
+      if (mounted) {
+        setState(() {
+          _items.addAll(nextPage);
+          _hasMore = nextPage.length >= _pageSize;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading more parts: $e');
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -206,13 +256,23 @@ class _PartsDutyScreenState extends State<PartsDutyScreen> {
                               subtitle: 'Try selecting All categories or clearing the search.',
                             )
                           : ListView.builder(
+                              controller: _scrollController,
+                              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                               padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-                              itemCount: _items.length,
+                              itemCount: _items.length + (_loadingMore ? 1 : 0),
                               itemBuilder: (context, index) {
+                                if (index >= _items.length) {
+                                  return const Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  );
+                                }
                                 final item = _items[index];
-                                return PartDutyCard(
-                                  item: item,
-                                  onTap: () => DutyBreakdownDialog.show(context, item),
+                                return RepaintBoundary(
+                                  child: PartDutyCard(
+                                    item: item,
+                                    onTap: () => DutyBreakdownDialog.show(context, item),
+                                  ),
                                 );
                               },
                             ),

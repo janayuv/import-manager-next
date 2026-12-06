@@ -4,7 +4,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:import_manager_mobile/constants/app_design_system.dart';
 import 'package:import_manager_mobile/constants/app_theme.dart';
 import 'package:import_manager_mobile/main.dart';
+import 'package:import_manager_mobile/ui/screens/etd_eta_tracker_screen.dart';
+import 'package:import_manager_mobile/ui/screens/invoice_search_screen.dart';
+import 'package:import_manager_mobile/ui/screens/ldc_report_screen.dart';
 import 'package:import_manager_mobile/ui/screens/main_navigation_shell.dart';
+import 'package:import_manager_mobile/ui/screens/parts_duty_screen.dart';
+import 'package:import_manager_mobile/ui/screens/upcoming_shipments_screen.dart';
 import 'package:import_manager_mobile/ui/widgets/app_state_view.dart';
 import 'package:import_manager_mobile/ui/widgets/status_badge.dart';
 
@@ -107,5 +112,32 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
+  });
+
+  testWidgets('MainNavigationShell lazily mounts secondary tabs only when visited',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const MainNavigationShell(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.byType(UpcomingShipmentsScreen, skipOffstage: false), findsOneWidget);
+    expect(find.byType(EtdEtaTrackerScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(PartsDutyScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(InvoiceSearchScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(LdcReportScreen, skipOffstage: false), findsNothing);
+
+    await tester.tap(find.text('Parts & Duty'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.byType(PartsDutyScreen, skipOffstage: false), findsOneWidget);
+    expect(find.byType(LdcReportScreen, skipOffstage: false), findsNothing);
   });
 }

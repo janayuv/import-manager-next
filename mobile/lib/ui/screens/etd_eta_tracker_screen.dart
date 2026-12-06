@@ -17,33 +17,55 @@ class EtdEtaTrackerScreen extends StatefulWidget {
 }
 
 class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
+  static const int _pageSize = 50;
+
   List<Shipment> _shipments = [];
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _errorMessage;
   String _rangeFilter = 'all'; // all, week, 15days, delayed
   String _search = '';
+  int _lastDataVersion = -1;
+  String _lastCompanyId = '';
   late final TextEditingController _searchController;
+  late final ScrollController _scrollController;
   Timer? _debounceTimer;
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    CompanyService.instance.addListener(_onCompanyChanged);
+    _scrollController = ScrollController()..addListener(_onScroll);
+    CompanyService.instance.addListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.addListener(_onDataSourceChanged);
     _loadData();
   }
 
   @override
   void dispose() {
-    CompanyService.instance.removeListener(_onCompanyChanged);
+    CompanyService.instance.removeListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.removeListener(_onDataSourceChanged);
     _debounceTimer?.cancel();
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onCompanyChanged() {
-    if (mounted) {
+  void _onDataSourceChanged() {
+    if (!mounted) return;
+    final currentVer = DBHelper.instance.dataVersion.value;
+    final currentComp = CompanyService.instance.activeCompany.id;
+    if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
       _loadData();
+    }
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 300) {
+      _loadMore();
     }
   }
 
@@ -61,18 +83,24 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
   }
 
   Future<void> _loadData() async {
+    _lastDataVersion = DBHelper.instance.dataVersion.value;
+    _lastCompanyId = CompanyService.instance.activeCompany.id;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _errorMessage = null;
     });
     try {
       final list = await DBHelper.instance.getShipmentsWithEtdEta(
         rangeFilter: _rangeFilter,
         search: _search,
+        limit: _pageSize,
+        offset: 0,
       );
       if (mounted) {
         setState(() {
           _shipments = list;
+          _hasMore = list.length >= _pageSize;
         });
       }
     } catch (e, st) {
@@ -84,6 +112,28 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadMore() async {
+    setState(() => _loadingMore = true);
+    try {
+      final nextPage = await DBHelper.instance.getShipmentsWithEtdEta(
+        rangeFilter: _rangeFilter,
+        search: _search,
+        limit: _pageSize,
+        offset: _shipments.length,
+      );
+      if (mounted) {
+        setState(() {
+          _shipments.addAll(nextPage);
+          _hasMore = nextPage.length >= _pageSize;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading more ETD/ETA: $e');
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -162,11 +212,21 @@ class _EtdEtaTrackerScreenState extends State<EtdEtaTrackerScreen> {
                               subtitle: 'Try selecting All ETD/ETA or clearing the search filter.',
                             )
                           : ListView.builder(
+                              controller: _scrollController,
+                              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                               padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-                              itemCount: _shipments.length,
+                              itemCount: _shipments.length + (_loadingMore ? 1 : 0),
                               itemBuilder: (context, index) {
+                                if (index >= _shipments.length) {
+                                  return const Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  );
+                                }
                                 final item = _shipments[index];
-                                return _buildTimelineCard(item);
+                                return RepaintBoundary(
+                                  child: _buildTimelineCard(item),
+                                );
                               },
                             ),
             ),

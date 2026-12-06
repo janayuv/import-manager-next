@@ -18,12 +18,22 @@ class UpcomingShipmentsScreen extends StatefulWidget {
 }
 
 class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
+  static const int _pageSize = 50;
+
   List<Shipment> _shipments = [];
+  int _totalCount = 0;
+  int _inTransitCount = 0;
+  int _customsCount = 0;
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _errorMessage;
   String _searchQuery = '';
   String _selectedStatus = 'all';
+  int _lastDataVersion = -1;
+  String _lastCompanyId = '';
   late final TextEditingController _searchController;
+  late final ScrollController _scrollController;
   Timer? _debounceTimer;
 
   final List<Map<String, String>> _statusFilters = [
@@ -38,21 +48,36 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    CompanyService.instance.addListener(_onCompanyChanged);
+    _scrollController = ScrollController()..addListener(_onScroll);
+    CompanyService.instance.addListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.addListener(_onDataSourceChanged);
     _loadShipments();
   }
 
   @override
   void dispose() {
-    CompanyService.instance.removeListener(_onCompanyChanged);
+    CompanyService.instance.removeListener(_onDataSourceChanged);
+    DBHelper.instance.dataVersion.removeListener(_onDataSourceChanged);
     _debounceTimer?.cancel();
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onCompanyChanged() {
-    if (mounted) {
+  void _onDataSourceChanged() {
+    if (!mounted) return;
+    final currentVer = DBHelper.instance.dataVersion.value;
+    final currentComp = CompanyService.instance.activeCompany.id;
+    if (currentVer != _lastDataVersion || currentComp != _lastCompanyId) {
       _loadShipments();
+    }
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 300) {
+      _loadMoreShipments();
     }
   }
 
@@ -70,18 +95,35 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
   }
 
   Future<void> _loadShipments() async {
+    _lastDataVersion = DBHelper.instance.dataVersion.value;
+    _lastCompanyId = CompanyService.instance.activeCompany.id;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _errorMessage = null;
     });
     try {
-      final list = await DBHelper.instance.getUpcomingShipments(
-        search: _searchQuery,
-        statusFilter: _selectedStatus,
-      );
+      final results = await Future.wait([
+        DBHelper.instance.getUpcomingShipments(
+          search: _searchQuery,
+          statusFilter: _selectedStatus,
+          limit: _pageSize,
+          offset: 0,
+        ),
+        DBHelper.instance.getUpcomingShipmentCounts(
+          search: _searchQuery,
+          statusFilter: _selectedStatus,
+        ),
+      ]);
+      final list = results[0] as List<Shipment>;
+      final counts = results[1] as Map<String, int>;
       if (mounted) {
         setState(() {
           _shipments = list;
+          _totalCount = counts['total'] ?? list.length;
+          _inTransitCount = counts['inTransit'] ?? 0;
+          _customsCount = counts['customs'] ?? 0;
+          _hasMore = list.length >= _pageSize;
         });
       }
     } catch (e, st) {
@@ -96,11 +138,31 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
     }
   }
 
+  Future<void> _loadMoreShipments() async {
+    setState(() => _loadingMore = true);
+    try {
+      final nextPage = await DBHelper.instance.getUpcomingShipments(
+        search: _searchQuery,
+        statusFilter: _selectedStatus,
+        limit: _pageSize,
+        offset: _shipments.length,
+      );
+      if (mounted) {
+        setState(() {
+          _shipments.addAll(nextPage);
+          _hasMore = nextPage.length >= _pageSize;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading more shipments: $e');
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final sem = AppSemanticColors.of(context);
-    final inTransitCount = _shipments.where((s) => s.status.toLowerCase() == 'in-transit').length;
-    final customsCount = _shipments.where((s) => s.status.toLowerCase() == 'customs-clearance').length;
 
     return Scaffold(
       appBar: AppBar(
@@ -119,11 +181,11 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
               padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 6),
               child: Row(
                 children: [
-                  _buildCounterCard('Total Active', '${_shipments.length}', AppColors.accent),
+                  _buildCounterCard('Total Active', '$_totalCount', AppColors.accent),
                   const SizedBox(width: AppSpacing.sm),
-                  _buildCounterCard('In Transit', '$inTransitCount', sem.info),
+                  _buildCounterCard('In Transit', '$_inTransitCount', sem.info),
                   const SizedBox(width: AppSpacing.sm),
-                  _buildCounterCard('Customs', '$customsCount', AppColors.customsClearanceLight),
+                  _buildCounterCard('Customs', '$_customsCount', AppColors.customsClearanceLight),
                 ],
               ),
             ),
@@ -217,6 +279,8 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
                                 if (constraints.maxWidth >= AppBreakpoints.tablet) {
                                   final cols = constraints.maxWidth >= AppBreakpoints.desktop ? 3 : 2;
                                   return GridView.builder(
+                                    controller: _scrollController,
+                                    scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                                     padding: const EdgeInsets.fromLTRB(
                                       AppSpacing.sm,
                                       0,
@@ -232,21 +296,33 @@ class _UpcomingShipmentsScreenState extends State<UpcomingShipmentsScreen> {
                                     itemCount: _shipments.length,
                                     itemBuilder: (context, index) {
                                       final item = _shipments[index];
-                                      return ShipmentCard(
-                                        shipment: item,
-                                        onTap: () => ShipmentDetailSheet.show(context, item),
+                                      return RepaintBoundary(
+                                        child: ShipmentCard(
+                                          shipment: item,
+                                          onTap: () => ShipmentDetailSheet.show(context, item),
+                                        ),
                                       );
                                     },
                                   );
                                 }
                                 return ListView.builder(
+                                  controller: _scrollController,
+                                  scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                                   padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-                                  itemCount: _shipments.length,
+                                  itemCount: _shipments.length + (_loadingMore ? 1 : 0),
                                   itemBuilder: (context, index) {
+                                    if (index >= _shipments.length) {
+                                      return const Padding(
+                                        padding: EdgeInsets.all(16),
+                                        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                      );
+                                    }
                                     final item = _shipments[index];
-                                    return ShipmentCard(
-                                      shipment: item,
-                                      onTap: () => ShipmentDetailSheet.show(context, item),
+                                    return RepaintBoundary(
+                                      child: ShipmentCard(
+                                        shipment: item,
+                                        onTap: () => ShipmentDetailSheet.show(context, item),
+                                      ),
                                     );
                                   },
                                 );
