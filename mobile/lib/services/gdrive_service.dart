@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -5,6 +6,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/sync_status.dart';
 
 class GDriveService {
@@ -15,6 +17,10 @@ class GDriveService {
   static const String _clientSecretPrefKey = 'gdrive_client_secret';
   static const String _accountEmailPrefKey = 'gdrive_account_email';
 
+  static const String defaultBackupFolderName = 'ImportManagerBackups';
+  static const String defaultOAuthScopes =
+      'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email';
+
   // Only non-secret public OAuth client ID may be supplied at build time;
   // client secrets and refresh tokens must never be embedded into APKs.
   static const String defaultClientId =
@@ -23,12 +29,19 @@ class GDriveService {
   static const String defaultRefreshToken = '';
   static const String defaultAccountEmail = '';
 
+  final http.Client _httpClient;
   String? _accessToken;
   String? _refreshToken;
   int? _tokenExpiryEpochMs;
   String? _clientId;
   String? _clientSecret;
   String? _accountEmail;
+
+  HttpServer? _activeOAuthServer;
+  Completer<String>? _activeOAuthCompleter;
+
+  GDriveService({http.Client? httpClient})
+      : _httpClient = httpClient ?? http.Client();
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -56,21 +69,25 @@ class GDriveService {
         : (defaultAccountEmail.isNotEmpty ? defaultAccountEmail : null);
   }
 
-  String get effectiveRefreshToken => (_refreshToken != null && _refreshToken!.isNotEmpty)
-      ? _refreshToken!
-      : defaultRefreshToken;
+  String get effectiveRefreshToken =>
+      (_refreshToken != null && _refreshToken!.isNotEmpty)
+          ? _refreshToken!
+          : defaultRefreshToken;
 
-  String get effectiveClientId => (_clientId != null && _clientId!.isNotEmpty)
-      ? _clientId!
-      : defaultClientId;
+  String get effectiveClientId =>
+      (_clientId != null && _clientId!.isNotEmpty)
+          ? _clientId!
+          : defaultClientId;
 
-  String get effectiveClientSecret => (_clientSecret != null && _clientSecret!.isNotEmpty)
-      ? _clientSecret!
-      : defaultClientSecret;
+  String get effectiveClientSecret =>
+      (_clientSecret != null && _clientSecret!.isNotEmpty)
+          ? _clientSecret!
+          : defaultClientSecret;
 
-  String get effectiveAccountEmail => (_accountEmail != null && _accountEmail!.isNotEmpty)
-      ? _accountEmail!
-      : defaultAccountEmail;
+  String get effectiveAccountEmail =>
+      (_accountEmail != null && _accountEmail!.isNotEmpty)
+          ? _accountEmail!
+          : defaultAccountEmail;
 
   bool get hasOAuthCredentials =>
       effectiveRefreshToken.isNotEmpty && effectiveClientId.isNotEmpty;
@@ -78,7 +95,6 @@ class GDriveService {
   /// Returns true if the cached token is expired or will expire within 60 seconds
   bool get isTokenExpired {
     if (_tokenExpiryEpochMs == null) {
-      // If expiry is unknown and OAuth credentials exist, treat as expired so we get a fresh known token
       return hasOAuthCredentials;
     }
     return DateTime.now().millisecondsSinceEpoch >= (_tokenExpiryEpochMs! - 60000);
@@ -138,21 +154,28 @@ class GDriveService {
     return base64UrlEncode(bytes).replaceAll('=', '');
   }
 
+  static String _generateStateNonce() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
   /// Computes the S256 PKCE code challenge for [verifier].
   static Future<String> computeCodeChallengeS256(String verifier) async {
     final digest = await Sha256().hash(utf8.encode(verifier));
     return base64UrlEncode(digest.bytes).replaceAll('=', '');
   }
 
-  /// Builds a secretless Google OAuth 2.0 Authorization Code + PKCE URL.
+  /// Builds a Google OAuth 2.0 Authorization Code + PKCE URL.
   static Future<Uri> buildPkceAuthorizationUrl({
     required String clientId,
     required String redirectUri,
     required String codeVerifier,
-    String scope = 'https://www.googleapis.com/auth/drive.readonly',
+    String scope = defaultOAuthScopes,
+    String? state,
   }) async {
     final challenge = await computeCodeChallengeS256(codeVerifier);
-    return Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
+    final params = <String, String>{
       'client_id': clientId.trim(),
       'redirect_uri': redirectUri.trim(),
       'response_type': 'code',
@@ -161,30 +184,203 @@ class GDriveService {
       'code_challenge_method': 'S256',
       'access_type': 'offline',
       'prompt': 'consent',
-    });
+    };
+    if (state != null && state.isNotEmpty) {
+      params['state'] = state;
+    }
+    return Uri.https('accounts.google.com', '/o/oauth2/v2/auth', params);
   }
 
-  /// Exchanges an OAuth 2.0 authorization code using PKCE (no client secret required).
+  /// Cancels any active loopback OAuth browser sign-in flow and closes the local listener.
+  Future<void> cancelSignIn() async {
+    final completer = _activeOAuthCompleter;
+    _activeOAuthCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(Exception('Google sign-in was cancelled.'));
+    }
+    final srv = _activeOAuthServer;
+    _activeOAuthServer = null;
+    if (srv != null) {
+      try {
+        await srv.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  /// Launches the external browser for Google OAuth2 + PKCE loopback authorization and returns the signed-in email.
+  Future<String> signInWithBrowser({
+    required String clientId,
+    String clientSecret = '',
+    Duration timeout = const Duration(minutes: 2),
+    Future<void> Function(Uri authUri)? urlOpener,
+  }) async {
+    final trimmedClientId = clientId.trim();
+    final trimmedSecret = clientSecret.trim();
+    if (trimmedClientId.isEmpty) {
+      throw Exception('Google OAuth Client ID is required before signing in.');
+    }
+
+    await cancelSignIn();
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _activeOAuthServer = server;
+    final completer = Completer<String>();
+    _activeOAuthCompleter = completer;
+
+    final redirectUri = 'http://127.0.0.1:${server.port}/callback';
+    final state = _generateStateNonce();
+    final verifier = generateCodeVerifier();
+
+    server.listen((HttpRequest request) async {
+      if (request.uri.path != '/callback') {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+
+      final params = request.uri.queryParameters;
+      final error = params['error'];
+      final returnedState = params['state'] ?? '';
+      final code = params['code'] ?? '';
+
+      request.response.headers.contentType = ContentType.html;
+
+      if (error != null && error.isNotEmpty) {
+        request.response.statusCode = HttpStatus.badRequest;
+        request.response.write(_oauthResultHtml(
+          title: 'Google Sign-In Declined',
+          message: 'Google returned error: $error. You can close this tab and try again.',
+          isError: true,
+        ));
+        await request.response.close();
+        if (!completer.isCompleted) {
+          completer.completeError(Exception('Google sign-in failed: $error'));
+        }
+        return;
+      }
+
+      if (returnedState != state || code.isEmpty) {
+        request.response.statusCode = HttpStatus.badRequest;
+        request.response.write(_oauthResultHtml(
+          title: 'Invalid OAuth Callback',
+          message: 'State validation failed or authorization code is missing. Please retry.',
+          isError: true,
+        ));
+        await request.response.close();
+        if (!completer.isCompleted) {
+          completer.completeError(
+            Exception('Google OAuth state mismatch or missing authorization code.'),
+          );
+        }
+        return;
+      }
+
+      request.response.statusCode = HttpStatus.ok;
+      request.response.write(_oauthResultHtml(
+        title: 'Connected to Import Tracker',
+        message: 'Google Drive authorization succeeded. You may close this browser tab and return to the app.',
+        isError: false,
+      ));
+      await request.response.close();
+      if (!completer.isCompleted) {
+        completer.complete(code);
+      }
+    });
+
+    try {
+      final authUri = await buildPkceAuthorizationUrl(
+        clientId: trimmedClientId,
+        redirectUri: redirectUri,
+        codeVerifier: verifier,
+        state: state,
+      );
+
+      if (urlOpener != null) {
+        await urlOpener(authUri);
+      } else {
+        final launched = await launchUrl(
+          authUri,
+          mode: LaunchMode.externalApplication,
+        );
+        if (!launched) {
+          throw Exception('Could not open browser for Google sign-in.');
+        }
+      }
+
+      final code = await completer.future.timeout(
+        timeout,
+        onTimeout: () => throw Exception(
+          'Google sign-in timed out. Please complete sign-in in your browser and try again.',
+        ),
+      );
+
+      await exchangeAuthCodeWithPkce(
+        clientId: trimmedClientId,
+        clientSecret: trimmedSecret,
+        code: code,
+        redirectUri: redirectUri,
+        codeVerifier: verifier,
+      );
+
+      return effectiveAccountEmail;
+    } finally {
+      if (_activeOAuthCompleter == completer) {
+        _activeOAuthCompleter = null;
+      }
+      if (_activeOAuthServer == server) {
+        _activeOAuthServer = null;
+      }
+      try {
+        await server.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  static String _oauthResultHtml({
+    required String title,
+    required String message,
+    required bool isError,
+  }) {
+    final accent = isError ? '#EF4444' : '#10B981';
+    return '''<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>$title</title></head>
+<body style="font-family:sans-serif;background:#0F172A;color:#F8FAFC;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+  <div style="max-width:420px;background:#1E293B;border:1px solid #334155;border-radius:14px;padding:24px;text-align:center;">
+    <h2 style="color:$accent;margin-top:0;">$title</h2>
+    <p style="color:#CBD5E1;line-height:1.5;">$message</p>
+  </div>
+</body>
+</html>''';
+  }
+
+  /// Exchanges an OAuth 2.0 authorization code using PKCE (and optional clientSecret for Desktop OAuth clients).
   Future<void> exchangeAuthCodeWithPkce({
     required String clientId,
+    String clientSecret = '',
     required String code,
     required String redirectUri,
     required String codeVerifier,
     String? email,
   }) async {
-    final response = await http.post(
+    final body = <String, String>{
+      'client_id': clientId.trim(),
+      'code': code.trim(),
+      'redirect_uri': redirectUri.trim(),
+      'code_verifier': codeVerifier,
+      'grant_type': 'authorization_code',
+    };
+    if (clientSecret.trim().isNotEmpty) {
+      body['client_secret'] = clientSecret.trim();
+    }
+
+    final response = await _httpClient.post(
       Uri.parse('https://oauth2.googleapis.com/token'),
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: {
-        'client_id': clientId.trim(),
-        'code': code.trim(),
-        'redirect_uri': redirectUri.trim(),
-        'code_verifier': codeVerifier,
-        'grant_type': 'authorization_code',
-      },
+      body: body,
     );
     if (response.statusCode != 200) {
-      throw Exception('OAuth PKCE exchange failed (${response.statusCode}): ${response.body}');
+      throw Exception('OAuth token exchange failed (${response.statusCode}): ${response.body}');
     }
     final data = json.decode(response.body) as Map<String, dynamic>;
     final accessToken = data['access_token'] as String?;
@@ -193,7 +389,17 @@ class GDriveService {
     if (accessToken == null || accessToken.isEmpty) {
       throw Exception('No access_token returned by Google OAuth server');
     }
-    await setClientCredentials(clientId: clientId, email: email);
+
+    String? resolvedEmail = email;
+    if (resolvedEmail == null || resolvedEmail.trim().isEmpty) {
+      resolvedEmail = await _fetchUserEmail(accessToken);
+    }
+
+    await setClientCredentials(
+      clientId: clientId,
+      clientSecret: clientSecret,
+      email: resolvedEmail,
+    );
     if (refreshToken != null && refreshToken.isNotEmpty) {
       await setRefreshToken(refreshToken);
     }
@@ -201,8 +407,22 @@ class GDriveService {
     await setAccessToken(accessToken, expiryMs: expiryMs);
   }
 
+  Future<String?> _fetchUserEmail(String accessToken) async {
+    try {
+      final res = await _httpClient.get(
+        Uri.parse('https://www.googleapis.com/oauth2/v2/userinfo'),
+        headers: {HttpHeaders.authorizationHeader: 'Bearer $accessToken'},
+      ).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body) as Map<String, dynamic>;
+        final e = data['email']?.toString().trim();
+        if (e != null && e.isNotEmpty) return e;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Ensures a valid, unexpired Google Drive access token is available.
-  /// Automatically calls refreshAccessToken() whenever the token is missing or expired.
   Future<String> ensureValidAccessToken() async {
     if (_accessToken != null && _accessToken!.isNotEmpty && !isTokenExpired) {
       return _accessToken!;
@@ -214,7 +434,7 @@ class GDriveService {
       return _accessToken!;
     }
     throw Exception(
-      'OAuth credentials not configured. Please tap "Pick Backup File" or configure Google Drive credentials.',
+      'Google Drive is not connected yet. Open Connection Settings and tap "Sign in with Google".',
     );
   }
 
@@ -236,7 +456,7 @@ class GDriveService {
 
     if (rToken.isEmpty || cId.isEmpty) {
       throw Exception(
-        'OAuth credentials not configured. Please sign in or configure a Google OAuth Client ID.',
+        'OAuth credentials not configured. Please tap "Sign in with Google" in Connection Settings.',
       );
     }
 
@@ -250,7 +470,7 @@ class GDriveService {
     }
 
     final url = Uri.parse('https://oauth2.googleapis.com/token');
-    final response = await http.post(
+    final response = await _httpClient.post(
       url,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -300,77 +520,108 @@ class GDriveService {
     await init();
   }
 
-  /// Lists backups from Google Drive matching import_manager*.imbk2
-  Future<List<DriveBackupFile>> listBackups() async {
+  Future<http.Response> _driveGetWithAutoRefresh(Uri url) async {
     await ensureValidAccessToken();
-
-    final query = "name contains 'import_manager' and mimeType != 'application/vnd.google-apps.folder' and trashed = false";
-    final url = Uri.parse(
-      'https://www.googleapis.com/drive/v3/files?q=${Uri.encodeComponent(query)}&fields=files(id,name,size,modifiedTime)&orderBy=modifiedTime desc&pageSize=20',
-    );
-
-    var res = await http.get(
+    var res = await _httpClient.get(
       url,
-      headers: {
-        HttpHeaders.authorizationHeader: 'Bearer $_accessToken',
-      },
+      headers: {HttpHeaders.authorizationHeader: 'Bearer $_accessToken'},
     );
-
-    // If token expired (401), auto-refresh and retry once
     if (res.statusCode == 401 && hasOAuthCredentials) {
       await refreshAccessToken();
-      res = await http.get(
+      res = await _httpClient.get(
         url,
-        headers: {
-          HttpHeaders.authorizationHeader: 'Bearer $_accessToken',
-        },
+        headers: {HttpHeaders.authorizationHeader: 'Bearer $_accessToken'},
       );
     }
-
-    if (res.statusCode == 403) {
-      throw Exception(
-        'Google Drive Error 403 (Permission Denied): Google Drive API is not enabled in Google Cloud Console for project 874914396315. '
-        'Please switch to the "Email & Password Connect" option to sync directly with Desktop, or enable Google Drive API in Google Cloud Console.',
-      );
-    }
-    if (res.statusCode == 401) {
-      throw Exception('Google Drive authorization expired (401). Please verify credentials or switch to Email & Password connect.');
+    if (res.statusCode == 403 || res.statusCode == 401) {
+      throw Exception(_formatDriveHttpError(res.statusCode, res.body));
     }
     if (res.statusCode != 200) {
-      throw Exception('Failed to list Drive files: ${res.statusCode} ${res.body}');
+      throw Exception('Google Drive request failed (${res.statusCode}): ${res.body}');
+    }
+    return res;
+  }
+
+  String _formatDriveHttpError(int statusCode, String body) {
+    final lower = body.toLowerCase();
+    if (statusCode == 403) {
+      if (lower.contains('access_token_scope_insufficient') ||
+          lower.contains('insufficientpermissions')) {
+        return 'Google Drive permission missing (403). Please disconnect and sign in again, granting Google Drive read access.';
+      }
+      if (lower.contains('has not been used') || lower.contains('disabled')) {
+        return 'Google Drive API is not enabled (403) in your Google Cloud Console project. Enable Google Drive API and retry.';
+      }
+      return 'Google Drive access denied (403). Verify Google Drive API is enabled and re-authenticate.';
+    }
+    if (lower.contains('invalid_grant')) {
+      return 'Google session expired or revoked (401). Please sign in again.';
+    }
+    return 'Google Drive authorization expired (401). Please sign in again.';
+  }
+
+  static bool _isSupportedBackupFileName(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.imbk2') ||
+        lower.endsWith('.imbk1') ||
+        lower.endsWith('.imbk') ||
+        lower.endsWith('.db') ||
+        lower.endsWith('.sqlite');
+  }
+
+  Future<String?> _findBackupFolderId() async {
+    const query =
+        "mimeType = 'application/vnd.google-apps.folder' and name = '$defaultBackupFolderName' and trashed = false";
+    final url = Uri.parse(
+      'https://www.googleapis.com/drive/v3/files?q=${Uri.encodeComponent(query)}&fields=files(id,name)&pageSize=5',
+    );
+    final res = await _driveGetWithAutoRefresh(url);
+    final data = json.decode(res.body) as Map<String, dynamic>;
+    final files = data['files'] as List? ?? [];
+    if (files.isEmpty) return null;
+    return (files.first as Map)['id']?.toString();
+  }
+
+  /// Lists backups from Google Drive, prioritizing PC's ImportManagerBackups folder with Drive-wide fallback.
+  Future<List<DriveBackupFile>> listBackups() async {
+    final folderId = await _findBackupFolderId();
+    if (folderId != null && folderId.isNotEmpty) {
+      final folderQuery =
+          "'$folderId' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false";
+      final folderUrl = Uri.parse(
+        'https://www.googleapis.com/drive/v3/files?q=${Uri.encodeComponent(folderQuery)}&fields=files(id,name,size,modifiedTime)&orderBy=modifiedTime desc&pageSize=50',
+      );
+      final res = await _driveGetWithAutoRefresh(folderUrl);
+      final data = json.decode(res.body) as Map<String, dynamic>;
+      final filesList = (data['files'] as List? ?? [])
+          .map((e) => DriveBackupFile.fromMap(e as Map<String, dynamic>))
+          .where((f) => _isSupportedBackupFileName(f.name))
+          .toList();
+      if (filesList.isNotEmpty) {
+        return filesList;
+      }
     }
 
-    final data = json.decode(res.body);
-    final filesList = data['files'] as List? ?? [];
-    return filesList.map((e) => DriveBackupFile.fromMap(e)).toList();
+    const fallbackQuery =
+        "(name contains 'import_manager' or name contains '.imbk2' or name contains '.imbk1') and mimeType != 'application/vnd.google-apps.folder' and trashed = false";
+    final url = Uri.parse(
+      'https://www.googleapis.com/drive/v3/files?q=${Uri.encodeComponent(fallbackQuery)}&fields=files(id,name,size,modifiedTime)&orderBy=modifiedTime desc&pageSize=30',
+    );
+    final res = await _driveGetWithAutoRefresh(url);
+    final data = json.decode(res.body) as Map<String, dynamic>;
+    final filesList = (data['files'] as List? ?? [])
+        .map((e) => DriveBackupFile.fromMap(e as Map<String, dynamic>))
+        .where((f) => _isSupportedBackupFileName(f.name))
+        .toList();
+    return filesList;
   }
 
   /// Downloads backup file payload bytes from Google Drive
   Future<Uint8List> downloadBackupFile(String fileId) async {
-    await ensureValidAccessToken();
-
-    final url = Uri.parse('https://www.googleapis.com/drive/v3/files/$fileId?alt=media');
-    var res = await http.get(
-      url,
-      headers: {
-        HttpHeaders.authorizationHeader: 'Bearer $_accessToken',
-      },
+    final url = Uri.parse(
+      'https://www.googleapis.com/drive/v3/files/$fileId?alt=media',
     );
-
-    if (res.statusCode == 401 && hasOAuthCredentials) {
-      await refreshAccessToken();
-      res = await http.get(
-        url,
-        headers: {
-          HttpHeaders.authorizationHeader: 'Bearer $_accessToken',
-        },
-      );
-    }
-
-    if (res.statusCode != 200) {
-      throw Exception('Failed to download file from Drive: ${res.statusCode}');
-    }
-
+    final res = await _driveGetWithAutoRefresh(url);
     return res.bodyBytes;
   }
 }
