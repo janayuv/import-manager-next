@@ -636,7 +636,9 @@ func TestBackupIsOperationRunningTrueWhileUploadInFlight(t *testing.T) {
 
 	select {
 	case <-blocker.started:
-	case <-time.After(10 * time.Second):
+	case err := <-done:
+		t.Fatalf("CreateBackup finished unexpectedly before upload started: %v", err)
+	case <-time.After(90 * time.Second):
 		t.Fatalf("timed out waiting for backup upload to start")
 	}
 

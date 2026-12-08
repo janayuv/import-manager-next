@@ -666,7 +666,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /\+ New Shipment/i })[0]!);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Invoice Number/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Invoice Number/i)).toBeEnabled();
     });
 
     fireEvent.change(screen.getByLabelText(/Supplier/i), { target: { value: 'SUP-001' } });
@@ -700,7 +700,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     vi.mocked(shipmentWizardService.saveStepBLAWB).mockResolvedValueOnce(step2State);
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
-    await waitFor(() => expect(screen.getByLabelText(/BL \/ AWB Number/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText(/BL \/ AWB Number/i)).toBeEnabled());
 
     fireEvent.change(screen.getByLabelText(/BL \/ AWB Number/i), { target: { value: 'MAEU123456' } });
     fireEvent.change(screen.getByLabelText(/BL \/ AWB Date/i), { target: { value: '2026-11-15' } });
@@ -762,7 +762,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     vi.mocked(shipmentWizardService.unlinkBOE).mockResolvedValueOnce(buildWizardStateSHP001());
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
-    await waitFor(() => expect(screen.getByLabelText(/BE Number/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText(/BE Number/i)).toBeEnabled());
 
     // Step 3 MUST NOT have duplicate CHA Name / First Copy Date or Step 4 duty calc fields
     expect(screen.queryByLabelText(/CHA Name/i)).not.toBeInTheDocument();
@@ -848,7 +848,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     vi.mocked(shipmentWizardService.saveStepBOEFinalCopy).mockResolvedValueOnce(step4State);
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
-    await waitFor(() => expect(screen.getByLabelText(/OOC Date/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText(/OOC Date/i)).toBeEnabled());
     expect(screen.queryByLabelText(/Final Copy Date/i)).not.toBeInTheDocument();
 
     // Final Copy & OOC upload + save (syncs finalCopyDate with oocDate)
