@@ -79,7 +79,11 @@ func (s *Scheduler) Start() {
 	s.running = true
 
 	// Immediate startup catch-up execution (e.g. computer was switched off)
-	go s.RunOnce()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.RunOnce(ctx)
+	}()
 
 	s.wg.Add(1)
 	go func() {
@@ -92,39 +96,54 @@ func (s *Scheduler) Start() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.RunOnce()
+				s.RunOnce(ctx)
 			}
 		}
 	}()
 }
 
-// RunOnce executes one scheduler cycle if RestoreControl is not locked.
-func (s *Scheduler) RunOnce() {
+// RunOnce executes one scheduler cycle if RestoreControl is not locked, deriving all job timeouts from ctx.
+func (s *Scheduler) RunOnce(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if s.restoreCtrl != nil && s.restoreCtrl.IsRestoring() {
 		return
 	}
 	if s.workflowSvc != nil {
 		_ = s.workflowSvc.RunDailyOperationsTick("scheduler")
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	if s.backupRunner != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		_, _ = s.backupRunner.CheckAndRunDueSchedules(ctx)
+		jobCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		_, _ = s.backupRunner.CheckAndRunDueSchedules(jobCtx)
+		cancel()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	s.mu.Lock()
 	rr := s.recycleRunner
 	s.mu.Unlock()
 	if rr != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		_ = rr.RunScheduledRetentionPurge(ctx)
+		jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		_ = rr.RunScheduledRetentionPurge(jobCtx)
+		cancel()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	s.mu.Lock()
 	gr := s.gmailRunner
 	s.mu.Unlock()
 	if gr != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		_ = gr.RunScheduledSync(ctx)
+		jobCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		_ = gr.RunScheduledSync(jobCtx)
 		cancel()
 	}
 }

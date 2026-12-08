@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
@@ -66,10 +67,16 @@ type Service struct {
 	APIBaseURL  string
 	RedirectURI string
 
-	mu           sync.Mutex
-	pendingState string
-	oauthSrv     *http.Server
-	oauthLn      net.Listener
+	mu            sync.Mutex
+	pendingState  string
+	oauthSrv      *http.Server
+	oauthLn       net.Listener
+	activeUploads atomic.Int32
+}
+
+// IsUploadRunning returns true while a Google Drive backup upload is in progress.
+func (s *Service) IsUploadRunning() bool {
+	return s.activeUploads.Load() > 0
 }
 
 // NewService creates a Google Drive sync service.
@@ -655,6 +662,9 @@ func (s *Service) UploadScheduledBackup(ctx context.Context, actor, localFilePat
 }
 
 func (s *Service) uploadBackupInternal(ctx context.Context, actor, localFilePath string) (models.GoogleDriveRemoteFile, error) {
+	s.activeUploads.Add(1)
+	defer s.activeUploads.Add(-1)
+
 	tok, err := s.ensureValidAccessToken(ctx)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err

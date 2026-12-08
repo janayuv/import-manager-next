@@ -12,6 +12,7 @@ export class AuthSetupStatus {
     "needsSetup": boolean;
     "adminUsername"?: string;
     "recoveryMode": boolean;
+    "totpEnabled": boolean;
 
     /** Creates a new AuthSetupStatus instance. */
     constructor($$source: Partial<AuthSetupStatus> = {}) {
@@ -20,6 +21,9 @@ export class AuthSetupStatus {
         }
         if (!("recoveryMode" in $$source)) {
             this["recoveryMode"] = false;
+        }
+        if (!("totpEnabled" in $$source)) {
+            this["totpEnabled"] = false;
         }
 
         Object.assign(this, $$source);
@@ -31,6 +35,42 @@ export class AuthSetupStatus {
     static createFrom($$source: any = {}): AuthSetupStatus {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new AuthSetupStatus($$parsedSource as Partial<AuthSetupStatus>);
+    }
+}
+
+/**
+ * LabeledLockoutStatus pairs a lockout record with a human-readable scope label for Security Center.
+ */
+export class LabeledLockoutStatus {
+    "scope": string;
+    "label": string;
+    "status": LockoutStatus;
+
+    /** Creates a new LabeledLockoutStatus instance. */
+    constructor($$source: Partial<LabeledLockoutStatus> = {}) {
+        if (!("scope" in $$source)) {
+            this["scope"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = (new LockoutStatus());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LabeledLockoutStatus instance from a string or object.
+     */
+    static createFrom($$source: any = {}): LabeledLockoutStatus {
+        const $$createField2_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("status" in $$parsedSource) {
+            $$parsedSource["status"] = $$createField2_0($$parsedSource["status"]);
+        }
+        return new LabeledLockoutStatus($$parsedSource as Partial<LabeledLockoutStatus>);
     }
 }
 
@@ -114,7 +154,7 @@ export class RoleMatrixRow {
      * Creates a new RoleMatrixRow instance from a string or object.
      */
     static createFrom($$source: any = {}): RoleMatrixRow {
-        const $$createField1_0 = $$createType0;
+        const $$createField1_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("permissions" in $$parsedSource) {
             $$parsedSource["permissions"] = $$createField1_0($$parsedSource["permissions"]);
@@ -129,6 +169,7 @@ export class RoleMatrixRow {
 export class SecurityDashboardMetrics {
     "activeSessions": number;
     "lockedAccounts": number;
+    "resetLockedAccounts": number;
     "failedLogins24h": number;
     "totalUsersWithRoles": number;
     "policyVersion": number;
@@ -140,6 +181,9 @@ export class SecurityDashboardMetrics {
         }
         if (!("lockedAccounts" in $$source)) {
             this["lockedAccounts"] = 0;
+        }
+        if (!("resetLockedAccounts" in $$source)) {
+            this["resetLockedAccounts"] = 0;
         }
         if (!("failedLogins24h" in $$source)) {
             this["failedLogins24h"] = 0;
@@ -290,12 +334,73 @@ export class SessionInfo {
      * Creates a new SessionInfo instance from a string or object.
      */
     static createFrom($$source: any = {}): SessionInfo {
-        const $$createField4_0 = $$createType0;
+        const $$createField4_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("permissions" in $$parsedSource) {
             $$parsedSource["permissions"] = $$createField4_0($$parsedSource["permissions"]);
         }
         return new SessionInfo($$parsedSource as Partial<SessionInfo>);
+    }
+}
+
+/**
+ * TOTPSetupBeginResult carries the newly generated secret and otpauth URI for offline QR enrollment.
+ */
+export class TOTPSetupBeginResult {
+    "secret": string;
+    "otpauthUrl": string;
+    "expiresAt": string;
+
+    /** Creates a new TOTPSetupBeginResult instance. */
+    constructor($$source: Partial<TOTPSetupBeginResult> = {}) {
+        if (!("secret" in $$source)) {
+            this["secret"] = "";
+        }
+        if (!("otpauthUrl" in $$source)) {
+            this["otpauthUrl"] = "";
+        }
+        if (!("expiresAt" in $$source)) {
+            this["expiresAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TOTPSetupBeginResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TOTPSetupBeginResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TOTPSetupBeginResult($$parsedSource as Partial<TOTPSetupBeginResult>);
+    }
+}
+
+/**
+ * TOTPStatus describes whether Google Authenticator recovery is active and how many backup codes remain.
+ */
+export class TOTPStatus {
+    "enabled": boolean;
+    "confirmedAt"?: string;
+    "remainingRecoveryCodes": number;
+
+    /** Creates a new TOTPStatus instance. */
+    constructor($$source: Partial<TOTPStatus> = {}) {
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("remainingRecoveryCodes" in $$source)) {
+            this["remainingRecoveryCodes"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TOTPStatus instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TOTPStatus {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TOTPStatus($$parsedSource as Partial<TOTPStatus>);
     }
 }
 
@@ -343,4 +448,5 @@ export class UserRoleRow {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
+const $$createType0 = LockoutStatus.createFrom;
+const $$createType1 = $Create.Array($Create.Any);

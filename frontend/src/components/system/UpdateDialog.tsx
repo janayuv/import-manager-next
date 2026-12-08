@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
   Download,
@@ -19,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useOptionalUnsavedChanges } from '@/contexts/UnsavedChangesContext';
 import {
   applyUpdate,
   checkForUpdate,
@@ -34,8 +36,13 @@ interface UpdateDialogProps {
 }
 
 export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
+  const unsaved = useOptionalUnsavedChanges();
+  const hasUnsavedChanges = unsaved?.hasUnsavedChanges ?? false;
+  const dirtySources = unsaved?.dirtySources ?? [];
+
   const [checking, setChecking] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
+  const [installing, setInstalling] = React.useState(false);
   const [downloadedPath, setDownloadedPath] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<UpdateCheckResult | null>(null);
   const [currentVer, setCurrentVer] = React.useState('1.0.0');
@@ -77,33 +84,32 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
     }
   }, [open, result, checking, handleCheck]);
 
-  const handleDownloadAndInstall = async () => {
+  const handleDownloadOnly = async () => {
     if (!result?.downloadURL) return;
-
-    // If already downloaded, launch it directly
-    if (downloadedPath) {
-      try {
-        await applyUpdate(downloadedPath);
-        toast.success('Update installer launched. Follow the installer prompts to complete update.');
-        onOpenChange(false);
-      } catch (err) {
-        toast.error(`Failed to launch installer: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      return;
-    }
-
     setDownloading(true);
     try {
       toast.info(`Downloading update from GitHub (${result.assetName})...`);
       const filePath = await downloadUpdate(result.downloadURL, result.assetName);
       setDownloadedPath(filePath);
-      toast.success('Download completed successfully! Launching installer...');
-      await applyUpdate(filePath);
-      onOpenChange(false);
+      toast.success('Update downloaded and verified. Click "Install now" when ready.');
     } catch (err) {
       toast.error(`Download error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleInstallNow = async () => {
+    if (!downloadedPath) return;
+    setInstalling(true);
+    try {
+      await applyUpdate(downloadedPath);
+      toast.success('Safety backup created and installer launched. Closing Import Manager...');
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(`Failed to launch installer: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setInstalling(false);
     }
   };
 
@@ -122,8 +128,15 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
     return `${mb.toFixed(1)} MB`;
   };
 
+  const busy = checking || downloading || installing;
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!installing) onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <div className="flex items-center gap-2">
@@ -153,6 +166,18 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
               </p>
             </div>
           </div>
+
+          {hasUnsavedChanges && result?.updateAvailable && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-semibold">Unsaved changes in {dirtySources.join(', ')}</p>
+                <p className="mt-0.5">
+                  Save your wizard inputs before installing. Import Manager will close automatically when you install the update.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Status Alert / Information */}
           {checking ? (
@@ -184,12 +209,19 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
                 </div>
               )}
 
-              {downloadedPath && (
-                <div className="flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-800 dark:text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>Update downloaded and ready to install.</span>
+              {installing ? (
+                <div className="flex items-center gap-2 rounded border border-primary/30 bg-primary/5 p-2.5 text-xs text-foreground">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                  <span>Creating safety backup &amp; launching installer...</span>
                 </div>
-              )}
+              ) : downloadedPath ? (
+                <div className="flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    Update downloaded and verified. Installing will create a quick safety backup, close Import Manager, and launch the installer.
+                  </span>
+                </div>
+              ) : null}
             </div>
           ) : result && !result.error ? (
             <div className="flex flex-col items-center justify-center py-5 text-center">
@@ -236,7 +268,7 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
               type="button"
               variant="outline"
               size="sm"
-              disabled={checking || downloading}
+              disabled={busy}
               onClick={() => void handleCheck()}
               className="gap-1.5"
             >
@@ -245,30 +277,47 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
             </Button>
 
             {result?.updateAvailable && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={downloading}
-                onClick={() => void handleDownloadAndInstall()}
-                className="gap-1.5"
-              >
-                {downloading ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Downloading...
-                  </>
-                ) : downloadedPath ? (
-                  <>
-                    <ArrowUpCircle className="h-3.5 w-3.5" />
-                    Install Now
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-3.5 w-3.5" />
-                    Update from GitHub
-                  </>
-                )}
-              </Button>
+              downloadedPath ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void handleInstallNow()}
+                  className="gap-1.5"
+                >
+                  {installing ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Installing...
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpCircle className="h-3.5 w-3.5" />
+                      Install now — Import Manager will close
+                    </>
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void handleDownloadOnly()}
+                  className="gap-1.5"
+                >
+                  {downloading ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Downloading...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      Download Update
+                    </>
+                  )}
+                </Button>
+              )
             )}
           </div>
         </DialogFooter>

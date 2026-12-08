@@ -379,6 +379,7 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 'sess-1',
@@ -620,6 +621,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 'sess-1',

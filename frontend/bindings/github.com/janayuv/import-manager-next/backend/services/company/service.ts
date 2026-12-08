@@ -51,6 +51,13 @@ export function GetActiveID(): $CancellablePromise<string> {
 }
 
 /**
+ * IsSwitching returns true while a company database switch is in progress.
+ */
+export function IsSwitching(): $CancellablePromise<boolean> {
+    return $Call.ByID(2180554541);
+}
+
+/**
  * ListCompanies returns all registered companies with their details.
  */
 export function ListCompanies(): $CancellablePromise<models$0.Company[]> {

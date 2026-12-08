@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/app/config"
@@ -83,6 +84,12 @@ type Service struct {
 	verifiedFiles     map[string]string
 	allowedTestHosts  map[string]bool
 	skipLaunchInTest  bool
+	busyCheck         func() error
+	preUpdateBackup   func(ctx context.Context) error
+	quitFunc          func()
+	quitDelay         time.Duration
+	launchHook        func(cmd string, args []string)
+	applying          atomic.Bool
 }
 
 // NewService constructs an update service with standard defaults.
@@ -102,6 +109,7 @@ func NewService(cfg config.Config, sec *security.Service, auditSvc *audit.Servic
 		expectedChecksums: make(map[string]string),
 		verifiedFiles:     make(map[string]string),
 		allowedTestHosts:  make(map[string]bool),
+		quitDelay:         250 * time.Millisecond,
 	}
 	svc.httpClient = &http.Client{
 		Timeout: DefaultTimeout,
@@ -134,6 +142,27 @@ func (s *Service) SetRepository(repo string) {
 	if strings.TrimSpace(repo) != "" {
 		s.repo = strings.TrimSpace(repo)
 	}
+}
+
+// SetBusyCheck registers a guard checked before creating a pre-update backup or quitting.
+func (s *Service) SetBusyCheck(fn func() error) {
+	s.mu.Lock()
+	s.busyCheck = fn
+	s.mu.Unlock()
+}
+
+// SetPreUpdateBackup registers the snapshot callback executed prior to launching an update installer.
+func (s *Service) SetPreUpdateBackup(fn func(ctx context.Context) error) {
+	s.mu.Lock()
+	s.preUpdateBackup = fn
+	s.mu.Unlock()
+}
+
+// SetQuitFunc registers the application shutdown callback triggered after launching the installer.
+func (s *Service) SetQuitFunc(fn func()) {
+	s.mu.Lock()
+	s.quitFunc = fn
+	s.mu.Unlock()
 }
 
 // validateGitHubURL accepts only HTTPS release-asset URLs of the configured repository
@@ -439,6 +468,16 @@ func VerifySHA256(filePath, expectedHex string) error {
 // ApplyUpdate launches the downloaded installer executable in background after verifying admin permission,
 // path containment inside the updates directory, and SHA-256 integrity.
 func (s *Service) ApplyUpdate(installerPath string) error {
+	if !s.applying.CompareAndSwap(false, true) {
+		return errors.New("update installation is already in progress")
+	}
+	keepApplyingLocked := false
+	defer func() {
+		if !keepApplyingLocked {
+			s.applying.Store(false)
+		}
+	}()
+
 	if s.sec != nil {
 		if _, err := s.sec.RequirePermission(security.PermAdminSystemTools); err != nil {
 			return err
@@ -461,8 +500,8 @@ func (s *Service) ApplyUpdate(installerPath string) error {
 	}
 
 	ext := strings.ToLower(filepath.Ext(cleanPath))
-	if ext != ".exe" && ext != ".msi" {
-		return fmt.Errorf("invalid installer file extension %q (expected .exe or .msi)", ext)
+	if ext != ".exe" {
+		return fmt.Errorf("invalid installer file extension %q (expected .exe)", ext)
 	}
 
 	s.mu.Lock()
@@ -471,6 +510,11 @@ func (s *Service) ApplyUpdate(installerPath string) error {
 		expectedHex = s.expectedChecksums[filepath.Base(cleanPath)]
 	}
 	skipLaunch := s.skipLaunchInTest
+	busyCheck := s.busyCheck
+	preBackup := s.preUpdateBackup
+	quitFunc := s.quitFunc
+	quitDelay := s.quitDelay
+	launchHook := s.launchHook
 	s.mu.Unlock()
 
 	if expectedHex == "" {
@@ -480,17 +524,42 @@ func (s *Service) ApplyUpdate(installerPath string) error {
 		return fmt.Errorf("installer checksum verification failed: %w", err)
 	}
 
-	if !skipLaunch {
-		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd.exe", "/c", "start", "", cleanPath)
-		} else {
-			cmd = exec.Command(cleanPath)
+	if busyCheck != nil {
+		if err := busyCheck(); err != nil {
+			return err
 		}
+	}
 
+	if preBackup != nil {
+		bCtx, bCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		bErr := preBackup(bCtx)
+		bCancel()
+		if bErr != nil {
+			return fmt.Errorf("create pre-update safety backup: %w", bErr)
+		}
+	}
+
+	waitArg := fmt.Sprintf("--wait-pid=%d", os.Getpid())
+	var cmdName string
+	var cmdArgs []string
+	if runtime.GOOS == "windows" {
+		cmdName = "cmd.exe"
+		cmdArgs = []string{"/c", "start", "", cleanPath, waitArg}
+	} else {
+		cmdName = cleanPath
+		cmdArgs = []string{waitArg}
+	}
+
+	if launchHook != nil {
+		launchHook(cmdName, cmdArgs)
+	}
+
+	if !skipLaunch {
+		cmd := exec.Command(cmdName, cmdArgs...)
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("launch installer: %w", err)
 		}
+		go func() { _ = cmd.Wait() }()
 	}
 
 	if s.audit != nil {
@@ -499,6 +568,15 @@ func (s *Service) ApplyUpdate(installerPath string) error {
 			"fileSize":      info.Size(),
 			"sha256":        expectedHex,
 		})
+	}
+
+	if quitFunc != nil {
+		keepApplyingLocked = true
+		if quitDelay <= 0 {
+			quitFunc()
+		} else {
+			time.AfterFunc(quitDelay, quitFunc)
+		}
 	}
 
 	return nil

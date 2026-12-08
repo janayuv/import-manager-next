@@ -53,6 +53,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
+import { useUnsavedChangesReporter } from '@/contexts/UnsavedChangesContext';
 import { useDebounce } from '@/hooks/useDebounce';
 import { cn } from '@/lib/utils';
 import {
@@ -117,6 +118,7 @@ export function ShipmentWizardPage() {
   const canUnfreeze = hasPermission('role.write') || canWrite;
   const [searchParams, setSearchParams] = useSearchParams();
   const shipmentIdParam = (searchParams.get('shipmentId') || '').trim();
+  const [hasUnsavedInputs, setHasUnsavedInputs] = React.useState(false);
 
   const [queueOpen, setQueueOpen] = React.useState(true);
   const [queueSearch, setQueueSearch] = React.useState('');
@@ -215,6 +217,7 @@ export function ShipmentWizardPage() {
   }, [loadQueue]);
 
   React.useEffect(() => {
+    setHasUnsavedInputs(false);
     if (shipmentIdParam) {
       if (skipNextLoadIdRef.current === shipmentIdParam) {
         skipNextLoadIdRef.current = null;
@@ -285,6 +288,7 @@ export function ShipmentWizardPage() {
     (updated: ShipmentWizardState) => {
       stateReqIdRef.current += 1;
       activeShipmentIdRef.current = updated.shipment.id;
+      setHasUnsavedInputs(false);
       setWizardState(updated);
       void loadQueue();
     },
@@ -297,6 +301,7 @@ export function ShipmentWizardPage() {
       activeShipmentIdRef.current = created.shipment.id;
       skipNextLoadIdRef.current = created.shipment.id;
       setIsCreatingNew(false);
+      setHasUnsavedInputs(false);
       setWizardState(created);
       setActiveStepKey(getWizardMilestoneMeta(created.currentStepKey).key);
       setSearchParams({ shipmentId: created.shipment.id });
@@ -307,9 +312,16 @@ export function ShipmentWizardPage() {
 
   const refreshActiveState = React.useCallback(async () => {
     if (!wizardState) return;
+    setHasUnsavedInputs(false);
     await loadWizardState(wizardState.shipment.id, { silent: true });
     void loadQueue();
   }, [wizardState, loadWizardState, loadQueue]);
+
+  useUnsavedChangesReporter(
+    'shipment-wizard',
+    'Shipment Wizard',
+    isCreatingNew || hasUnsavedInputs,
+  );
 
   const handleSetActivityStatus = async (
     activity: WizardActivityState,
@@ -600,7 +612,7 @@ export function ShipmentWizardPage() {
           </section>
         )}
 
-        <div className="min-w-0 space-y-5">
+        <div className="min-w-0 space-y-5" onChangeCapture={() => setHasUnsavedInputs(true)}>
           {stateLoading ? (
             <InlineLoading label="Loading shipment clearance state..." />
           ) : stateError ? (

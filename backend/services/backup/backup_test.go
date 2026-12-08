@@ -544,3 +544,114 @@ func TestBackupDriveUploadScopedRetentionAndScheduleControls(t *testing.T) {
 		t.Fatalf("expected run1 pruned and run2 retained under retentionCount=1; foundRun1=%v foundRun2=%v", foundRun1, foundRun2)
 	}
 }
+
+func TestPreUpdateSnapshotPrefixPruningAndActiveOps(t *testing.T) {
+	rt := setupBackupEnv(t)
+	ctx := context.Background()
+
+	if rt.Backup.IsOperationRunning() {
+		t.Fatalf("expected IsOperationRunning=false initially")
+	}
+
+	// Create a restore/migration safety backup that MUST NOT be pruned by pre-update cleanup
+	safetyRec, err := rt.Backup.CreateSafetySnapshot(ctx, "admin", "", "Restore safety snapshot")
+	if err != nil {
+		t.Fatalf("CreateSafetySnapshot: %v", err)
+	}
+	if !strings.HasPrefix(filepath.Base(safetyRec.Path), "safety_backup_") {
+		t.Fatalf("expected safety_backup_ prefix, got %s", safetyRec.Path)
+	}
+
+	// Create 5 pre_update snapshots with distinct modtimes and prune keeping newest 3
+	var prePaths []string
+	for i := 0; i < 5; i++ {
+		rec, pErr := rt.Backup.CreatePreUpdateSnapshot(ctx, "system", "Pre-update snapshot")
+		if pErr != nil {
+			t.Fatalf("CreatePreUpdateSnapshot %d: %v", i, pErr)
+		}
+		if !strings.HasPrefix(filepath.Base(rec.Path), "pre_update_") {
+			t.Fatalf("expected pre_update_ prefix, got %s", rec.Path)
+		}
+		ts := time.Now().Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(rec.Path, ts, ts)
+		_ = os.Chtimes(rec.Path+".sha256", ts, ts)
+		prePaths = append(prePaths, rec.Path)
+	}
+
+	if err := rt.Backup.PrunePreUpdateSnapshots(3); err != nil {
+		t.Fatalf("PrunePreUpdateSnapshots: %v", err)
+	}
+
+	// Oldest 2 pre_update_* (and their .sha256) should be deleted; newest 3 + safety_backup_* preserved
+	for i := 0; i < 2; i++ {
+		if _, statErr := os.Stat(prePaths[i]); !os.IsNotExist(statErr) {
+			t.Fatalf("expected old pre_update snapshot %s to be pruned", prePaths[i])
+		}
+		if _, statErr := os.Stat(prePaths[i] + ".sha256"); !os.IsNotExist(statErr) {
+			t.Fatalf("expected old pre_update sidecar %s.sha256 to be pruned", prePaths[i])
+		}
+	}
+	for i := 2; i < 5; i++ {
+		if _, statErr := os.Stat(prePaths[i]); statErr != nil {
+			t.Fatalf("expected recent pre_update snapshot %s to remain: %v", prePaths[i], statErr)
+		}
+	}
+	if _, statErr := os.Stat(safetyRec.Path); statErr != nil {
+		t.Fatalf("expected safety_backup snapshot %s to remain untouched: %v", safetyRec.Path, statErr)
+	}
+}
+
+type blockingCloudUploader struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCloudUploader) UploadScheduledBackup(_ context.Context, _ string, localFilePath string) (models.GoogleDriveRemoteFile, error) {
+	close(b.started)
+	<-b.release
+	return models.GoogleDriveRemoteFile{
+		ID:      "cloud-id-" + filepath.Base(localFilePath),
+		Name:    filepath.Base(localFilePath),
+		Locator: "gdrive:cloud-id-" + filepath.Base(localFilePath),
+	}, nil
+}
+
+func TestBackupIsOperationRunningTrueWhileUploadInFlight(t *testing.T) {
+	rt := setupBackupEnv(t)
+	blocker := &blockingCloudUploader{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	rt.Backup.SetCloudUploader(blocker)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.Backup.CreateBackup(models.CreateBackupRequest{
+			Passphrase:  "TestPass#2026",
+			Destination: "gdrive",
+			Notes:       "In-flight busy check",
+		})
+		done <- err
+	}()
+
+	select {
+	case <-blocker.started:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for backup upload to start")
+	}
+
+	if !rt.Backup.IsOperationRunning() {
+		close(blocker.release)
+		<-done
+		t.Fatalf("expected IsOperationRunning()=true while backup/upload is in flight")
+	}
+
+	close(blocker.release)
+	if err := <-done; err != nil {
+		t.Fatalf("CreateBackup failed: %v", err)
+	}
+	if rt.Backup.IsOperationRunning() {
+		t.Fatalf("expected IsOperationRunning()=false after backup completed")
+	}
+}
+

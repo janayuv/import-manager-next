@@ -64,6 +64,9 @@ ManifestDPIAware true
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Launch ${INFO_PRODUCTNAME}"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
 
 !insertmacro MUI_UNPAGE_INSTFILES # Uninstalling page
@@ -85,6 +88,36 @@ ShowInstDetails show # This will always show the installation details.
 
 Function .onInit
    !insertmacro wails.checkArchitecture
+   Call WaitForRunningApp
+FunctionEnd
+
+Function WaitForRunningApp
+   ${GetParameters} $R0
+   ClearErrors
+   ${GetOptions} $R0 "--wait-pid=" $R1
+   IfErrors done
+   IntCmp $R1 0 done done
+
+   retryLoop:
+   StrCpy $R2 0
+   waitLoop:
+      System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i R1) i.R3'
+      IntCmp $R3 0 done
+      System::Call 'kernel32::WaitForSingleObject(i R3, i 500) i.R4'
+      System::Call 'kernel32::CloseHandle(i R3)'
+      IntCmp $R4 0 done
+      IntOp $R2 $R2 + 1
+      IntCmp $R2 60 promptUser waitLoop promptUser
+
+   promptUser:
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Import Manager is still closing or finishing a background task. Please close Import Manager and click Retry to continue the update." IDRETRY retryLoop
+      Abort
+
+   done:
+FunctionEnd
+
+Function LaunchAsUser
+   Exec '"$WINDIR\explorer.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}"'
 FunctionEnd
 
 Section

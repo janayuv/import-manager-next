@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { RefreshCw, Shield, Unlock, UserCheck } from 'lucide-react';
+import QRCode from 'qrcode';
+import { AlertTriangle, CheckCircle2, Copy, Download, KeyRound, RefreshCw, Shield, Unlock, UserCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,11 +29,14 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import {
   securityService,
+  type LabeledLockoutStatus,
   type LockoutStatus,
   type SecurityDashboardMetrics,
   type SecuritySettings,
   type SecurityTrendPoint,
   type SessionInfo,
+  type TOTPSetupBeginResult,
+  type TOTPStatus,
 } from '@/services/security-service';
 import type { UserActivityEntry } from '@/services/audit-service';
 
@@ -70,6 +74,18 @@ export function SecurityCenterPage() {
   const [trends, setTrends] = React.useState<SecurityTrendPoint[]>([]);
   const [sessions, setSessions] = React.useState<SessionInfo[]>([]);
   const [lockout, setLockout] = React.useState<LockoutStatus | null>(null);
+  const [labeledLockouts, setLabeledLockouts] = React.useState<LabeledLockoutStatus[]>([]);
+  const [totpStatus, setTotpStatus] = React.useState<TOTPStatus | null>(null);
+  const [totpSetupOpen, setTotpSetupOpen] = React.useState(false);
+  const [totpCurrentPassword, setTotpCurrentPassword] = React.useState('');
+  const [totpBegin, setTotpBegin] = React.useState<TOTPSetupBeginResult | null>(null);
+  const [totpQrDataUrl, setTotpQrDataUrl] = React.useState('');
+  const [totpVerifyCode, setTotpVerifyCode] = React.useState('');
+  const [totpActionMode, setTotpActionMode] = React.useState<'none' | 'regenerate' | 'disable'>('none');
+  const [totpActionPassword, setTotpActionPassword] = React.useState('');
+  const [totpBusy, setTotpBusy] = React.useState(false);
+  const [issuedRecoveryCodes, setIssuedRecoveryCodes] = React.useState<string[] | null>(null);
+  const [savedCodesConfirmed, setSavedCodesConfirmed] = React.useState(false);
   const [events, setEvents] = React.useState<UserActivityEntry[]>([]);
   const [eventsPageSize, setEventsPageSize] = React.useState(5);
   const [eventsCurrentPage, setEventsCurrentPage] = React.useState(1);
@@ -107,18 +123,22 @@ export function SecurityCenterPage() {
     setLoading(true);
     try {
       const targetUser = session?.username ?? 'admin';
-      const [m, t, s, activeSess, lockStatus, authEvents] = await Promise.all([
+      const [m, t, s, activeSess, lockStatus, authEvents, allLocks, totpSt] = await Promise.all([
         securityService.getSecurityDashboardMetrics(),
         securityService.getSecurityTrendSeries(14),
         securityService.getSecuritySettings(),
         securityService.getActiveSessions(),
         securityService.getLockoutStatus(targetUser),
         securityService.getRecentAuthEvents(50),
+        securityService.getAllLockoutStatuses ? Promise.resolve(securityService.getAllLockoutStatuses()).catch(() => []) : Promise.resolve([]),
+        securityService.getTOTPStatus ? Promise.resolve(securityService.getTOTPStatus()).catch(() => null) : Promise.resolve(null),
       ]);
       setMetrics(m);
       setTrends(t);
       setSessions(activeSess);
       setLockout(lockStatus);
+      setLabeledLockouts(allLocks ?? []);
+      setTotpStatus(totpSt);
       setEvents(authEvents);
       setPolicyVersion(s.policyVersion);
       policyForm.reset({
@@ -185,6 +205,126 @@ export function SecurityCenterPage() {
     }
   };
 
+  const handleBeginTOTPSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpCurrentPassword) {
+      toast.error('Current password is required');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      const res = await securityService.beginTOTPSetup(totpCurrentPassword);
+      const qr = await QRCode.toDataURL(res.otpauthUrl, { width: 180, margin: 1 });
+      setTotpBegin(res);
+      setTotpQrDataUrl(qr);
+      setTotpCurrentPassword('');
+      setTotpVerifyCode('');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleConfirmTOTPSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpVerifyCode.trim()) {
+      toast.error('Enter the 6-digit verification code from Google Authenticator');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      const codes = await securityService.confirmTOTPSetup(totpVerifyCode.trim());
+      setTotpBegin(null);
+      setTotpQrDataUrl('');
+      setTotpVerifyCode('');
+      setTotpSetupOpen(false);
+      setSavedCodesConfirmed(false);
+      setIssuedRecoveryCodes(codes);
+      toast.success('Google Authenticator enabled');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleRegenerateCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTotpBusy(true);
+    try {
+      const codes = await securityService.regenerateRecoveryCodes(totpActionPassword);
+      setTotpActionPassword('');
+      setTotpActionMode('none');
+      setSavedCodesConfirmed(false);
+      setIssuedRecoveryCodes(codes);
+      toast.success('Recovery codes regenerated');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleDisableTOTP = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTotpBusy(true);
+    try {
+      await securityService.disableTOTP(totpActionPassword);
+      setTotpActionPassword('');
+      setTotpActionMode('none');
+      setIssuedRecoveryCodes(null);
+      toast.success('Google Authenticator recovery disabled');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleCopyCodes = async (codes: string[]) => {
+    try {
+      await navigator.clipboard.writeText(codes.join('\n'));
+      toast.success('Recovery codes copied to clipboard');
+    } catch {
+      toast.error('Failed to copy recovery codes');
+    }
+  };
+
+  const handleDownloadCodes = (codes: string[]) => {
+    const body = [
+      'Import Manager — One-Time Recovery Codes',
+      'Keep these codes in a safe place. Each code can be used once if you lose access to Google Authenticator.',
+      '',
+      ...codes,
+      '',
+    ].join('\n');
+    const blob = new Blob([body], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'import-manager-recovery-codes.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const effectiveLockouts: LabeledLockoutStatus[] = React.useMemo(() => {
+    if (labeledLockouts.length > 0) return labeledLockouts;
+    if (lockout) {
+      return [
+        {
+          scope: 'login',
+          label: `${lockout.userId || session?.username || 'admin'} (Sign-in)`,
+          status: lockout,
+        },
+      ];
+    }
+    return [];
+  }, [labeledLockouts, lockout, session?.username]);
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -211,6 +351,11 @@ export function SecurityCenterPage() {
           <CardHeader className="pb-2">
             <CardDescription>Locked Accounts</CardDescription>
             <CardTitle className="text-2xl">{metrics?.lockedAccounts ?? 0}</CardTitle>
+            {(metrics?.resetLockedAccounts ?? 0) > 0 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                + {metrics?.resetLockedAccounts} password reset lock
+              </p>
+            )}
           </CardHeader>
         </Card>
         <Card>
@@ -339,26 +484,47 @@ export function SecurityCenterPage() {
           <CardHeader>
             <CardTitle className="flex items-center justify-between text-base">
               <span>Account Lockout Status</span>
-              {lockout && (
-                <Badge variant={lockout.isLocked ? 'destructive' : 'success'}>
-                  {lockout.isLocked ? `Locked (${lockout.remainingSecs}s)` : 'Unlocked'}
-                </Badge>
+              {effectiveLockouts.some((l) => l.status.isLocked) ? (
+                <Badge variant="destructive">Lock Active</Badge>
+              ) : (
+                <Badge variant="success">Unlocked</Badge>
               )}
             </CardTitle>
             <CardDescription>
-              User: {lockout?.userId ?? session?.username ?? 'admin'} • Failures in window: {lockout?.failureCount ?? 0} / {lockout?.threshold ?? 5}
+              Sign-in and Password Reset lockout counters are tracked independently.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {lockout?.isLocked && (
-              <Button
-                variant="outline"
-                onClick={() => void handleResetLockout(lockout.userId)}
-              >
-                <Unlock className="h-4 w-4" />
-                Reset Account Lockout
-              </Button>
-            )}
+            <div className="space-y-2">
+              {effectiveLockouts.map((entry) => (
+                <div
+                  key={entry.status.userId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-foreground">{entry.label}</p>
+                    <p className="text-muted-foreground">
+                      Failures in window: {entry.status.failureCount} / {entry.status.threshold}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={entry.status.isLocked ? 'destructive' : 'success'}>
+                      {entry.status.isLocked ? `Locked (${entry.status.remainingSecs}s)` : 'Unlocked'}
+                    </Badge>
+                    {entry.status.isLocked && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleResetLockout(entry.status.userId)}
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        Clear Lockout
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 Active Desktop Sessions
@@ -408,6 +574,258 @@ export function SecurityCenterPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <KeyRound className="h-4 w-4 text-primary" />
+                Password Recovery (Google Authenticator)
+              </CardTitle>
+              <CardDescription>
+                Offline 6-digit TOTP recovery stored inside your encrypted database so it works across all your PCs.
+              </CardDescription>
+            </div>
+            <Badge variant={totpStatus?.enabled ? 'success' : 'outline'}>
+              {totpStatus?.enabled ? 'Configured' : 'Not Configured'}
+            </Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              When Google Authenticator is enabled, <code>--recovery</code> mode also requires an authenticator or one-time recovery code. Save your recovery codes safely—if you lose both your phone and all recovery codes, the password cannot be reset.
+            </div>
+          </div>
+
+          {issuedRecoveryCodes && (
+            <div className="space-y-3 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="h-4 w-4" />
+                Save Your One-Time Recovery Codes
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Each code can be used once to reset your password if you lose your authenticator device. They will not be shown again.
+              </p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {issuedRecoveryCodes.map((code) => (
+                  <code
+                    key={code}
+                    className="rounded border bg-background px-2 py-1.5 text-center font-mono text-xs font-semibold"
+                  >
+                    {code}
+                  </code>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyCodes(issuedRecoveryCodes)}>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy All
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => handleDownloadCodes(issuedRecoveryCodes)}>
+                  <Download className="h-3.5 w-3.5" />
+                  Download .txt
+                </Button>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <input
+                  id="totp-saved-codes-checkbox"
+                  type="checkbox"
+                  className="h-4 w-4 rounded border-input"
+                  checked={savedCodesConfirmed}
+                  onChange={(e) => setSavedCodesConfirmed(e.target.checked)}
+                />
+                <span>I have saved my recovery codes in a safe place</span>
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!savedCodesConfirmed}
+                onClick={() => {
+                  setIssuedRecoveryCodes(null);
+                  setSavedCodesConfirmed(false);
+                }}
+              >
+                Done
+              </Button>
+            </div>
+          )}
+
+          {totpStatus?.enabled ? (
+            <div className="space-y-3">
+              {totpStatus.remainingRecoveryCodes <= 2 && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    Only {totpStatus.remainingRecoveryCodes} recovery code{totpStatus.remainingRecoveryCodes === 1 ? '' : 's'} remaining. Regenerate your recovery codes now to prevent permanent lockout.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/30 p-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-medium text-foreground">
+                    Authenticator linked{totpStatus.confirmedAt ? ` on ${totpStatus.confirmedAt.slice(0, 10)}` : ''}
+                  </p>
+                  <p className="text-muted-foreground">
+                    Remaining unused recovery codes: <strong>{totpStatus.remainingRecoveryCodes}</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setTotpActionMode((m) => (m === 'regenerate' ? 'none' : 'regenerate'));
+                      setTotpActionPassword('');
+                    }}
+                  >
+                    Regenerate Recovery Codes
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      setTotpActionMode((m) => (m === 'disable' ? 'none' : 'disable'));
+                      setTotpActionPassword('');
+                    }}
+                  >
+                    Disable Authenticator
+                  </Button>
+                </div>
+              </div>
+
+              {totpActionMode !== 'none' && (
+                <form
+                  onSubmit={totpActionMode === 'regenerate' ? handleRegenerateCodes : handleDisableTOTP}
+                  className="flex flex-wrap items-end gap-2 rounded-md border p-3"
+                >
+                  <div className="flex-1 min-w-[200px] space-y-1">
+                    <Label htmlFor="totp-action-password" className="text-xs">
+                      Current Password ({totpActionMode === 'regenerate' ? 'Regenerate Codes' : 'Disable Authenticator'})
+                    </Label>
+                    <Input
+                      id="totp-action-password"
+                      type="password"
+                      value={totpActionPassword}
+                      onChange={(e) => setTotpActionPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" size="sm" variant={totpActionMode === 'disable' ? 'destructive' : 'default'} disabled={totpBusy}>
+                    {totpActionMode === 'regenerate' ? 'Confirm Regenerate' : 'Confirm Disable'}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setTotpActionMode('none')}>
+                    Cancel
+                  </Button>
+                </form>
+              )}
+            </div>
+          ) : !issuedRecoveryCodes ? (
+            <div className="space-y-3">
+              {!totpSetupOpen ? (
+                <Button type="button" variant="outline" onClick={() => setTotpSetupOpen(true)}>
+                  <KeyRound className="h-4 w-4" />
+                  Setup Google Authenticator
+                </Button>
+              ) : !totpBegin ? (
+                <form onSubmit={handleBeginTOTPSetup} className="space-y-3 rounded-md border p-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="totp-setup-current-password">Verify Current Password</Label>
+                    <Input
+                      id="totp-setup-current-password"
+                      type="password"
+                      placeholder="Enter your current password to begin"
+                      value={totpCurrentPassword}
+                      onChange={(e) => setTotpCurrentPassword(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm" disabled={totpBusy}>
+                      Generate QR Code
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setTotpSetupOpen(false);
+                        setTotpCurrentPassword('');
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmTOTPSetup} className="space-y-4 rounded-md border p-4">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                    {totpQrDataUrl && (
+                      <img
+                        src={totpQrDataUrl}
+                        alt="Google Authenticator QR Code"
+                        className="h-44 w-44 rounded border bg-white p-2"
+                      />
+                    )}
+                    <div className="space-y-2 text-xs">
+                      <p className="font-medium text-foreground">
+                        1. Scan this QR code in Google Authenticator (or enter the key manually):
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code className="rounded border bg-muted px-2 py-1 font-mono text-xs break-all">
+                          {totpBegin.secret}
+                        </code>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(totpBegin.secret);
+                            toast.success('Secret key copied');
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      <p className="text-muted-foreground">Setup expires in 10 minutes.</p>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="totp-verify-code">2. 6-Digit Verification Code</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="totp-verify-code"
+                        placeholder="123456"
+                        value={totpVerifyCode}
+                        onChange={(e) => setTotpVerifyCode(e.target.value)}
+                      />
+                      <Button type="submit" size="sm" disabled={totpBusy}>
+                        Verify &amp; Enable
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setTotpBegin(null);
+                          setTotpQrDataUrl('');
+                          setTotpSetupOpen(false);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

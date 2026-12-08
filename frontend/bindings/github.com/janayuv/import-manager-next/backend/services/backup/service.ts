@@ -49,6 +49,16 @@ export function CreateBackup(req: models$0.CreateBackupRequest): $CancellablePro
 }
 
 /**
+ * CreatePreUpdateSnapshot creates an encrypted pre-update snapshot using the pre_update_ prefix
+ * so update retention pruning never affects safety_backup_* restore/migration snapshots.
+ */
+export function CreatePreUpdateSnapshot(actor: string, notes: string): $CancellablePromise<models$0.BackupRecord> {
+    return $Call.ByID(2656905106, actor, notes).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * CreateSafetySnapshot creates a mandatory pre-operation encrypted safety backup on disk (usable by Restore & Migration).
  */
 export function CreateSafetySnapshot(actor: string, passphrase: string, notes: string): $CancellablePromise<models$0.BackupRecord> {
@@ -130,6 +140,13 @@ export function ImportIMKey(filePath: string, transportPassphrase: string): $Can
 }
 
 /**
+ * IsOperationRunning returns true while any backup, safety snapshot, restore, or cloud backup sync is in progress.
+ */
+export function IsOperationRunning(): $CancellablePromise<boolean> {
+    return $Call.ByID(342105674);
+}
+
+/**
  * ListBackupSchedules returns configured automated backup schedules.
  */
 export function ListBackupSchedules(): $CancellablePromise<models$0.BackupSchedule[]> {
@@ -152,6 +169,13 @@ export function ListBackups(): $CancellablePromise<models$0.BackupRecord[]> {
  */
 export function MarkScheduleExecuted(id: number, lastRun: string, nextRun: string): $CancellablePromise<void> {
     return $Call.ByID(2520087871, id, lastRun, nextRun);
+}
+
+/**
+ * PrunePreUpdateSnapshots removes older pre_update_*.imbk2 files (and .sha256 sidecars), keeping the newest keep files.
+ */
+export function PrunePreUpdateSnapshots(keep: number): $CancellablePromise<void> {
+    return $Call.ByID(4021500843, keep);
 }
 
 /**

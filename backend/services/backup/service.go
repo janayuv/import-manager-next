@@ -8,8 +8,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
@@ -37,6 +39,12 @@ type Service struct {
 	tempDir       string
 	dbKey         string
 	execMu        sync.Mutex
+	activeOps     atomic.Int32
+}
+
+// IsOperationRunning returns true while any backup, safety snapshot, restore, or cloud backup sync is in progress.
+func (s *Service) IsOperationRunning() bool {
+	return s.activeOps.Load() > 0
 }
 
 // NewService constructs a Backup Service instance.
@@ -168,6 +176,9 @@ func (s *Service) CreateBackup(req models.CreateBackupRequest) (models.BackupRec
 	if err != nil {
 		return models.BackupRecord{}, err
 	}
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
+
 	if err := s.restoreCtrl.RequireIdle(); err != nil {
 		return models.BackupRecord{}, err
 	}
@@ -206,6 +217,9 @@ func (s *Service) CreateBackup(req models.CreateBackupRequest) (models.BackupRec
 
 // CreateSafetySnapshot creates a mandatory pre-operation encrypted safety backup on disk (usable by Restore & Migration).
 func (s *Service) CreateSafetySnapshot(ctx context.Context, actor, passphrase, notes string) (models.BackupRecord, error) {
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
+
 	if strings.TrimSpace(passphrase) == "" {
 		if s.secrets != nil {
 			if saved, err := s.secrets.GetSecret(crypto.BackupPassphraseAccount); err == nil && saved != "" {
@@ -217,6 +231,64 @@ func (s *Service) CreateSafetySnapshot(ctx context.Context, actor, passphrase, n
 		passphrase = s.dbKey
 	}
 	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "safety_backup", notes, 0, false)
+}
+
+// CreatePreUpdateSnapshot creates an encrypted pre-update snapshot using the pre_update_ prefix
+// so update retention pruning never affects safety_backup_* restore/migration snapshots.
+func (s *Service) CreatePreUpdateSnapshot(ctx context.Context, actor, notes string) (models.BackupRecord, error) {
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
+
+	passphrase, _ := s.resolvePassphrase("")
+	if strings.TrimSpace(passphrase) == "" {
+		passphrase = s.dbKey
+	}
+	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "pre_update", notes, 0, false)
+}
+
+// PrunePreUpdateSnapshots removes older pre_update_*.imbk2 files (and .sha256 sidecars), keeping the newest keep files.
+func (s *Service) PrunePreUpdateSnapshots(keep int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	entries, err := os.ReadDir(s.backupsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read backups directory: %w", err)
+	}
+	type candidate struct {
+		name    string
+		modTime time.Time
+	}
+	var list []candidate
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "pre_update_") || !strings.HasSuffix(name, ".imbk2") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		list = append(list, candidate{name: name, modTime: info.ModTime()})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].modTime.Equal(list[j].modTime) {
+			return list[i].modTime.After(list[j].modTime)
+		}
+		return list[i].name > list[j].name
+	})
+	for i := keep; i < len(list); i++ {
+		target := filepath.Join(s.backupsDir, list[i].name)
+		_ = os.Remove(target)
+		_ = os.Remove(target + ".sha256")
+	}
+	return nil
 }
 
 func (s *Service) createEncryptedBackupInternal(
@@ -564,6 +636,9 @@ func (s *Service) RestoreBackup(req models.RestoreBackupRequest) (models.Restore
 	if err := s.restoreCtrl.RequireIdle(); err != nil {
 		return models.RestoreVerificationSummary{}, err
 	}
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
+
 	s.restoreCtrl.SetRestoring(true, "Restoring encrypted backup "+filepath.Base(req.BackupPath))
 	defer s.restoreCtrl.SetRestoring(false, "")
 
@@ -884,6 +959,9 @@ func (s *Service) ExecuteScheduledBackup(ctx context.Context, scheduleID int64) 
 }
 
 func (s *Service) executeScheduledBackupInternal(ctx context.Context, scheduleID int64, force bool) (models.BackupRecord, error) {
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
+
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
@@ -1103,6 +1181,8 @@ func (s *Service) CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupR
 	if s.restoreCtrl != nil && s.restoreCtrl.IsRestoring() {
 		return nil, nil
 	}
+	s.activeOps.Add(1)
+	defer s.activeOps.Add(-1)
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.db.QueryContext(ctx, `

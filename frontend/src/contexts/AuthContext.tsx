@@ -74,10 +74,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         needsSetup: false,
         adminUsername: nextSession.username,
         recoveryMode: setupStatus?.recoveryMode ?? false,
+        totpEnabled: setupStatus?.totpEnabled ?? false,
       });
       return nextSession;
     },
-    [setupStatus?.recoveryMode],
+    [setupStatus?.recoveryMode, setupStatus?.totpEnabled],
   );
 
   const logout = React.useCallback(async () => {

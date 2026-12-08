@@ -7,6 +7,7 @@ import { LoadingState } from '@/components/ui/state-view';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider } from '@/contexts/CompanyContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
+import { UnsavedChangesProvider } from '@/contexts/UnsavedChangesContext';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { RequirePermission } from '@/pages/ModuleStagePage';
@@ -335,8 +336,10 @@ export function App() {
     <AuthProvider>
       <ThemeProvider>
         <CompanyProvider>
-          <AuthenticatedRoutes />
-          <Toaster richColors position="top-right" />
+          <UnsavedChangesProvider>
+            <AuthenticatedRoutes />
+            <Toaster richColors position="top-right" />
+          </UnsavedChangesProvider>
         </CompanyProvider>
       </ThemeProvider>
     </AuthProvider>

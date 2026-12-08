@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { UnsavedChangesProvider, useOptionalUnsavedChanges } from '@/contexts/UnsavedChangesContext';
 import { InvoicesPage } from '@/pages/InvoicesPage';
 import { InvoiceWizardPage } from '@/pages/InvoiceWizardPage';
 import { itemService, optionsService, supplierService } from '@/services/master-service';
@@ -106,6 +107,7 @@ describe('Invoice Container Assignment UI', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 's1',
@@ -1117,6 +1119,110 @@ describe('Invoice Container Assignment UI', () => {
           ],
         }),
       );
+    });
+  });
+
+  it('reports unsaved Invoice Wizard state when adding lines via buttons and clears on New Invoice', async () => {
+    vi.mocked(invoiceService.listActiveShipments).mockResolvedValue([
+      {
+        id: 'SHP-DIRTY-1',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-D1',
+        invoiceDate: '2026-11-11',
+        goodsCategory: 'Electronics',
+        invoiceValue: 100,
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        shipmentMode: 'Sea',
+        shipmentType: 'FCL',
+        blAwbNumber: '',
+        blAwbDate: '',
+        vesselName: '',
+        containerNumber: '',
+        grossWeightKg: 0,
+        etd: '',
+        eta: '',
+        status: 'in-transit',
+        dateOfDelivery: '',
+        isFrozen: false,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(itemService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'ITM-D1',
+          supplierId: 'SUP-1',
+          supplierName: 'Acme Corp',
+          partNumber: 'PART-D1',
+          itemDescription: 'Dirty Item',
+          unit: 'PCS',
+          hsnCode: '8501',
+          unitPrice: 100,
+          currency: 'USD',
+          bcd: '5',
+          sws: '10',
+          igst: '18',
+          status: 'active',
+        } as any,
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(invoiceService.list).mockResolvedValue([]);
+    vi.mocked(invoiceService.getDetail).mockResolvedValue({
+      invoice: {
+        id: 'INV-EDIT-1',
+        shipmentId: 'SHP-DIRTY-1',
+        supplierId: 'SUP-1',
+        supplierName: 'Acme Corp',
+        invoiceNumber: 'INV-D1',
+        invoiceDate: '2026-11-11',
+        currency: 'USD',
+        shipmentInvoiceValue: 100,
+        computedTotal: 0,
+        lineCount: 0,
+        status: 'Draft',
+        lineTotalDecimals: 2,
+        invoiceTotalDecimals: 2,
+        shipmentFrozen: false,
+      },
+      lines: [],
+    });
+    vi.mocked(shipmentService.listContainers).mockResolvedValue([]);
+
+    function DirtyReadout() {
+      const ctx = useOptionalUnsavedChanges();
+      return <div data-testid="dirty-flag">{ctx?.hasUnsavedChanges ? 'dirty' : 'clean'}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/invoice-wizard?invoiceId=INV-EDIT-1']}>
+        <AuthProvider>
+          <UnsavedChangesProvider>
+            <DirtyReadout />
+            <InvoiceWizardPage />
+          </UnsavedChangesProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Add Line/i })).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('dirty-flag')).toHaveTextContent('clean');
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Line/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dirty-flag')).toHaveTextContent('dirty');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /New Invoice/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('dirty-flag')).toHaveTextContent('clean');
     });
   });
 });

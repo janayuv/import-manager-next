@@ -65,10 +65,31 @@ export function SetAPIBaseURL(url: string): $CancellablePromise<void> {
 }
 
 /**
+ * SetBusyCheck registers a guard checked before creating a pre-update backup or quitting.
+ */
+export function SetBusyCheck(fn: any): $CancellablePromise<void> {
+    return $Call.ByID(874371378, fn);
+}
+
+/**
  * SetHTTPClient injects a custom HTTP client (useful for unit testing).
  */
 export function SetHTTPClient(client: http$0.Client | null): $CancellablePromise<void> {
     return $Call.ByID(63482752, client);
+}
+
+/**
+ * SetPreUpdateBackup registers the snapshot callback executed prior to launching an update installer.
+ */
+export function SetPreUpdateBackup(fn: any): $CancellablePromise<void> {
+    return $Call.ByID(3748550555, fn);
+}
+
+/**
+ * SetQuitFunc registers the application shutdown callback triggered after launching the installer.
+ */
+export function SetQuitFunc(fn: any): $CancellablePromise<void> {
+    return $Call.ByID(2366570382, fn);
 }
 
 /**

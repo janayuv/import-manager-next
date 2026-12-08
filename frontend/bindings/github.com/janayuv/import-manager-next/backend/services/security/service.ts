@@ -39,6 +39,16 @@ export function Authenticate(username: string, password: string, rememberMe: boo
 }
 
 /**
+ * BeginTOTPSetup verifies the administrator's current password and generates a session-bound
+ * pending TOTP secret (valid for 10 minutes) for offline QR code scanning.
+ */
+export function BeginTOTPSetup(currentPassword: string): $CancellablePromise<$models.TOTPSetupBeginResult> {
+    return $Call.ByID(3933827823, currentPassword).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * BootstrapFirstAdminIfEligible grants administrator role if user_roles currently has zero administrator rows.
  */
 export function BootstrapFirstAdminIfEligible(userID: string): $CancellablePromise<boolean> {
@@ -62,11 +72,37 @@ export function CompleteAdminSetup(username: string, password: string): $Cancell
 }
 
 /**
+ * ConfirmTOTPSetup validates the 6-digit authenticator code against the caller's active pending setup,
+ * persists TOTP recovery settings, and returns 8 one-time backup recovery codes once.
+ */
+export function ConfirmTOTPSetup(code: string): $CancellablePromise<string[]> {
+    return $Call.ByID(2198158152, code).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
+/**
+ * DisableTOTP verifies the current password and removes Google Authenticator and recovery code configuration.
+ */
+export function DisableTOTP(currentPassword: string): $CancellablePromise<void> {
+    return $Call.ByID(903394831, currentPassword);
+}
+
+/**
  * GetActiveSessions lists currently active in-memory sessions.
  */
 export function GetActiveSessions(): $CancellablePromise<$models.SessionInfo[]> {
     return $Call.ByID(2530818761).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
+    });
+}
+
+/**
+ * GetAllLockoutStatuses returns labeled Sign-in and Password Reset lockout statuses for Security Center.
+ */
+export function GetAllLockoutStatuses(): $CancellablePromise<$models.LabeledLockoutStatus[]> {
+    return $Call.ByID(3793775840).then(($result: any) => {
+        return $$createType5($result);
     });
 }
 
@@ -75,7 +111,7 @@ export function GetActiveSessions(): $CancellablePromise<$models.SessionInfo[]> 
  */
 export function GetAuthSetupStatus(): $CancellablePromise<$models.AuthSetupStatus> {
     return $Call.ByID(1720446079).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType6($result);
     });
 }
 
@@ -84,7 +120,7 @@ export function GetAuthSetupStatus(): $CancellablePromise<$models.AuthSetupStatu
  */
 export function GetLockoutStatus(userID: string): $CancellablePromise<$models.LockoutStatus> {
     return $Call.ByID(730513777, userID).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType7($result);
     });
 }
 
@@ -93,7 +129,7 @@ export function GetLockoutStatus(userID: string): $CancellablePromise<$models.Lo
  */
 export function GetMyPermissions(): $CancellablePromise<string[]> {
     return $Call.ByID(1580527584).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType2($result);
     });
 }
 
@@ -111,7 +147,7 @@ export function GetMySession(): $CancellablePromise<$models.SessionInfo> {
  */
 export function GetRecentAuthEvents(limit: number): $CancellablePromise<audit$0.UserActivityEntry[]> {
     return $Call.ByID(2958292230, limit).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType9($result);
     });
 }
 
@@ -120,7 +156,7 @@ export function GetRecentAuthEvents(limit: number): $CancellablePromise<audit$0.
  */
 export function GetRolePermissionsMatrix(): $CancellablePromise<$models.RoleMatrixRow[]> {
     return $Call.ByID(844376639).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType11($result);
     });
 }
 
@@ -129,7 +165,7 @@ export function GetRolePermissionsMatrix(): $CancellablePromise<$models.RoleMatr
  */
 export function GetSecurityDashboardMetrics(): $CancellablePromise<$models.SecurityDashboardMetrics> {
     return $Call.ByID(3835570917).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType12($result);
     });
 }
 
@@ -138,7 +174,7 @@ export function GetSecurityDashboardMetrics(): $CancellablePromise<$models.Secur
  */
 export function GetSecuritySettings(): $CancellablePromise<$models.SecuritySettings> {
     return $Call.ByID(2616051953).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType13($result);
     });
 }
 
@@ -147,7 +183,16 @@ export function GetSecuritySettings(): $CancellablePromise<$models.SecuritySetti
  */
 export function GetSecurityTrendSeries(days: number): $CancellablePromise<$models.SecurityTrendPoint[]> {
     return $Call.ByID(749340162, days).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType15($result);
+    });
+}
+
+/**
+ * GetTOTPStatus reports Google Authenticator recovery status and remaining unused backup codes.
+ */
+export function GetTOTPStatus(): $CancellablePromise<$models.TOTPStatus> {
+    return $Call.ByID(3954528029).then(($result: any) => {
+        return $$createType16($result);
     });
 }
 
@@ -163,7 +208,7 @@ export function IsRecoveryModeActive(): $CancellablePromise<boolean> {
  */
 export function ListUserRoles(): $CancellablePromise<$models.UserRoleRow[]> {
     return $Call.ByID(103017262).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType18($result);
     });
 }
 
@@ -190,9 +235,19 @@ export function RecoveryResetSecurityPolicy(): $CancellablePromise<void> {
 
 /**
  * RecoverySetAdminPassword sets a new Argon2id admin password when launched in emergency recovery mode.
+ * When Google Authenticator recovery is enabled, a valid TOTP or recovery code is also required.
  */
-export function RecoverySetAdminPassword(newPassword: string): $CancellablePromise<void> {
-    return $Call.ByID(300375723, newPassword);
+export function RecoverySetAdminPassword(newPassword: string, verificationCode: string): $CancellablePromise<void> {
+    return $Call.ByID(300375723, newPassword, verificationCode);
+}
+
+/**
+ * RegenerateRecoveryCodes verifies the current password and replaces all one-time backup recovery codes.
+ */
+export function RegenerateRecoveryCodes(currentPassword: string): $CancellablePromise<string[]> {
+    return $Call.ByID(3213428915, currentPassword).then(($result: any) => {
+        return $$createType2($result);
+    });
 }
 
 /**
@@ -222,6 +277,21 @@ export function ResetAccountLockout(userID: string): $CancellablePromise<void> {
 }
 
 /**
+ * ResetPasswordWithRecovery resets the administrator password from the sign-in screen using a
+ * Google Authenticator 6-digit code or an unused one-time recovery code.
+ */
+export function ResetPasswordWithRecovery(code: string, newPassword: string): $CancellablePromise<void> {
+    return $Call.ByID(794253635, code, newPassword);
+}
+
+/**
+ * SetClock overrides the clock used for TOTP, setup TTL, session expiry, and lockouts (primarily for tests).
+ */
+export function SetClock(now: any): $CancellablePromise<void> {
+    return $Call.ByID(774845424, now);
+}
+
+/**
  * SetDB rebinds the service and its lockout manager to an active database handle without dropping active user sessions.
  */
 export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
@@ -240,7 +310,7 @@ export function TerminateSessionForAdmin(sessionID: string): $CancellablePromise
  */
 export function UpdateSecuritySettings(input: $models.SecuritySettings): $CancellablePromise<$models.SecuritySettings> {
     return $Call.ByID(3830355076, input).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType13($result);
     });
 }
 
@@ -254,17 +324,21 @@ export function VerifyCredentials(username: string, password: string): $Cancella
 
 // Private type creation functions
 const $$createType0 = $models.SessionInfo.createFrom;
-const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = $models.AuthSetupStatus.createFrom;
-const $$createType3 = $models.LockoutStatus.createFrom;
-const $$createType4 = $Create.Array($Create.Any);
-const $$createType5 = audit$0.UserActivityEntry.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = $models.RoleMatrixRow.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = $models.SecurityDashboardMetrics.createFrom;
-const $$createType10 = $models.SecuritySettings.createFrom;
-const $$createType11 = $models.SecurityTrendPoint.createFrom;
-const $$createType12 = $Create.Array($$createType11);
-const $$createType13 = $models.UserRoleRow.createFrom;
-const $$createType14 = $Create.Array($$createType13);
+const $$createType1 = $models.TOTPSetupBeginResult.createFrom;
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = $Create.Array($$createType0);
+const $$createType4 = $models.LabeledLockoutStatus.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = $models.AuthSetupStatus.createFrom;
+const $$createType7 = $models.LockoutStatus.createFrom;
+const $$createType8 = audit$0.UserActivityEntry.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = $models.RoleMatrixRow.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = $models.SecurityDashboardMetrics.createFrom;
+const $$createType13 = $models.SecuritySettings.createFrom;
+const $$createType14 = $models.SecurityTrendPoint.createFrom;
+const $$createType15 = $Create.Array($$createType14);
+const $$createType16 = $models.TOTPStatus.createFrom;
+const $$createType17 = $models.UserRoleRow.createFrom;
+const $$createType18 = $Create.Array($$createType17);

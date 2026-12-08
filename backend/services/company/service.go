@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
@@ -44,6 +45,12 @@ type Service struct {
 	switchDB     SwitchDBFunc
 	sec          *security.Service
 	audit        *audit.Service
+	switching    atomic.Bool
+}
+
+// IsSwitching returns true while a company database switch is in progress.
+func (s *Service) IsSwitching() bool {
+	return s.switching.Load()
 }
 
 // NewService initializes the company service, ensuring registry persistence.
@@ -636,6 +643,11 @@ func (s *Service) SwitchCompany(id string) (models.Company, error) {
 	if cleanID == "" {
 		return models.Company{}, errors.New("company ID is required")
 	}
+
+	if !s.switching.CompareAndSwap(false, true) {
+		return models.Company{}, errors.New("a company switch is already in progress")
+	}
+	defer s.switching.Store(false)
 
 	s.mu.RLock()
 	reg, err := s.loadRegistryUnlocked()

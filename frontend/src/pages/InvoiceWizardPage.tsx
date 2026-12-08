@@ -51,6 +51,7 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
+import { useUnsavedChangesReporter } from '@/contexts/UnsavedChangesContext';
 import { itemService, type Item } from '@/services/master-service';
 import {
   invoiceService,
@@ -118,6 +119,7 @@ export function InvoiceWizardPage() {
   const [defaultContainerId, setDefaultContainerId] = React.useState('');
   const [items, setItems] = React.useState<Item[]>([]);
   const [selectedShipmentId, setSelectedShipmentId] = React.useState('');
+  const [hasUnsavedInputs, setHasUnsavedInputs] = React.useState(false);
   const [lineTotalDecimals, setLineTotalDecimals] = React.useState<0 | 2>(2);
   const [invoiceTotalDecimals, setInvoiceTotalDecimals] = React.useState<0 | 2>(2);
   const [freezeOnFinalize, setFreezeOnFinalize] = React.useState(false);
@@ -193,6 +195,7 @@ export function InvoiceWizardPage() {
         igstPercent: ln.igstPercent,
       }));
       setLines(loadedLines);
+      setHasUnsavedInputs(false);
       setStep(2);
       toast.info(`Loaded invoice ${detail.invoice.id} (${detail.invoice.status}) for editing`);
     } catch (err) {
@@ -302,6 +305,7 @@ export function InvoiceWizardPage() {
     setEditingInvoiceId('');
     setLines([]);
     setDefaultContainerId('');
+    setHasUnsavedInputs(false);
     setStep(1);
     setSearchParams({});
     if (shipments[0]) {
@@ -450,6 +454,7 @@ export function InvoiceWizardPage() {
       return { ...l, containerId: bulkTargetContainerId };
     });
     setLines(next);
+    setHasUnsavedInputs(true);
     saveLocalDraft(next);
     toast.success(
       `Assigned ${updatedCount || next.length} line(s) to ${targetContainer?.containerNumber ?? 'container'}`,
@@ -478,6 +483,7 @@ export function InvoiceWizardPage() {
         saveLocalDraft(updated);
         return updated;
       });
+      setHasUnsavedInputs(true);
       toast.success(`Added ${item.partNumber}`);
     },
     [saveLocalDraft, defaultContainerId, nextLineKey],
@@ -517,6 +523,7 @@ export function InvoiceWizardPage() {
       }
       const updated = [...lines, ...valid];
       setLines(updated);
+      setHasUnsavedInputs(true);
       saveLocalDraft(updated);
       setPasteOpen(false);
       setPasteText('');
@@ -543,6 +550,7 @@ export function InvoiceWizardPage() {
         : l,
     );
     setLines(next);
+    setHasUnsavedInputs(true);
     saveLocalDraft(next);
     setEditingTaxLineIdx(null);
     toast.success('Updated customs duty & tax rates');
@@ -552,6 +560,7 @@ export function InvoiceWizardPage() {
     const target = lines[idx];
     const next = lines.filter((_, i) => i !== idx);
     setLines(next);
+    setHasUnsavedInputs(true);
     saveLocalDraft(next);
     if (target) {
       toast.info(`Removed ${target.partNumber} from lines`);
@@ -592,6 +601,7 @@ export function InvoiceWizardPage() {
       );
       setDrafts(remaining);
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(remaining));
+      setHasUnsavedInputs(false);
 
       toast.success(
         finalize
@@ -608,8 +618,14 @@ export function InvoiceWizardPage() {
     }
   };
 
+  useUnsavedChangesReporter(
+    'invoice-wizard',
+    'Invoice Wizard',
+    hasUnsavedInputs,
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" onChangeCapture={() => setHasUnsavedInputs(true)}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -768,6 +784,7 @@ export function InvoiceWizardPage() {
                             containerId: l.containerId || '',
                           })),
                         );
+                        setHasUnsavedInputs(true);
                         setStep(2);
                         toast.info(`Restored draft for ${d.label}`);
                       }}

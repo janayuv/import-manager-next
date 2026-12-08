@@ -344,3 +344,139 @@ func TestDownloadAndApplyUpdate_VerificationAndPermissions(t *testing.T) {
 		t.Fatalf("expected checksum mismatch after tampering, got %v", err)
 	}
 }
+
+func TestApplyUpdate_ExeOnlyBusyGuardPreBackupWaitPIDAndQuit(t *testing.T) {
+	testContent := "fake-nsis-installer-exe"
+	expectedHash := sha256Hex(testContent)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/update-setup.exe":
+			_, _ = w.Write([]byte(testContent))
+		case "/update-setup.msi":
+			_, _ = w.Write([]byte(testContent))
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(expectedHash + "  update-setup.exe\n" + expectedHash + "  update-setup.msi\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tempDir := t.TempDir()
+	cfg := config.Config{
+		AppName:    "Import Manager",
+		AppVersion: "1.0.0",
+		Paths:      winpaths.AppPaths{DataDir: tempDir},
+	}
+
+	adminSec, cleanup := setupUpdaterSecurity(t, "admin")
+	defer cleanup()
+
+	svc := updater.NewService(cfg, adminSec, nil)
+	svc.AllowTestURLHost(ts.URL)
+	svc.SetSkipLaunchInTest(true)
+	svc.SetQuitDelayForTest(0)
+
+	// 1. .msi must be rejected (accept .exe only)
+	msiPath, err := svc.DownloadUpdate(context.Background(), ts.URL+"/update-setup.msi", "update-setup.msi")
+	if err != nil {
+		t.Fatalf("DownloadUpdate msi: %v", err)
+	}
+	if err := svc.ApplyUpdate(msiPath); err == nil || !strings.Contains(err.Error(), ".exe") {
+		t.Fatalf("expected .msi to be rejected with .exe-only error, got %v", err)
+	}
+
+	exePath, err := svc.DownloadUpdate(context.Background(), ts.URL+"/update-setup.exe", "update-setup.exe")
+	if err != nil {
+		t.Fatalf("DownloadUpdate exe: %v", err)
+	}
+
+	var backupCalled, quitCalled int
+	var capturedCmd string
+	var capturedArgs []string
+	svc.SetLaunchHookForTest(func(cmd string, args []string) {
+		capturedCmd = cmd
+		capturedArgs = append([]string(nil), args...)
+	})
+	svc.SetQuitFunc(func() {
+		quitCalled++
+	})
+
+	// 2. Busy guard MUST refuse BEFORE any pre-update backup starts or quit is called
+	svc.SetBusyCheck(func() error {
+		return os.ErrPermission
+	})
+	svc.SetPreUpdateBackup(func(ctx context.Context) error {
+		backupCalled++
+		return nil
+	})
+	if err := svc.ApplyUpdate(exePath); err == nil {
+		t.Fatalf("expected ApplyUpdate to refuse when busyCheck fails")
+	}
+	if backupCalled != 0 || quitCalled != 0 {
+		t.Fatalf("expected busy guard to abort before backup or quit (backup=%d, quit=%d)", backupCalled, quitCalled)
+	}
+
+	// 3. Pre-update backup failure MUST abort before launching installer or quitting
+	svc.SetBusyCheck(nil)
+	svc.SetPreUpdateBackup(func(ctx context.Context) error {
+		backupCalled++
+		return os.ErrInvalid
+	})
+	if err := svc.ApplyUpdate(exePath); err == nil {
+		t.Fatalf("expected ApplyUpdate to fail when pre-update backup fails")
+	}
+	if backupCalled != 1 || quitCalled != 0 || capturedCmd != "" {
+		t.Fatalf("expected backup failure to abort before launch/quit (backup=%d, quit=%d, cmd=%q)", backupCalled, quitCalled, capturedCmd)
+	}
+
+	// 4. Success: runs pre-update backup (with deadline), passes --wait-pid=<pid>, invokes quitFunc
+	var sawDeadline bool
+	svc.SetPreUpdateBackup(func(ctx context.Context) error {
+		backupCalled++
+		_, sawDeadline = ctx.Deadline()
+		return nil
+	})
+	if err := svc.ApplyUpdate(exePath); err != nil {
+		t.Fatalf("ApplyUpdate success path failed: %v", err)
+	}
+	if backupCalled != 2 || !sawDeadline || quitCalled != 1 {
+		t.Fatalf("unexpected counts/deadline: backupCalled=%d sawDeadline=%v quitCalled=%d", backupCalled, sawDeadline, quitCalled)
+	}
+	joined := strings.Join(append([]string{capturedCmd}, capturedArgs...), " ")
+	if !strings.Contains(joined, "--wait-pid=") {
+		t.Fatalf("expected launched command to contain --wait-pid=, got %q", joined)
+	}
+
+	// 5. Concurrent ApplyUpdate calls must be rejected while an install is already in progress
+	svc2 := updater.NewService(cfg, adminSec, nil)
+	svc2.AllowTestURLHost(ts.URL)
+	svc2.SetSkipLaunchInTest(true)
+	svc2.SetQuitDelayForTest(0)
+	exePath2, err := svc2.DownloadUpdate(context.Background(), ts.URL+"/update-setup.exe", "update-setup.exe")
+	if err != nil {
+		t.Fatalf("DownloadUpdate exe2: %v", err)
+	}
+	backupStarted := make(chan struct{})
+	releaseBackup := make(chan struct{})
+	svc2.SetPreUpdateBackup(func(ctx context.Context) error {
+		close(backupStarted)
+		<-releaseBackup
+		return nil
+	})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- svc2.ApplyUpdate(exePath2)
+	}()
+	<-backupStarted
+	if err := svc2.ApplyUpdate(exePath2); err == nil || !strings.Contains(err.Error(), "already in progress") {
+		close(releaseBackup)
+		<-firstDone
+		t.Fatalf("expected concurrent ApplyUpdate to be rejected, got %v", err)
+	}
+	close(releaseBackup)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first ApplyUpdate failed: %v", err)
+	}
+}

@@ -1,24 +1,30 @@
 import * as SecurityBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/security/service.js';
 import type {
   AuthSetupStatus,
+  LabeledLockoutStatus,
   LockoutStatus,
   RoleMatrixRow,
   SecurityDashboardMetrics,
   SecuritySettings,
   SecurityTrendPoint,
   SessionInfo,
+  TOTPSetupBeginResult,
+  TOTPStatus,
   UserRoleRow,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/services/security/models.js';
 import type { UserActivityEntry } from '../../bindings/github.com/janayuv/import-manager-next/backend/services/audit/models.js';
 
 export type {
   AuthSetupStatus,
+  LabeledLockoutStatus,
   LockoutStatus,
   RoleMatrixRow,
   SecurityDashboardMetrics,
   SecuritySettings,
   SecurityTrendPoint,
   SessionInfo,
+  TOTPSetupBeginResult,
+  TOTPStatus,
   UserRoleRow,
 };
 
@@ -53,8 +59,29 @@ export const securityService = {
   getLockoutStatus(userId: string): Promise<LockoutStatus> {
     return SecurityBindings.GetLockoutStatus(userId);
   },
+  getAllLockoutStatuses(): Promise<LabeledLockoutStatus[]> {
+    return SecurityBindings.GetAllLockoutStatuses().then((items) => items ?? []);
+  },
   resetAccountLockout(userId: string): Promise<void> {
     return SecurityBindings.ResetAccountLockout(userId);
+  },
+  getTOTPStatus(): Promise<TOTPStatus> {
+    return SecurityBindings.GetTOTPStatus();
+  },
+  beginTOTPSetup(currentPassword: string): Promise<TOTPSetupBeginResult> {
+    return SecurityBindings.BeginTOTPSetup(currentPassword);
+  },
+  confirmTOTPSetup(code: string): Promise<string[]> {
+    return SecurityBindings.ConfirmTOTPSetup(code).then((items) => items ?? []);
+  },
+  regenerateRecoveryCodes(currentPassword: string): Promise<string[]> {
+    return SecurityBindings.RegenerateRecoveryCodes(currentPassword).then((items) => items ?? []);
+  },
+  disableTOTP(currentPassword: string): Promise<void> {
+    return SecurityBindings.DisableTOTP(currentPassword);
+  },
+  resetPasswordWithRecovery(code: string, newPassword: string): Promise<void> {
+    return SecurityBindings.ResetPasswordWithRecovery(code, newPassword);
   },
   getActiveSessions(): Promise<SessionInfo[]> {
     return SecurityBindings.GetActiveSessions().then((items) => items ?? []);
@@ -92,7 +119,7 @@ export const securityService = {
   recoveryResetSecurityPolicy(): Promise<void> {
     return SecurityBindings.RecoveryResetSecurityPolicy();
   },
-  recoverySetAdminPassword(newPassword: string): Promise<void> {
-    return SecurityBindings.RecoverySetAdminPassword(newPassword);
+  recoverySetAdminPassword(newPassword: string, verificationCode = ''): Promise<void> {
+    return SecurityBindings.RecoverySetAdminPassword(newPassword, verificationCode);
   },
 };

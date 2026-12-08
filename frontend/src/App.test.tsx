@@ -102,7 +102,14 @@ vi.mock('@/services/security-service', () => ({
     getSecuritySettings: vi.fn(),
     updateSecuritySettings: vi.fn(),
     getLockoutStatus: vi.fn(),
+    getAllLockoutStatuses: vi.fn(),
     resetAccountLockout: vi.fn(),
+    getTOTPStatus: vi.fn(),
+    beginTOTPSetup: vi.fn(),
+    confirmTOTPSetup: vi.fn(),
+    regenerateRecoveryCodes: vi.fn(),
+    disableTOTP: vi.fn(),
+    resetPasswordWithRecovery: vi.fn(),
     getActiveSessions: vi.fn(),
     terminateSessionForAdmin: vi.fn(),
     getRolePermissionsMatrix: vi.fn(),
@@ -129,6 +136,7 @@ describe('Stage 3 Auth & Shell', () => {
     vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
       needsSetup: true,
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.completeAdminSetup).mockResolvedValue({
       sessionId: 'sess-1',
@@ -164,6 +172,7 @@ describe('Stage 3 Auth & Shell', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: true,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockRejectedValue(new Error('not signed in'));
     vi.mocked(securityService.authenticate).mockResolvedValue({
@@ -206,6 +215,7 @@ describe('Stage 3 Auth & Shell', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 'sess-3',
@@ -299,6 +309,7 @@ describe('Stage 3 Auth & Shell', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 'sess-4',
@@ -331,5 +342,81 @@ describe('Stage 3 Auth & Shell', () => {
     });
     expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import Shipment/i })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('supports Forgot password? reset using Google Authenticator when totpEnabled is true', async () => {
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+      totpEnabled: true,
+    });
+    vi.mocked(securityService.getMySession).mockRejectedValue(new Error('not signed in'));
+    vi.mocked(securityService.resetPasswordWithRecovery).mockResolvedValue(undefined);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Forgot password\?/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Forgot password\?/i }));
+    expect(screen.getByText(/Reset Password with Google Authenticator/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Authenticator or Recovery Code/i), { target: { value: '123456' } });
+    fireEvent.change(screen.getByLabelText(/^New Password$/i), { target: { value: 'NextPass!2027' } });
+    fireEvent.change(screen.getByLabelText(/Confirm New Password/i), { target: { value: 'NextPass!2027' } });
+    fireEvent.click(screen.getByRole('button', { name: /Reset Password/i }));
+
+    await waitFor(() => {
+      expect(securityService.resetPasswordWithRecovery).toHaveBeenCalledWith('123456', 'NextPass!2027');
+      expect(screen.getByText('Desktop Sign-In')).toBeInTheDocument();
+    });
+  });
+
+  it('shows --recovery guidance in Forgot password? when Google Authenticator is not configured', async () => {
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+      totpEnabled: false,
+    });
+    vi.mocked(securityService.getMySession).mockRejectedValue(new Error('not signed in'));
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Forgot password\?/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Forgot password\?/i }));
+    expect(screen.getByText(/Google Authenticator is not set up/i)).toBeInTheDocument();
+    expect(screen.getByText(/--recovery/i)).toBeInTheDocument();
+  });
+
+  it('requires Google Authenticator code in --recovery panel when totpEnabled is true', async () => {
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: true,
+      totpEnabled: true,
+    });
+    vi.mocked(securityService.getMySession).mockRejectedValue(new Error('not signed in'));
+    vi.mocked(securityService.recoverySetAdminPassword).mockResolvedValue(undefined);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Recovery Tools/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Recovery Tools/i }));
+    fireEvent.change(screen.getByLabelText(/Reset Admin Password/i), { target: { value: 'StrongPass!99' } });
+    fireEvent.change(screen.getByLabelText(/Authenticator \/ Recovery Code/i), { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: /Apply/i }));
+
+    await waitFor(() => {
+      expect(securityService.recoverySetAdminPassword).toHaveBeenCalledWith('StrongPass!99', '654321');
+    });
   });
 });

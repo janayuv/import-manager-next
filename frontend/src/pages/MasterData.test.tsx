@@ -78,6 +78,7 @@ describe('Stage 4 Master Data UI', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 's1',

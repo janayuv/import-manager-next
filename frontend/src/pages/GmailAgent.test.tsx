@@ -162,6 +162,7 @@ describe('GmailAgentBridge & Navigation', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 's1',
@@ -786,6 +787,7 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
       needsSetup: false,
       adminUsername: 'admin',
       recoveryMode: false,
+      totpEnabled: false,
     });
     vi.mocked(securityService.getMySession).mockResolvedValue({
       sessionId: 's1',

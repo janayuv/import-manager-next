@@ -73,6 +73,9 @@ func TestGoogleDriveOAuthUploadListRetentionAndDownload(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "folder-import-backups"})
 		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			if !rt.GoogleDrive.IsUploadRunning() {
+				t.Errorf("expected IsUploadRunning()=true while Drive upload HTTP request is in flight")
+			}
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":           "file-new",
@@ -121,6 +124,9 @@ func TestGoogleDriveOAuthUploadListRetentionAndDownload(t *testing.T) {
 	remote, err := rt.GoogleDrive.UploadBackup(localFile)
 	if err != nil || remote.Locator != "gdrive:file-new" {
 		t.Fatalf("UploadBackup failed: remote=%+v err=%v", remote, err)
+	}
+	if rt.GoogleDrive.IsUploadRunning() {
+		t.Fatalf("expected IsUploadRunning()=false after Drive upload completed")
 	}
 	if len(deletedIDs) != 1 {
 		t.Fatalf("expected 1 oldest backup pruned for >30 retention, got %v", deletedIDs)

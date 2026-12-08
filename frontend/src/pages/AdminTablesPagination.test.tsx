@@ -34,6 +34,8 @@ vi.mock('@/services/security-service', () => ({
     getSecuritySettings: vi.fn(),
     getActiveSessions: vi.fn(),
     getLockoutStatus: vi.fn(),
+    getAllLockoutStatuses: vi.fn(),
+    getTOTPStatus: vi.fn(),
     getRecentAuthEvents: vi.fn(),
     updateSecuritySettings: vi.fn(),
     terminateSession: vi.fn(),
@@ -262,6 +264,7 @@ describe('Admin and Workspace Tables Pagination (5 rows per page)', () => {
       vi.mocked(securityService.getSecurityDashboardMetrics).mockResolvedValue({
         activeSessions: 1,
         lockedAccounts: 0,
+        resetLockedAccounts: 0,
         failedLogins24h: 0,
         totalUsersWithRoles: 1,
         policyVersion: 1,

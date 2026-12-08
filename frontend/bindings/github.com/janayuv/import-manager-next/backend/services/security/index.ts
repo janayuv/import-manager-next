@@ -8,6 +8,7 @@ export {
 
 export {
     AuthSetupStatus,
+    LabeledLockoutStatus,
     LockoutStatus,
     Role,
     RoleMatrixRow,
@@ -15,5 +16,7 @@ export {
     SecuritySettings,
     SecurityTrendPoint,
     SessionInfo,
+    TOTPSetupBeginResult,
+    TOTPStatus,
     UserRoleRow
 } from "./models.js";

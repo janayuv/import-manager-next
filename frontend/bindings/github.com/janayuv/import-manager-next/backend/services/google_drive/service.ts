@@ -57,6 +57,13 @@ export function GetStatus(): $CancellablePromise<models$0.GoogleDriveStatus> {
 }
 
 /**
+ * IsUploadRunning returns true while a Google Drive backup upload is in progress.
+ */
+export function IsUploadRunning(): $CancellablePromise<boolean> {
+    return $Call.ByID(450101136);
+}
+
+/**
  * ListBackups lists encrypted backups inside the ImportManagerBackups Google Drive folder.
  */
 export function ListBackups(): $CancellablePromise<models$0.GoogleDriveRemoteFile[]> {

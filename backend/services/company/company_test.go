@@ -331,3 +331,44 @@ func TestCompanyServicePermissions(t *testing.T) {
 		t.Fatalf("expected operator SwitchCompany to succeed, got %v", err)
 	}
 }
+
+func TestCompanyIsSwitchingDuringSwitch(t *testing.T) {
+	tmpDir := t.TempDir()
+	defaultDBPath := filepath.Join(tmpDir, "import_manager.db")
+	dbKey := "test-db-key-switching"
+
+	mgr, err := connection.OpenEncrypted(defaultDBPath, dbKey)
+	if err != nil {
+		t.Fatalf("open default db: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := migrations.Run(context.Background(), mgr.DB(), "1.8.2", nil); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	var svc *company.Service
+	observedSwitching := false
+	svc, err = company.NewService(tmpDir, defaultDBPath, dbKey, "1.8.2", mgr.DB(), nil, nil, func(newPath, compID string) (*sql.DB, error) {
+		if svc != nil && svc.IsSwitching() {
+			observedSwitching = true
+		}
+		return mgr.DB(), nil
+	})
+	if err != nil {
+		t.Fatalf("init company service: %v", err)
+	}
+	if svc.IsSwitching() {
+		t.Fatalf("expected IsSwitching=false before switch")
+	}
+
+	if _, err := svc.SwitchCompany("comp_default"); err != nil {
+		t.Fatalf("SwitchCompany failed: %v", err)
+	}
+	if !observedSwitching {
+		t.Fatalf("expected IsSwitching=true while switchDB callback executed")
+	}
+	if svc.IsSwitching() {
+		t.Fatalf("expected IsSwitching=false after SwitchCompany completed")
+	}
+}

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertTriangle, KeyRound, Lock, ShieldCheck, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, KeyRound, Lock, ShieldCheck, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,20 +43,42 @@ const recoveryPasswordSchema = z.object({
     .min(8, 'Password must be at least 8 characters')
     .regex(/[A-Z]/, 'Include at least one uppercase letter')
     .regex(/[a-z]/, 'Include at least one lowercase letter')
-    .regex(/[0-9]/, 'Include at least one digit'),
+    .regex(/[0-9]/, 'Include at least one digit')
+    .regex(/[^A-Za-z0-9]/, 'Include at least one special character'),
+  verificationCode: z.string().optional(),
 });
+
+const forgotPasswordSchema = z
+  .object({
+    code: z.string().trim().min(6, 'Enter a 6-digit authenticator code or recovery code'),
+    newPassword: z
+      .string()
+      .min(8, 'Password must be at least 8 characters')
+      .regex(/[A-Z]/, 'Include at least one uppercase letter')
+      .regex(/[a-z]/, 'Include at least one lowercase letter')
+      .regex(/[0-9]/, 'Include at least one digit')
+      .regex(/[^A-Za-z0-9]/, 'Include at least one special character'),
+    confirmPassword: z.string(),
+  })
+  .refine((vals) => vals.newPassword === vals.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  });
 
 type SetupFormValues = z.infer<typeof setupSchema>;
 type LoginFormValues = z.infer<typeof loginSchema>;
 type RecoveryFormValues = z.infer<typeof recoveryPasswordSchema>;
+type ForgotFormValues = z.infer<typeof forgotPasswordSchema>;
 
 export function LoginPage() {
   const { setupStatus, login, completeSetup, refreshAuth } = useAuth();
   const [authError, setAuthError] = React.useState<string | null>(null);
   const [showRecoveryPanel, setShowRecoveryPanel] = React.useState(false);
+  const [showForgotPassword, setShowForgotPassword] = React.useState(false);
 
   const isSetup = setupStatus?.needsSetup ?? false;
   const recoveryMode = setupStatus?.recoveryMode ?? false;
+  const totpEnabled = setupStatus?.totpEnabled ?? false;
 
   const setupForm = useForm<SetupFormValues>({
     resolver: zodResolver(setupSchema),
@@ -74,7 +96,12 @@ export function LoginPage() {
 
   const recoveryForm = useForm<RecoveryFormValues>({
     resolver: zodResolver(recoveryPasswordSchema),
-    defaultValues: { newPassword: '' },
+    defaultValues: { newPassword: '', verificationCode: '' },
+  });
+
+  const forgotForm = useForm<ForgotFormValues>({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { code: '', newPassword: '', confirmPassword: '' },
   });
 
   React.useEffect(() => {
@@ -127,12 +154,36 @@ export function LoginPage() {
 
   const handleRecoverySetPassword = async (values: RecoveryFormValues) => {
     try {
-      await securityService.recoverySetAdminPassword(values.newPassword);
+      if (totpEnabled && !values.verificationCode?.trim()) {
+        recoveryForm.setError('verificationCode', {
+          type: 'manual',
+          message: 'Authenticator or recovery code is required',
+        });
+        return;
+      }
+      await securityService.recoverySetAdminPassword(
+        values.newPassword,
+        values.verificationCode?.trim() || '',
+      );
       recoveryForm.reset();
       await refreshAuth();
       toast.success('Admin password updated via recovery mode');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleForgotPasswordReset = async (values: ForgotFormValues) => {
+    setAuthError(null);
+    try {
+      await securityService.resetPasswordWithRecovery(values.code.trim(), values.newPassword);
+      forgotForm.reset();
+      setShowForgotPassword(false);
+      await refreshAuth();
+      toast.success('Password reset successfully. Sign in with your new password.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAuthError(msg);
     }
   };
 
@@ -196,6 +247,23 @@ export function LoginPage() {
                 className="space-y-2 border-t border-border pt-3"
               >
                 <Label htmlFor="recovery-new-password">Reset Admin Password</Label>
+                {totpEnabled && (
+                  <div className="space-y-1">
+                    <Label htmlFor="recovery-totp-code" className="text-xs">
+                      Authenticator / Recovery Code
+                    </Label>
+                    <Input
+                      id="recovery-totp-code"
+                      placeholder="6-digit code or XXXX-XXXX-XXXX"
+                      {...recoveryForm.register('verificationCode')}
+                    />
+                    {recoveryForm.formState.errors.verificationCode && (
+                      <p className="text-xs text-destructive">
+                        {recoveryForm.formState.errors.verificationCode.message}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <Input
                     id="recovery-new-password"
@@ -220,7 +288,15 @@ export function LoginPage() {
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between">
-              <CardTitle>{isSetup ? 'Initial Administrator Setup' : 'Desktop Sign-In'}</CardTitle>
+              <CardTitle>
+                {isSetup
+                  ? 'Initial Administrator Setup'
+                  : showForgotPassword
+                    ? totpEnabled
+                      ? 'Reset Password with Google Authenticator'
+                      : 'Password Recovery Unavailable'
+                    : 'Desktop Sign-In'}
+              </CardTitle>
               <Badge variant="success">
                 <ShieldCheck className="mr-1 h-3 w-3" />
                 SQLCipher
@@ -229,7 +305,11 @@ export function LoginPage() {
             <CardDescription>
               {isSetup
                 ? 'Passwords are hashed with Argon2id and never stored in plaintext.'
-                : 'Single-user local Windows desktop session with backend RBAC enforcement.'}
+                : showForgotPassword
+                  ? totpEnabled
+                    ? 'Enter your 6-digit Google Authenticator code or a one-time backup recovery code.'
+                    : 'Google Authenticator recovery has not been configured for this database yet.'
+                  : 'Single-user local Windows desktop session with backend RBAC enforcement.'}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -283,6 +363,94 @@ export function LoginPage() {
                   {setupForm.formState.isSubmitting ? 'Initializing...' : 'Create Administrator & Continue'}
                 </Button>
               </form>
+            ) : showForgotPassword ? (
+              totpEnabled ? (
+                <form onSubmit={forgotForm.handleSubmit(handleForgotPasswordReset)} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="forgot-code">Authenticator or Recovery Code</Label>
+                    <Input
+                      id="forgot-code"
+                      autoComplete="one-time-code"
+                      placeholder="6-digit code or XXXX-XXXX-XXXX"
+                      {...forgotForm.register('code')}
+                    />
+                    {forgotForm.formState.errors.code && (
+                      <p className="text-xs text-destructive">{forgotForm.formState.errors.code.message}</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="forgot-new-password">New Password</Label>
+                    <Input
+                      id="forgot-new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      {...forgotForm.register('newPassword')}
+                    />
+                    {forgotForm.formState.errors.newPassword && (
+                      <p className="text-xs text-destructive">
+                        {forgotForm.formState.errors.newPassword.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="forgot-confirm-password">Confirm New Password</Label>
+                    <Input
+                      id="forgot-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      {...forgotForm.register('confirmPassword')}
+                    />
+                    {forgotForm.formState.errors.confirmPassword && (
+                      <p className="text-xs text-destructive">
+                        {forgotForm.formState.errors.confirmPassword.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setAuthError(null);
+                        setShowForgotPassword(false);
+                      }}
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                      Back to Sign-In
+                    </Button>
+                    <Button type="submit" disabled={forgotForm.formState.isSubmitting}>
+                      {forgotForm.formState.isSubmitting ? 'Resetting...' : 'Reset Password'}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-4 text-sm">
+                  <StatusBanner
+                    variant="warning"
+                    icon={AlertTriangle}
+                    title="Google Authenticator is not set up"
+                    description="To reset a forgotten password when Authenticator is not enabled, close Import Manager and launch it with the --recovery flag (e.g., import-manager.exe --recovery)."
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Once signed in, open <strong>Security Center → Password Recovery (Google Authenticator)</strong> to link your authenticator app and save backup recovery codes for all your PCs.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => {
+                      setAuthError(null);
+                      setShowForgotPassword(false);
+                    }}
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Back to Sign-In
+                  </Button>
+                </div>
+              )
             ) : (
               <form onSubmit={loginForm.handleSubmit(onSubmitLogin)} className="space-y-4">
                 <div className="space-y-1.5">
@@ -294,7 +462,19 @@ export function LoginPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="login-password">Password</Label>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="login-password">Password</Label>
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                      onClick={() => {
+                        setAuthError(null);
+                        setShowForgotPassword(true);
+                      }}
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
                   <Input
                     id="login-password"
                     type="password"

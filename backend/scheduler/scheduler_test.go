@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
+	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/scheduler"
 )
 
@@ -39,7 +40,7 @@ func TestSchedulerRestoreLockAndCleanShutdown(t *testing.T) {
 	sched := scheduler.New(rt.Workflow, rt.Backup, rt.RestoreControl, 50*time.Millisecond)
 	gmailRunner := &mockGmailRunner{}
 	sched.SetGmailRunner(gmailRunner)
-	sched.RunOnce()
+	sched.RunOnce(context.Background())
 
 	if gmailRunner.calls.Load() != 0 {
 		t.Fatalf("expected GmailSyncRunner to skip under RestoreControl lock, got %d calls", gmailRunner.calls.Load())
@@ -56,7 +57,7 @@ func TestSchedulerRestoreLockAndCleanShutdown(t *testing.T) {
 	if err := rt.Workflow.RunDailyOperationsTick("test"); err != nil {
 		t.Fatalf("RunDailyOperationsTick failed: %v", err)
 	}
-	sched.RunOnce()
+	sched.RunOnce(context.Background())
 	if gmailRunner.calls.Load() != 1 {
 		t.Fatalf("expected GmailSyncRunner to execute once when unlocked, got %d calls", gmailRunner.calls.Load())
 	}
@@ -71,4 +72,47 @@ func TestSchedulerRestoreLockAndCleanShutdown(t *testing.T) {
 	sched.Stop()
 	// Calling Stop twice must be safe and idempotent
 	sched.Stop()
+}
+
+type blockingBackupRunner struct {
+	started   chan struct{}
+	cancelled atomic.Bool
+}
+
+func (b *blockingBackupRunner) CheckAndRunDueSchedules(ctx context.Context) ([]models.BackupRecord, error) {
+	select {
+	case <-b.started:
+	default:
+		close(b.started)
+	}
+	<-ctx.Done()
+	b.cancelled.Store(true)
+	return nil, ctx.Err()
+}
+
+func TestSchedulerStopCancelsAndWaitsForCatchupRun(t *testing.T) {
+	runner := &blockingBackupRunner{started: make(chan struct{})}
+	sched := scheduler.New(nil, runner, nil, time.Hour)
+
+	sched.Start()
+	select {
+	case <-runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected startup catch-up RunOnce to start promptly")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		sched.Stop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected Stop() to cancel catch-up ctx and wait for completion")
+	}
+	if !runner.cancelled.Load() {
+		t.Fatalf("expected catch-up runner context to be cancelled on Stop()")
+	}
 }
