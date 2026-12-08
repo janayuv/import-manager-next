@@ -34,7 +34,7 @@ Unicode true
 ## Include the wails tools
 ####
 !define INFO_COMPANYNAME "Janayuv"
-!define INFO_PRODUCTVERSION "2.10.15"
+!define INFO_PRODUCTVERSION "2.10.16"
 !define INFO_COPYRIGHT "(c) 2026 Janayuv"
 !include "wails_tools.nsh"
 
