@@ -243,8 +243,8 @@ func TestBOEEntrySaveBlockersOverridesAndTransitions(t *testing.T) {
 	}
 
 	shAfter, _ := shipSvc.GetByID(sh.ID)
-	if shAfter.Status != "customs-clearance" && shAfter.Status != "ready-dly" {
-		t.Fatalf("expected shipment status updated after BOE save, got %s", shAfter.Status)
+	if shAfter.Status != "customs-clearance" {
+		t.Fatalf("expected shipment status to stay customs-clearance after BOE save (no inline ready-dly sweep), got %s", shAfter.Status)
 	}
 
 	summaries, err := sumSvc.List("", "")

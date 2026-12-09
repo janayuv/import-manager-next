@@ -88,6 +88,7 @@ type Runtime struct {
 	RecycleBin         *recycle_bin.Service
 	DatabaseManagement *database_management.Service
 	Workflow           *workflow.Service
+	WorkflowRunner     *workflow.InternalRunner
 	Updater            *updater.Service
 	Scheduler          *scheduler.Scheduler
 	MemoryMgr          *memory.Manager
@@ -200,7 +201,10 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	dbAdminSvc := database_management.NewService(dbMgr.DB(), dbMgr, securitySvc, auditSvc, restoreCtrl, backupSvc, cfg.Paths.DatabasePath, dbKey, cfg.Paths.TempDir)
 	cbicRatesSvc := cbic_rates.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	workflowSvc := workflow.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl, cfg.Paths.ExportsDir, cfg.Paths.LogsDir, cfg.AppVersion)
-	sched := scheduler.New(workflowSvc, backupSvc, restoreCtrl, 5*time.Minute)
+	workflowRunner := workflow.NewInternalRunner(workflowSvc)
+	sched := scheduler.New(workflowRunner, backupSvc, restoreCtrl, 5*time.Minute)
+	sched.SetLogger(logger)
+	sched.SetReadyForDeliveryRunner(shipment.NewReadyForDeliveryRunner(shipSvc, restoreCtrl, logger))
 	sched.SetRecycleRunner(recycle_bin.NewRetentionRunner(recycleSvc))
 
 	updaterSvc := updater.NewService(cfg, securitySvc, auditSvc)
@@ -260,6 +264,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		RecycleBin:         recycleSvc,
 		DatabaseManagement: dbAdminSvc,
 		Workflow:           workflowSvc,
+		WorkflowRunner:     workflowRunner,
 		Updater:            updaterSvc,
 		Scheduler:          sched,
 		MemoryMgr:          memMgr,
@@ -474,8 +479,8 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	if r.DatabaseManagement != nil {
 		r.DatabaseManagement.SetDB(newDB, newMgr, newPath)
 	}
-	if r.Workflow != nil {
-		r.Workflow.SetDB(newDB)
+	if r.WorkflowRunner != nil {
+		r.WorkflowRunner.SetDB(newDB)
 	}
 	if r.MemoryMgr != nil {
 		r.MemoryMgr.SetDB(newMgr)

@@ -563,7 +563,7 @@ vi.mock('@/services/workflow-service', () => ({
     listJobExecutions: mocks.listJobExecutions,
     runBackgroundJobNow: mocks.runBackgroundJobNow,
     overrideRecoveryGuard: mocks.overrideRecoveryGuard,
-    runDailyOperationsTick: vi.fn().mockResolvedValue(undefined),
+    runOperationsTick: vi.fn().mockResolvedValue(undefined),
     listRules: mocks.listRules,
     getRuleVersion: vi.fn(),
     listRuleVersions: mocks.listRuleVersions,

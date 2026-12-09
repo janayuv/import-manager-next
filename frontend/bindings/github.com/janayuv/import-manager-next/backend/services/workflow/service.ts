@@ -13,9 +13,6 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as sql$0 from "../../../../../../database/sql/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
 /**
@@ -368,20 +365,10 @@ export function RunBackgroundJobNow(jobID: string): $CancellablePromise<models$0
 }
 
 /**
- * RunDailyOperationsTick runs timeout recovery (circuit breaker), due scheduled jobs, alert correlation/suppression, burst detection, stabilization, and 30m forecasting.
- * Safe to invoke from the background scheduler.
+ * RunOperationsTick triggers a daily operations tick from an authorized admin or ops-center UI session.
  */
-export function RunDailyOperationsTick(actor: string): $CancellablePromise<void> {
-    return $Call.ByID(4122988378, actor);
-}
-
-/**
- * RunExceptionScanInternal executes the exception detector + SLA escalation pass (shared with background scheduler).
- */
-export function RunExceptionScanInternal(actor: string): $CancellablePromise<models$0.ExceptionDetectionResult> {
-    return $Call.ByID(2209681477, actor).then(($result: any) => {
-        return $$createType4($result);
-    });
+export function RunOperationsTick(): $CancellablePromise<void> {
+    return $Call.ByID(2114516555);
 }
 
 /**
@@ -400,13 +387,6 @@ export function SaveRule(input: models$0.SaveWorkflowRuleInput): $CancellablePro
     return $Call.ByID(3918124020, input).then(($result: any) => {
         return $$createType32($result);
     });
-}
-
-/**
- * SetDB rebinds the service to an active database handle.
- */
-export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
-    return $Call.ByID(3365731419, db);
 }
 
 /**

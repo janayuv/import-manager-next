@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/workflow"
 )
 
@@ -329,7 +331,7 @@ func TestBackgroundJobsRecoveryGuardBurstSuppressionForecastAndResolveGate(t *te
 		 VALUES ('rec-1', 'risk_evaluation', datetime('now'), 'RECOVERED', 1),
 		        ('rec-2', 'risk_evaluation', datetime('now'), 'RECOVERED', 2)`,
 	)
-	if err := rt.Workflow.RunDailyOperationsTick("test"); err != nil {
+	if err := rt.WorkflowRunner.RunDailyOperationsTick("test"); err != nil {
 		t.Fatalf("RunDailyOperationsTick: %v", err)
 	}
 	var guardStops int
@@ -368,7 +370,7 @@ func TestBackgroundJobsRecoveryGuardBurstSuppressionForecastAndResolveGate(t *te
 		`INSERT INTO workflow_alert_signal_log (id, created_at, signal_type, severity, entity_id, message, details_json)
 		 VALUES ('sig-open-1', ?, 'SYNC_FAILURE', 'CRITICAL', 'gdrive', 'Token expired', '{}')`, nowStr,
 	)
-	if err := rt.Workflow.RunDailyOperationsTick("test"); err != nil {
+	if err := rt.WorkflowRunner.RunDailyOperationsTick("test"); err != nil {
 		t.Fatalf("second tick: %v", err)
 	}
 
@@ -1005,5 +1007,166 @@ func TestFinalAuditPhase1And2IntegrationAndRegression(t *testing.T) {
 	_ = rt2.DB.DB().QueryRow(`SELECT deployment_status FROM canary_rule_deployment WHERE rule_id = ?`, r1.RuleID).Scan(&canaryStatusAfterFail)
 	if canaryStatusAfterFail != "ROLLED_BACK" {
 		t.Fatalf("expected conflicting v2 canary to be ROLLED_BACK after restoring v1, got %q", canaryStatusAfterFail)
+	}
+}
+
+func TestInternalRunnerIsolationAndDetectExceptionsPermissions(t *testing.T) {
+	// 1. Verify SetDB, RunDailyOperationsTick, and RunExceptionScanInternal are NOT exported on *workflow.Service
+	svcType := reflect.TypeOf((*workflow.Service)(nil))
+	for _, forbidden := range []string{"SetDB", "RunDailyOperationsTick", "RunExceptionScanInternal"} {
+		if _, exists := svcType.MethodByName(forbidden); exists {
+			t.Fatalf("expected *workflow.Service NOT to expose %s to Wails IPC", forbidden)
+		}
+	}
+
+	rt := setupWorkflowEnv(t)
+	db := rt.DB.DB()
+
+	// Helper to authenticate as a non-admin user via user_roles + app_settings password check
+	// Using CompleteAdminSetup already signed in as admin (administrator). Test unauthenticated first:
+	rt.Security.Logout()
+	if _, err := rt.Workflow.DetectExceptions(); err == nil {
+		t.Fatalf("expected unauthenticated DetectExceptions to fail")
+	}
+	if err := rt.Workflow.RunOperationsTick(); err == nil {
+		t.Fatalf("expected unauthenticated RunOperationsTick to fail")
+	}
+
+	// Re-login as admin and switch role in user_roles + session to viewer / operator to test RBAC gates
+	if _, err := rt.Security.Authenticate("admin", "StrongPass1!", false); err != nil {
+		t.Fatalf("re-auth admin: %v", err)
+	}
+	// Verify administrator succeeds
+	if _, err := rt.Workflow.DetectExceptions(); err != nil {
+		t.Fatalf("expected administrator DetectExceptions to succeed, got: %v", err)
+	}
+	if err := rt.Workflow.RunOperationsTick(); err != nil {
+		t.Fatalf("expected administrator RunOperationsTick to succeed, got: %v", err)
+	}
+
+	// Downgrade user_roles to viewer/operator and verify DetectExceptions & RunOperationsTick require automation.mutate / automation.ops_center.
+	// Note: active session caches role at login, so test via a new Security + Workflow service backed by a viewer/operator user.
+	for _, r := range []security.Role{security.RoleViewer, security.RoleOperator} {
+		dir := filepath.Join(t.TempDir(), string(r))
+		rtRole, err := bootstrap.Initialize([]string{"--recovery-mode"}, dir)
+		if err != nil {
+			t.Fatalf("bootstrap %s: %v", r, err)
+		}
+		if _, err := rtRole.Security.CompleteAdminSetup("testuser", "StrongPass1!"); err != nil {
+			_ = rtRole.Shutdown()
+			t.Fatalf("setup %s: %v", r, err)
+		}
+		rtRole.Security.Logout()
+		if _, err := rtRole.DB.DB().Exec(`UPDATE user_roles SET role = ? WHERE user_id = 'testuser'`, string(r)); err != nil {
+			_ = rtRole.Shutdown()
+			t.Fatalf("set role %s: %v", r, err)
+		}
+		if _, err := rtRole.Security.Authenticate("testuser", "StrongPass1!", false); err != nil {
+			_ = rtRole.Shutdown()
+			t.Fatalf("auth %s: %v", r, err)
+		}
+		if _, err := rtRole.Workflow.DetectExceptions(); err == nil {
+			_ = rtRole.Shutdown()
+			t.Fatalf("expected role %s to be rejected by DetectExceptions", r)
+		}
+		if err := rtRole.Workflow.RunOperationsTick(); err == nil {
+			_ = rtRole.Shutdown()
+			t.Fatalf("expected role %s to be rejected by RunOperationsTick", r)
+		}
+		_ = rtRole.Shutdown()
+	}
+
+	// InternalRunner remains functional directly from Go backend without session
+	_ = db
+	if err := rt.WorkflowRunner.RunDailyOperationsTick("scheduler"); err != nil {
+		t.Fatalf("InternalRunner.RunDailyOperationsTick failed: %v", err)
+	}
+}
+
+func TestAutoAssignUsesRealUsersAndMigration0029DisablesSeededRule(t *testing.T) {
+	t.Setenv("IMPORT_MANAGER_DB_KEY", "auto-assign-test-key-0123456789abc")
+	t.Setenv("IMPORT_MANAGER_KEYRING_FILE", filepath.Join(t.TempDir(), "keyring.json"))
+	dir := filepath.Join(t.TempDir(), "appdata")
+	rt, err := bootstrap.Initialize([]string{"--recovery-mode"}, dir)
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown() })
+	db := rt.DB.DB()
+
+	// 1. Seeded rule-auto-assign-load-balance must be disabled by migration 0029
+	var seededEnabled int
+	if err := db.QueryRow(`SELECT enabled FROM workflow_decision_rules WHERE rule_id = 'rule-auto-assign-load-balance'`).Scan(&seededEnabled); err != nil {
+		t.Fatalf("query rule-auto-assign-load-balance: %v", err)
+	}
+	if seededEnabled != 0 {
+		t.Fatalf("expected rule-auto-assign-load-balance to be disabled by migration 0029, got enabled=%d", seededEnabled)
+	}
+
+	// Complete setup as 'alice' (NOT 'admin')
+	if _, err := rt.Security.CompleteAdminSetup("alice", "StrongPass1!"); err != nil {
+		t.Fatalf("CompleteAdminSetup alice: %v", err)
+	}
+
+	// Verify rule-auto-assign-load-balance-v-m0029 works cleanly in version screens, risk evaluation, and version comparison
+	if risk, rErr := rt.Workflow.EvaluateRuleRisk("rule-auto-assign-load-balance", "rule-auto-assign-load-balance-v-m0029"); rErr != nil {
+		t.Fatalf("EvaluateRuleRisk on m0029 version: %v", rErr)
+	} else if len(risk.DefinitionSHA256) != 64 {
+		t.Fatalf("expected dynamic 64-char sha256 on EvaluateRuleRisk, got %q", risk.DefinitionSHA256)
+	}
+	if vers, vErr := rt.Workflow.ListRuleVersions("rule-auto-assign-load-balance"); vErr != nil || len(vers) < 2 {
+		t.Fatalf("ListRuleVersions on rule-auto-assign-load-balance failed: len=%d err=%v", len(vers), vErr)
+	}
+	if _, cErr := rt.Workflow.CompareRuleVersions("rule-auto-assign-load-balance", "rule-auto-assign-load-balance:v:1", "rule-auto-assign-load-balance-v-m0029"); cErr != nil {
+		t.Fatalf("CompareRuleVersions for m0029 failed: %v", cErr)
+	}
+	if _, jErr := rt.Workflow.RunBackgroundJobNow("risk_evaluation"); jErr != nil {
+		t.Fatalf("risk_evaluation job failed after m0029: %v", jErr)
+	}
+
+	pastDate := time.Now().UTC().AddDate(0, 0, -5).Format("2006-01-02")
+	_, _ = db.Exec(`INSERT INTO suppliers (id, supplier_name, short_name, country, email, is_active) VALUES ('sup-aa-1', 'AA Sup', 'AAS', 'IN', 'aa@example.com', 1)`)
+	_, _ = db.Exec(
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_currency, invoice_value, incoterm, shipment_mode, shipment_type, eta, status)
+		 VALUES ('shp-aa-1', 'sup-aa-1', 'INV-AA-1', ?, 'Parts', 'USD', 500, 'CIF', 'SEA', 'FCL', ?, 'in-transit')`,
+		pastDate, pastDate,
+	)
+
+	// Explicitly stage, approve, and promote a custom AUTO_ASSIGN rule
+	rule, err := rt.Workflow.SaveRule(models.SaveWorkflowRuleInput{
+		RuleName:            "Custom Load Balance Assign",
+		RuleType:            "AUTO_ASSIGN",
+		ConditionExpression: `{"strategy":"load_balance","roles":["administrator","operator"]}`,
+		ActionType:          "AUTO_ASSIGN",
+		Priority:            50,
+		Enabled:             true,
+		ChangeReason:        "Test non-hardcoded assignment",
+	})
+	if err != nil {
+		t.Fatalf("SaveRule: %v", err)
+	}
+	if err := rt.Workflow.ApproveRuleVersion(rule.RuleID, rule.LatestVersionID); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if _, err := rt.Workflow.PromoteRule(rule.RuleID, rule.LatestVersionID, "env-dev", false, ""); err != nil {
+		t.Fatalf("Promote dev: %v", err)
+	}
+	if _, err := rt.Workflow.PromoteRule(rule.RuleID, rule.LatestVersionID, "env-test", false, ""); err != nil {
+		t.Fatalf("Promote test: %v", err)
+	}
+	if _, err := rt.Workflow.PromoteRule(rule.RuleID, rule.LatestVersionID, "env-prod", false, ""); err != nil {
+		t.Fatalf("Promote prod: %v", err)
+	}
+
+	if _, err := rt.Workflow.RunBackgroundJobNow("automation_cycle"); err != nil {
+		t.Fatalf("automation_cycle: %v", err)
+	}
+
+	var assignedTo string
+	if err := db.QueryRow(`SELECT COALESCE(assigned_to, '') FROM exception_cases WHERE entity_id = 'shp-aa-1' AND exception_type = 'OVERDUE_ETA'`).Scan(&assignedTo); err != nil {
+		t.Fatalf("query assigned_to: %v", err)
+	}
+	if assignedTo != "alice" {
+		t.Fatalf("expected AUTO_ASSIGN to pick real user 'alice' instead of hardcoded 'admin', got %q", assignedTo)
 	}
 }

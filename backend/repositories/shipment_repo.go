@@ -289,8 +289,8 @@ func (r *ShipmentRepository) Create(in models.ShipmentInput) (models.Shipment, e
 				vessel_discharge_date, customs_ooc_date, factory_delivery_date, empty_return_date,
 				boe_id, forwarder_name, cha_name, do_number, do_release_date,
 				do_status, freight_liner_charge_status, freight_liner_paid_date, freight_liner_notes,
-				status, date_of_delivery, is_frozen, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+				status, date_of_delivery, is_frozen, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 			id, in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
 			in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
 			nullIfEmpty(in.BLAWBNumber), nullIfEmpty(in.BLAWBDate), nullIfEmpty(in.VesselName), nullIfEmpty(in.ContainerNumber), in.GrossWeightKg,
@@ -300,7 +300,7 @@ func (r *ShipmentRepository) Create(in models.ShipmentInput) (models.Shipment, e
 			nullIfEmpty(in.BOEID), in.ForwarderName, in.CHAName,
 			in.DONumber, in.DOReleaseDate,
 			in.DOStatus, in.FreightLinerChargeStatus, in.FreightLinerPaidDate, in.FreightLinerNotes,
-			in.Status, nullIfEmpty(legacyDelivery), now,
+			in.Status, nullIfEmpty(legacyDelivery), now, now,
 		)
 		if execErr != nil {
 			return fmt.Errorf("insert shipment %s: %w", id, execErr)
@@ -373,6 +373,7 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 		return models.Shipment{}, err
 	}
 
+	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
 	err := transactions.WithinTx(context.Background(), r.db, func(tx *sql.Tx) error {
 		if in.BOEID != "" {
 			if err := EnsureActiveBOEAvailable(tx, in.BOEID, cleanID); err != nil {
@@ -416,7 +417,8 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 				freight_liner_paid_date = COALESCE(NULLIF(?, ''), freight_liner_paid_date),
 				freight_liner_notes = COALESCE(NULLIF(?, ''), freight_liner_notes),
 				status = ?,
-				date_of_delivery = ?
+				date_of_delivery = ?,
+				updated_at = ?
 			WHERE id = ? AND deleted_at IS NULL`,
 			in.SupplierID, in.InvoiceNumber, in.InvoiceDate, in.GoodsCategory,
 			in.InvoiceValue, in.InvoiceCurrency, in.Incoterm, nullIfEmpty(in.ShipmentMode), nullIfEmpty(in.ShipmentType),
@@ -428,7 +430,7 @@ func (r *ShipmentRepository) Update(id string, in models.ShipmentInput) (models.
 			in.BOEID, in.ForwarderName, in.CHAName,
 			in.DONumber, in.DOReleaseDate,
 			in.DOStatus, in.FreightLinerChargeStatus, in.FreightLinerPaidDate, in.FreightLinerNotes,
-			in.Status, nullIfEmpty(legacyDelivery),
+			in.Status, nullIfEmpty(legacyDelivery), nowUTC,
 			cleanID,
 		)
 		if execErr != nil {
@@ -705,7 +707,8 @@ func syncShipmentContainersTx(tx *sql.Tx, shipmentID string, inputs []models.Shi
 	}
 
 	summary := strings.Join(numbers, ", ")
-	if _, uErr := tx.Exec(`UPDATE shipments SET container_number = ? WHERE id = ? AND deleted_at IS NULL`, nullIfEmpty(summary), shipmentID); uErr != nil {
+	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+	if _, uErr := tx.Exec(`UPDATE shipments SET container_number = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, nullIfEmpty(summary), nowUTC, shipmentID); uErr != nil {
 		return fmt.Errorf("update shipment container summary: %w", uErr)
 	}
 	return nil
@@ -717,7 +720,8 @@ func (r *ShipmentRepository) SetFrozen(id string, frozen bool) (models.Shipment,
 	if frozen {
 		val = 1
 	}
-	res, err := r.db.Exec(`UPDATE shipments SET is_frozen = ? WHERE id = ? AND deleted_at IS NULL`, val, strings.TrimSpace(id))
+	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+	res, err := r.db.Exec(`UPDATE shipments SET is_frozen = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, val, nowUTC, strings.TrimSpace(id))
 	if err != nil {
 		return models.Shipment{}, err
 	}
@@ -742,33 +746,121 @@ func (r *ShipmentRepository) SoftDelete(id, userID string) error {
 	return nil
 }
 
+// ReadyForDeliveryChange captures one shipment status transition performed by the ready-for-delivery sweep.
+type ReadyForDeliveryChange struct {
+	ShipmentID     string
+	PreviousStatus string
+	NewStatus      string
+	UpdatedAt      string
+	ReferenceDate  string
+}
+
+func istLocation() *time.Location {
+	return time.FixedZone("IST", 19800)
+}
+
 // UpdateReadyForDelivery executes the 7-day BOE ready-for-delivery transition across eligible non-delivered shipments.
 func (r *ShipmentRepository) UpdateReadyForDelivery(referenceDate string) (int64, error) {
-	if strings.TrimSpace(referenceDate) == "" {
-		referenceDate = time.Now().UTC().Format("2006-01-02")
+	return r.UpdateReadyForDeliveryWithAudit(context.Background(), referenceDate, nil)
+}
+
+// UpdateReadyForDeliveryWithAudit atomically transitions eligible shipments to ready-dly, sets updated_at in UTC,
+// uses Asia/Kolkata when referenceDate is blank, and invokes onChangedTx once per modified shipment inside the transaction.
+func (r *ShipmentRepository) UpdateReadyForDeliveryWithAudit(
+	ctx context.Context,
+	referenceDate string,
+	onChangedTx func(tx *sql.Tx, change ReadyForDeliveryChange) error,
+) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	res, err := r.db.Exec(`
-		UPDATE shipments
-		SET status = 'ready-dly'
-		WHERE deleted_at IS NULL
-		  AND is_frozen = 0
-		  AND (date_of_delivery IS NULL OR TRIM(date_of_delivery) = '')
-		  AND LOWER(COALESCE(status, '')) NOT IN ('delivered', 'ready-dly', 'cancelled', 'closed', 'completed')
-		  AND EXISTS (
-		      SELECT 1
-		      FROM boe_calculations bc
-		      JOIN boe_details bd ON bd.id = bc.boe_id
-		      WHERE bc.shipment_id = shipments.id
-		        AND bc.deleted_at IS NULL
-		        AND bd.deleted_at IS NULL
-		        AND COALESCE(bd.duty_paid, 0) > 0
-		        AND bc.status != 'Awaiting BOE Data'
-		        AND date(bd.be_date, '+7 days') <= date(?)
-		  )`, referenceDate)
+	refDate := strings.TrimSpace(referenceDate)
+	if refDate == "" {
+		refDate = time.Now().In(istLocation()).Format("2006-01-02")
+	}
+
+	var updated int64
+	err := transactions.WithinTx(ctx, r.db, func(tx *sql.Tx) error {
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT id, COALESCE(status, '')
+			FROM shipments
+			WHERE deleted_at IS NULL
+			  AND is_frozen = 0
+			  AND (date_of_delivery IS NULL OR TRIM(date_of_delivery) = '')
+			  AND LOWER(COALESCE(status, '')) NOT IN ('delivered', 'ready-dly', 'cancelled', 'closed', 'completed')
+			  AND EXISTS (
+			      SELECT 1
+			      FROM boe_calculations bc
+			      JOIN boe_details bd ON bd.id = bc.boe_id
+			      WHERE bc.shipment_id = shipments.id
+			        AND bc.deleted_at IS NULL
+			        AND bd.deleted_at IS NULL
+			        AND COALESCE(bd.duty_paid, 0) > 0
+			        AND bc.status != 'Awaiting BOE Data'
+			        AND date(bd.be_date, '+7 days') <= date(?)
+			  )
+			ORDER BY id ASC`, refDate)
+		if qErr != nil {
+			return fmt.Errorf("query ready-dly candidates: %w", qErr)
+		}
+
+		type candidate struct {
+			id         string
+			prevStatus string
+		}
+		var candidates []candidate
+		for rows.Next() {
+			var c candidate
+			if sErr := rows.Scan(&c.id, &c.prevStatus); sErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan ready-dly candidate: %w", sErr)
+			}
+			candidates = append(candidates, c)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return rErr
+		}
+		_ = rows.Close()
+
+		nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+		for _, c := range candidates {
+			res, uErr := tx.ExecContext(ctx, `
+				UPDATE shipments
+				SET status = 'ready-dly',
+				    updated_at = ?
+				WHERE id = ?
+				  AND deleted_at IS NULL
+				  AND is_frozen = 0
+				  AND LOWER(COALESCE(status, '')) NOT IN ('delivered', 'ready-dly', 'cancelled', 'closed', 'completed')`,
+				nowUTC, c.id,
+			)
+			if uErr != nil {
+				return fmt.Errorf("update ready-dly shipment %s: %w", c.id, uErr)
+			}
+			aff, _ := res.RowsAffected()
+			if aff == 0 {
+				continue
+			}
+			updated += aff
+			if onChangedTx != nil {
+				if aErr := onChangedTx(tx, ReadyForDeliveryChange{
+					ShipmentID:     c.id,
+					PreviousStatus: c.prevStatus,
+					NewStatus:      "ready-dly",
+					UpdatedAt:      nowUTC,
+					ReferenceDate:  refDate,
+				}); aErr != nil {
+					return aErr
+				}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, fmt.Errorf("update ready-dly: %w", err)
 	}
-	return res.RowsAffected()
+	return updated, nil
 }
 
 // GetDetail fetches a shipment plus linked invoices, BOE details, and expenses.

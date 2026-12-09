@@ -98,7 +98,7 @@ export function OperationsCenterPage() {
   const handleRunOperationsTick = async () => {
     setTicking(true);
     try {
-      await workflowService.runDailyOperationsTick(currentUsername);
+      await workflowService.runOperationsTick();
       toast.success('Operations tick completed: recovery, correlation & 30m forecast updated');
       await refresh(true);
     } catch (err) {
@@ -200,7 +200,7 @@ export function OperationsCenterPage() {
             </Button>
             <Button
               onClick={() => void handleDetectExceptions()}
-              disabled={scanning || Boolean(overview?.restoreLocked)}
+              disabled={!canMutate || scanning || Boolean(overview?.restoreLocked)}
             >
               {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
               Run Exception Scan

@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/database/integrity"
+	"github.com/janayuv/import-manager-next/backend/logging"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
@@ -223,23 +226,143 @@ func (s *Service) Delete(id string) error {
 	return nil
 }
 
-// CheckReadyForDelivery runs the 7-day BOE ready-for-delivery transition check and returns rows updated.
+// CheckReadyForDelivery runs the 7-day BOE ready-for-delivery transition check, sets updated_at, and audits each changed shipment.
 func (s *Service) CheckReadyForDelivery(referenceDate string) (int64, error) {
 	sess, err := s.sec.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return 0, err
 	}
-	n, err := s.repo.UpdateReadyForDelivery(referenceDate)
+	n, err := s.repo.UpdateReadyForDeliveryWithAudit(context.Background(), referenceDate, func(tx *sql.Tx, ch repositories.ReadyForDeliveryChange) error {
+		if s.audit == nil {
+			return nil
+		}
+		return s.audit.RecordTableAuditTx(
+			tx,
+			"shipments",
+			ch.ShipmentID,
+			"UPDATE",
+			sess.UserID,
+			map[string]any{"status": ch.PreviousStatus},
+			map[string]any{"status": ch.NewStatus, "updatedAt": ch.UpdatedAt},
+			map[string]any{"source": "shipment.CheckReadyForDelivery", "referenceDate": ch.ReferenceDate},
+		)
+	})
 	if err != nil {
 		return 0, err
 	}
-	if n > 0 {
+	if n > 0 && s.audit != nil {
 		_ = s.audit.RecordUserActivity(sess.UserID, "shipment.ready_dly_sweep", "shipment", "", "SUCCESS", "INFO", map[string]any{
 			"updatedCount":  n,
 			"referenceDate": referenceDate,
 		})
 	}
 	return n, nil
+}
+
+// ReadyForDeliveryRunner adapts *Service for internal daily scheduler execution without Wails IPC exposure.
+type ReadyForDeliveryRunner struct {
+	svc         *Service
+	restoreCtrl *connection.RestoreControl
+	logger      *logging.Logger
+}
+
+// NewReadyForDeliveryRunner constructs a scheduler-facing ready-for-delivery sweep runner.
+func NewReadyForDeliveryRunner(svc *Service, restoreCtrl *connection.RestoreControl, logger *logging.Logger) *ReadyForDeliveryRunner {
+	return &ReadyForDeliveryRunner{
+		svc:         svc,
+		restoreCtrl: restoreCtrl,
+		logger:      logger,
+	}
+}
+
+func istLocation() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err == nil && loc != nil {
+		return loc
+	}
+	return time.FixedZone("IST", 5*3600+30*60)
+}
+
+func (r *ReadyForDeliveryRunner) logError(msg string, err error, attrs ...any) {
+	args := append([]any{"error", err}, attrs...)
+	if r.logger != nil {
+		r.logger.Error(msg, args...)
+		return
+	}
+	slog.Error(msg, args...)
+}
+
+// RunDailyReadyForDeliverySweep executes UpdateReadyForDelivery at most once per Asia/Kolkata calendar day.
+func (r *ReadyForDeliveryRunner) RunDailyReadyForDeliverySweep(ctx context.Context) error {
+	if r == nil || r.svc == nil || r.svc.db == nil || r.svc.repo == nil {
+		return nil
+	}
+	if r.restoreCtrl != nil && r.restoreCtrl.IsRestoring() {
+		return nil
+	}
+	return r.RunForDate(ctx, "")
+}
+
+// RunForDate executes the daily ready-for-delivery sweep using referenceDate (or today in Asia/Kolkata if blank).
+func (r *ReadyForDeliveryRunner) RunForDate(ctx context.Context, referenceDate string) error {
+	if r == nil || r.svc == nil || r.svc.db == nil || r.svc.repo == nil {
+		return nil
+	}
+	if r.restoreCtrl != nil && r.restoreCtrl.IsRestoring() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	todayIST := strings.TrimSpace(referenceDate)
+	if todayIST == "" {
+		todayIST = time.Now().In(istLocation()).Format("2006-01-02")
+	}
+
+	var lastSweepDate string
+	if err := r.svc.db.QueryRowContext(ctx,
+		`SELECT COALESCE(value, '') FROM app_metadata WHERE key = 'ready_for_delivery_last_sweep_date'`,
+	).Scan(&lastSweepDate); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		r.logError("ready-for-delivery sweep: read last sweep date failed", err)
+		return err
+	}
+	if strings.TrimSpace(lastSweepDate) == todayIST {
+		return nil
+	}
+
+	n, err := r.svc.repo.UpdateReadyForDeliveryWithAudit(ctx, todayIST, func(tx *sql.Tx, ch repositories.ReadyForDeliveryChange) error {
+		if r.svc.audit == nil {
+			return nil
+		}
+		return r.svc.audit.RecordTableAuditTx(
+			tx,
+			"shipments",
+			ch.ShipmentID,
+			"UPDATE",
+			"scheduler",
+			map[string]any{"status": ch.PreviousStatus},
+			map[string]any{"status": ch.NewStatus, "updatedAt": ch.UpdatedAt},
+			map[string]any{"source": "scheduler.ready_for_delivery_daily", "referenceDate": ch.ReferenceDate},
+		)
+	})
+	if err != nil {
+		r.logError("ready-for-delivery daily sweep failed", err, "referenceDate", todayIST)
+		return err
+	}
+
+	if _, mErr := r.svc.db.ExecContext(ctx,
+		`INSERT INTO app_metadata (key, value) VALUES ('ready_for_delivery_last_sweep_date', ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		todayIST,
+	); mErr != nil {
+		r.logError("ready-for-delivery sweep: persist last sweep date failed", mErr, "referenceDate", todayIST)
+		return mErr
+	}
+
+	if n > 0 && r.logger != nil {
+		r.logger.Info("ready-for-delivery daily sweep completed", "updatedCount", n, "referenceDate", todayIST)
+	}
+	return nil
 }
 
 // DownloadTemplateCSV exports an 18-column BOM-prefixed CRLF CSV template.

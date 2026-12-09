@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 28 {
-		t.Fatalf("expected 28 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 29 {
+		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -329,8 +329,8 @@ func TestMigration0028_GmailAgentSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 28 {
-		t.Fatalf("expected 28 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 29 {
+		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	for _, tbl := range []string{"gmail_agent_emails", "gmail_agent_attachments", "gmail_agent_proposals"} {
@@ -402,5 +402,63 @@ func TestMigration0028_GmailAgentSchema(t *testing.T) {
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gmail_agent_proposals WHERE email_id = 'EML-1'`).Scan(&propCount); err != nil || propCount != 0 {
 		t.Fatalf("expected cascaded proposal delete, got count=%d err=%v", propCount, err)
+	}
+}
+
+func TestMigration0029_WorkflowFixFirstHardening(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.5.1", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion != 29 {
+		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
+	}
+
+	// Verify shipments.updated_at column exists
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(shipments)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(shipments): %v", err)
+	}
+	hasUpdatedAt := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			t.Fatalf("scan table_info: %v", err)
+		}
+		if name == "updated_at" {
+			hasUpdatedAt = true
+		}
+	}
+	rows.Close()
+	if !hasUpdatedAt {
+		t.Fatalf("expected shipments.updated_at column to exist after migration 0029")
+	}
+
+	// Verify rule-auto-assign-load-balance is disabled in workflow_decision_rules and deployed env-prod version
+	var enabled int
+	if err := db.QueryRowContext(ctx, `SELECT enabled FROM workflow_decision_rules WHERE rule_id = 'rule-auto-assign-load-balance'`).Scan(&enabled); err != nil {
+		t.Fatalf("query rule-auto-assign-load-balance: %v", err)
+	}
+	if enabled != 0 {
+		t.Fatalf("expected rule-auto-assign-load-balance enabled=0, got %d", enabled)
+	}
+
+	var deployedVer string
+	if err := db.QueryRowContext(ctx, `
+		SELECT version_id FROM workflow_environment_deployment_log
+		WHERE tenant_id = 'tenant-default' AND environment_id = 'env-prod' AND rule_id = 'rule-auto-assign-load-balance' AND status = 'DEPLOYED'
+	`).Scan(&deployedVer); err != nil || deployedVer != "rule-auto-assign-load-balance-v-m0029" {
+		t.Fatalf("expected m0029 version deployed in env-prod, got %q err=%v", deployedVer, err)
 	}
 }

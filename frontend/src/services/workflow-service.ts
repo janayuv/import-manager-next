@@ -124,7 +124,7 @@ export const workflowService = {
   runBackgroundJobNow: (jobId: string): Promise<JobExecutionRecord> => WorkflowBindings.RunBackgroundJobNow(jobId),
   overrideRecoveryGuard: (jobId: string, reason: string): Promise<void> =>
     WorkflowBindings.OverrideRecoveryGuard(jobId, reason),
-  runDailyOperationsTick: (actor = 'operator'): Promise<void> => WorkflowBindings.RunDailyOperationsTick(actor),
+  runOperationsTick: (): Promise<void> => WorkflowBindings.RunOperationsTick(),
 
   // Automation Rules, Promotion, Canary, Cost Limits
   listRules: (): Promise<WorkflowRule[]> => WorkflowBindings.ListRules(),

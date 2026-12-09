@@ -42,11 +42,11 @@ func priorityForExceptionType(exType string) string {
 // DetectExceptions scans active non-delivered shipments for OVERDUE_ETA, MISSING_BOE (>7d), and MISSING_EXPENSE,
 // computes adaptive SLA deadlines, self-heals stale IN_PROGRESS (>14d) cases back to OPEN, and logs SLA escalations.
 func (s *Service) DetectExceptions() (models.ExceptionDetectionResult, error) {
-	sess, err := s.security.RequireAnyPermission(security.PermAutomationView, security.PermAutomationOpsCenter, security.PermDataRead)
+	sess, err := s.security.RequireAnyPermission(security.PermAutomationMutate, security.PermAutomationOpsCenter)
 	if err != nil {
 		return models.ExceptionDetectionResult{}, err
 	}
-	res, err := s.RunExceptionScanInternal(context.Background(), sess.UserID)
+	res, err := s.runExceptionScanInternal(context.Background(), sess.UserID)
 	if err != nil {
 		return models.ExceptionDetectionResult{}, err
 	}
@@ -54,15 +54,19 @@ func (s *Service) DetectExceptions() (models.ExceptionDetectionResult, error) {
 	return res, nil
 }
 
-// RunExceptionScanInternal executes the exception detector + SLA escalation pass (shared with background scheduler).
-func (s *Service) RunExceptionScanInternal(ctx context.Context, actor string) (models.ExceptionDetectionResult, error) {
+func (s *Service) runExceptionScanInternal(ctx context.Context, actor string) (models.ExceptionDetectionResult, error) {
+	return s.runExceptionScanAt(ctx, actor, time.Now().UTC())
+}
+
+// runExceptionScanAt executes the exception detector + SLA escalation pass using nowUTC for stored UTC timestamps
+// and Asia/Kolkata calendar dates for date-only comparisons.
+func (s *Service) runExceptionScanAt(ctx context.Context, actor string, nowUTC time.Time) (models.ExceptionDetectionResult, error) {
 	if err := s.restoreCtrl.RequireIdle(); err != nil {
 		return models.ExceptionDetectionResult{}, err
 	}
-	now := time.Now().UTC()
+	now := nowUTC.UTC()
 	nowStr := now.Format("2006-01-02 15:04:05")
-	todayStr := now.Format("2006-01-02")
-	sevenDaysAgo := now.AddDate(0, 0, -7).Format("2006-01-02")
+	todayStr, sevenDaysAgo := istDateBounds(now)
 	fourteenDaysAgo := now.AddDate(0, 0, -14).Format("2006-01-02 15:04:05")
 
 	var out models.ExceptionDetectionResult

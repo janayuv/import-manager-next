@@ -2,12 +2,14 @@ package shipment_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/database/migrations"
+	"github.com/janayuv/import-manager-next/backend/logging"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -608,5 +610,124 @@ func TestShipmentBOEExclusivityAndClearanceValidation(t *testing.T) {
 		InvoiceValue: 1000, FreightLinerPaidDate: "99-99-9999",
 	}); err == nil {
 		t.Fatalf("expected invalid FreightLinerPaidDate to fail")
+	}
+}
+
+func TestReadyForDeliverySweepAuditsSetsUpdatedAtAndLogsErrors(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_rfd_audit.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	logsDir := t.TempDir()
+	logger, err := logging.New(logsDir)
+	if err != nil {
+		t.Fatalf("init logger: %v", err)
+	}
+	defer func() { _ = logger.Close() }()
+
+	auditSvc := audit.NewService(db)
+	auditSvc.SetLogger(logger)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Sweep Audit Sup", Country: "DE", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	svc := shipment.NewService(db, secSvc, auditSvc)
+
+	for i, suffix := range []string{"A", "B"} {
+		boeID := "BOE-SA-" + suffix
+		if _, err := db.Exec(`
+			INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid, boe_stage)
+			VALUES (?, ?, '2026-10-01', 'INMAA4', 100000, 10000, 10000, 'FINAL_COPY')`,
+			boeID, "BE-SA-"+suffix,
+		); err != nil {
+			t.Fatalf("insert BOE %d: %v", i, err)
+		}
+		sh, err := svc.Create(models.ShipmentInput{
+			SupplierID: sup.ID, InvoiceNumber: "INV-SA-" + suffix, InvoiceDate: "2026-10-01",
+			GoodsCategory: "Parts", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "CIF",
+			Status: "customs-clearance", BOEID: boeID,
+		})
+		if err != nil {
+			t.Fatalf("create shipment %s: %v", suffix, err)
+		}
+		if _, err := db.Exec(`
+			INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+			VALUES (?, ?, ?, 'Sweep Audit Sup', ?, 'Reconciled', '{}', '[]', '{}')`,
+			"BOEC-SA-"+suffix, sh.ID, boeID, "INV-SA-"+suffix,
+		); err != nil {
+			t.Fatalf("insert calc %s: %v", suffix, err)
+		}
+	}
+
+	runner := shipment.NewReadyForDeliveryRunner(svc, connection.NewRestoreControl(), logger)
+	if err := runner.RunForDate(context.Background(), "2026-10-10"); err != nil {
+		t.Fatalf("RunForDate failed: %v", err)
+	}
+
+	// Both shipments must have status=ready-dly, non-empty updated_at, and 1 audit_logs entry each
+	var updatedRows, auditRows int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM shipments WHERE status = 'ready-dly' AND COALESCE(updated_at, '') != ''`).Scan(&updatedRows)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'shipments' AND action = 'UPDATE' AND user_id = 'scheduler'`).Scan(&auditRows)
+	if updatedRows != 2 || auditRows != 2 {
+		t.Fatalf("expected 2 updated shipments with updated_at and 2 audit_logs rows, got updated=%d audit=%d", updatedRows, auditRows)
+	}
+
+	// Normal shipment edit via svc.Update must also populate shipments.updated_at
+	shEdit, err := svc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-SA-EDIT", InvoiceDate: "2026-10-02",
+		GoodsCategory: "Parts", InvoiceValue: 500, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create editable shipment: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE shipments SET updated_at = NULL WHERE id = ?`, shEdit.ID); err != nil {
+		t.Fatalf("clear updated_at before Update: %v", err)
+	}
+	if _, err := svc.Update(shEdit.ID, models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-SA-EDIT", InvoiceDate: "2026-10-02",
+		GoodsCategory: "Machinery", InvoiceValue: 550, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "in-transit",
+	}); err != nil {
+		t.Fatalf("svc.Update: %v", err)
+	}
+	var editUpdatedAt string
+	if err := db.QueryRow(`SELECT COALESCE(updated_at, '') FROM shipments WHERE id = ?`, shEdit.ID).Scan(&editUpdatedAt); err != nil {
+		t.Fatalf("query edited shipment updated_at: %v", err)
+	}
+	if editUpdatedAt == "" {
+		t.Fatalf("expected svc.Update to populate shipments.updated_at")
+	}
+
+	// Simulate DB failure -> runner must return error AND write an error entry to the log file
+	_ = mgr.Close()
+	if err := runner.RunForDate(context.Background(), "2026-10-11"); err == nil {
+		t.Fatalf("expected RunForDate on closed DB to return error")
+	}
+	entries, readErr := os.ReadDir(logsDir)
+	if readErr != nil || len(entries) == 0 {
+		t.Fatalf("expected log files in %s, err=%v", logsDir, readErr)
+	}
+	var loggedError bool
+	for _, ent := range entries {
+		if b, rErr := os.ReadFile(filepath.Join(logsDir, ent.Name())); rErr == nil && strings.Contains(string(b), "ready-for-delivery") {
+			loggedError = true
+			break
+		}
+	}
+	if !loggedError {
+		t.Fatalf("expected ready-for-delivery failure to be logged to %s", logsDir)
 	}
 }

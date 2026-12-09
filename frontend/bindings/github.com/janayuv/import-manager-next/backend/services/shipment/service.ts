@@ -27,7 +27,7 @@ export function CheckDuplicate(supplierID: string, invoiceNumber: string, exclud
 }
 
 /**
- * CheckReadyForDelivery runs the 7-day BOE ready-for-delivery transition check and returns rows updated.
+ * CheckReadyForDelivery runs the 7-day BOE ready-for-delivery transition check, sets updated_at, and audits each changed shipment.
  */
 export function CheckReadyForDelivery(referenceDate: string): $CancellablePromise<number> {
     return $Call.ByID(2395066036, referenceDate);

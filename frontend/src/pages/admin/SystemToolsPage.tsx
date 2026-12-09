@@ -64,7 +64,7 @@ export function SystemToolsPage() {
   const handleRunOperationsTick = async () => {
     setBusy(true);
     try {
-      await workflowService.runDailyOperationsTick('admin');
+      await workflowService.runOperationsTick();
       toast.success('Daily operations, burst & forecast tick completed');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Operations tick failed');

@@ -360,7 +360,7 @@ func (s *Service) executeCanonicalJobLogic(ctx context.Context, jobID, actor str
 	nowStr := now.Format("2006-01-02 15:04:05")
 	switch jobID {
 	case "maintenance_cleanup":
-		res, err := s.RunExceptionScanInternal(ctx, actor)
+		res, err := s.runExceptionScanInternal(ctx, actor)
 		if err != nil {
 			return 0, err
 		}
@@ -378,95 +378,16 @@ func (s *Service) executeCanonicalJobLogic(ctx context.Context, jobID, actor str
 
 	case "automation_cycle":
 		cycleStart := time.Now()
-		res, err := s.RunExceptionScanInternal(ctx, actor)
+		res, err := s.runExceptionScanInternal(ctx, actor)
 		if err != nil {
 			return 0, err
 		}
-		var maxCostUnits float64 = 500000
-		var maxRecords int64 = 100
-		var maxExecMs int64 = 120000
-		_ = s.db.QueryRowContext(ctx,
-			`SELECT max_cost_units_per_cycle, max_records_processed_per_cycle, max_execution_time_per_cycle_ms FROM automation_cost_limits WHERE id = 'default'`,
-		).Scan(&maxCostUnits, &maxRecords, &maxExecMs)
-		if maxCostUnits <= 0 {
-			maxCostUnits = 500000
-		}
-		if maxRecords <= 0 {
-			maxRecords = 100
-		}
-		if maxExecMs <= 0 {
-			maxExecMs = 120000
-		}
+		maxCostUnits, maxRecords, maxExecMs := s.loadCycleCostLimits(ctx)
 
-		costWeights := loadRuleCostWeightsMap(ctx, s.db)
-
-		rulesRows, rErr := s.db.QueryContext(ctx,
-			`SELECT d.tenant_id, d.rule_id, d.version_id, v.rule_definition_json, COALESCE(v.definition_sha256, ''), v.created_by,
-			        COALESCE((SELECT c.sample_size_percentage FROM canary_rule_deployment c
-			                  WHERE c.rule_id = d.rule_id AND c.version_id = d.version_id AND c.deployment_status = 'ACTIVE' LIMIT 1), 100),
-			        COALESCE((SELECT 1 FROM canary_rule_deployment c
-			                  WHERE c.rule_id = d.rule_id AND c.version_id = d.version_id AND c.deployment_status = 'ACTIVE' LIMIT 1), 0)
-			 FROM workflow_environment_deployment_log d
-			 JOIN workflow_decision_rules r ON r.rule_id = d.rule_id
-			 JOIN workflow_rule_versions v ON v.rule_id = d.rule_id AND v.version_id = d.version_id
-			 WHERE d.tenant_id = ?
-			   AND d.environment_id = 'env-prod'
-			   AND d.status = 'DEPLOYED'
-			   AND r.enabled = 1
-			 ORDER BY r.priority DESC, r.updated_at ASC`,
-			defaultTenantID,
-		)
+		activeRules, rErr := s.loadActiveProdRules(ctx, "", nowStr)
 		if rErr != nil {
 			return 0, rErr
 		}
-		var activeRules []evalRuleSpec
-		for rulesRows.Next() {
-			var tenantID, ruleID, versionID, defJSON, defSHA, createdBy string
-			var canaryPct float64
-			var isCanary int
-			if rulesRows.Scan(&tenantID, &ruleID, &versionID, &defJSON, &defSHA, &createdBy, &canaryPct, &isCanary) != nil {
-				continue
-			}
-			var decErr error
-			if defSHA == "" && !strings.EqualFold(createdBy, "system") {
-				decErr = errors.New("missing definition_sha256 on non-system rule version")
-			}
-			var def immutableRuleDefinition
-			if decErr == nil {
-				def, _, decErr = decodeAndVerifyRuleDefinition(defJSON, defSHA)
-			}
-			if decErr != nil {
-				_, _ = s.db.ExecContext(ctx,
-					`INSERT INTO workflow_alert_signal_log (id, created_at, signal_type, severity, entity_id, message, details_json)
-					 VALUES (?, ?, 'RULE_CHECKSUM_MISMATCH', 'CRITICAL', ?, ?, ?)`,
-					newID("sig"), nowStr, ruleID,
-					fmt.Sprintf("Skipped prod rule %s version %s due to integrity error: %v", ruleID, versionID, decErr),
-					fmt.Sprintf(`{"ruleId":%q,"versionId":%q}`, ruleID, versionID),
-				)
-				continue
-			}
-			if !def.Enabled {
-				continue
-			}
-			costWeight := resolveRuleCostWeight(costWeights, ruleID, def.ActionType, def.RuleType)
-			activeRules = append(activeRules, evalRuleSpec{
-				id:         ruleID,
-				tenantID:   tenantID,
-				versionID:  versionID,
-				ruleType:   def.RuleType,
-				cond:       def.ConditionExpression,
-				action:     def.ActionType,
-				priority:   def.Priority,
-				canaryPct:  canaryPct,
-				costWeight: costWeight,
-				isCanary:   isCanary == 1,
-			})
-		}
-		_ = rulesRows.Close()
-
-		sort.SliceStable(activeRules, func(i, j int) bool {
-			return activeRules[i].priority > activeRules[j].priority
-		})
 
 		actionsApplied, skippedIdempotent, usedCostUnits, stopReason, telemetry := s.evaluateAutomationRules(ctx, activeRules, int(maxRecords), maxCostUnits, maxExecMs, cycleStart, nowStr)
 
@@ -697,6 +618,15 @@ func (s *Service) evaluateAutomationRules(
 				continue
 			}
 
+			var assignee string
+			if actionUpper == "AUTO_ASSIGN" {
+				var selErr error
+				assignee, selErr = s.selectAutoAssignUser(ctx, r.cond)
+				if selErr != nil || assignee == "" {
+					continue
+				}
+			}
+
 			execStart := time.Now()
 			appliedNow := false
 			dupSkip := false
@@ -747,9 +677,9 @@ func (s *Service) evaluateAutomationRules(
 
 				case "AUTO_ASSIGN":
 					res, uErr := tx.ExecContext(ctx,
-						`UPDATE exception_cases SET status = 'IN_PROGRESS', assigned_to = 'admin', assigned_at = ?, assignment_method = 'AUTO', updated_at = ?
+						`UPDATE exception_cases SET status = 'IN_PROGRESS', assigned_to = ?, assigned_at = ?, assignment_method = 'AUTO', updated_at = ?
 						 WHERE id = ? AND status = 'OPEN' AND COALESCE(assigned_to, '') = ''`,
-						nowStr, nowStr, ex.id,
+						assignee, nowStr, nowStr, ex.id,
 					)
 					if uErr != nil {
 						return uErr
@@ -757,15 +687,16 @@ func (s *Service) evaluateAutomationRules(
 					if n, _ := res.RowsAffected(); n == 0 {
 						return nil
 					}
+					logPayload, _ := json.Marshal(map[string]string{"assignedTo": assignee})
 					if _, lErr := tx.ExecContext(ctx,
 						`INSERT INTO workflow_automation_log (automation_id, rule_id, action_taken, target_entity, executed_at, execution_result, estimated_cost_units)
-						 VALUES (?, ?, 'AUTO_ASSIGN', ?, ?, '{"assignedTo":"admin"}', ?)`,
-						autID, r.id, ex.id, nowStr, r.costWeight,
+						 VALUES (?, ?, 'AUTO_ASSIGN', ?, ?, ?, ?)`,
+						autID, r.id, ex.id, nowStr, string(logPayload), r.costWeight,
 					); lErr != nil {
 						return lErr
 					}
 					ex.status = "IN_PROGRESS"
-					ex.assignedTo = "admin"
+					ex.assignedTo = assignee
 					appliedNow = true
 
 				case "PRIORITY_ADJUST":
@@ -855,9 +786,168 @@ func (s *Service) shouldAutoResolveException(ctx context.Context, condExpr, exTy
 	}
 }
 
-// RunDailyOperationsTick runs timeout recovery (circuit breaker), due scheduled jobs, alert correlation/suppression, burst detection, stabilization, and 30m forecasting.
-// Safe to invoke from the background scheduler.
-func (s *Service) RunDailyOperationsTick(actor string) error {
+func (s *Service) loadCycleCostLimits(ctx context.Context) (float64, int64, int64) {
+	var maxCostUnits float64 = 500000
+	var maxRecords int64 = 100
+	var maxExecMs int64 = 120000
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT max_cost_units_per_cycle, max_records_processed_per_cycle, max_execution_time_per_cycle_ms FROM automation_cost_limits WHERE id = 'default'`,
+	).Scan(&maxCostUnits, &maxRecords, &maxExecMs)
+	if maxCostUnits <= 0 {
+		maxCostUnits = 500000
+	}
+	if maxRecords <= 0 {
+		maxRecords = 100
+	}
+	if maxExecMs <= 0 {
+		maxExecMs = 120000
+	}
+	return maxCostUnits, maxRecords, maxExecMs
+}
+
+func (s *Service) loadActiveProdRules(ctx context.Context, actionFilter, nowStr string) ([]evalRuleSpec, error) {
+	costWeights := loadRuleCostWeightsMap(ctx, s.db)
+	rulesRows, rErr := s.db.QueryContext(ctx,
+		`SELECT d.tenant_id, d.rule_id, d.version_id, v.rule_definition_json, COALESCE(v.definition_sha256, ''), v.created_by,
+		        COALESCE((SELECT c.sample_size_percentage FROM canary_rule_deployment c
+		                  WHERE c.rule_id = d.rule_id AND c.version_id = d.version_id AND c.deployment_status = 'ACTIVE' LIMIT 1), 100),
+		        COALESCE((SELECT 1 FROM canary_rule_deployment c
+		                  WHERE c.rule_id = d.rule_id AND c.version_id = d.version_id AND c.deployment_status = 'ACTIVE' LIMIT 1), 0)
+		 FROM workflow_environment_deployment_log d
+		 JOIN workflow_decision_rules r ON r.rule_id = d.rule_id
+		 JOIN workflow_rule_versions v ON v.rule_id = d.rule_id AND v.version_id = d.version_id
+		 WHERE d.tenant_id = ?
+		   AND d.environment_id = 'env-prod'
+		   AND d.status = 'DEPLOYED'
+		   AND r.enabled = 1
+		 ORDER BY r.priority DESC, r.updated_at ASC`,
+		defaultTenantID,
+	)
+	if rErr != nil {
+		return nil, rErr
+	}
+	defer rulesRows.Close()
+
+	wantAction := strings.ToUpper(strings.TrimSpace(actionFilter))
+	var activeRules []evalRuleSpec
+	for rulesRows.Next() {
+		var tenantID, ruleID, versionID, defJSON, defSHA, createdBy string
+		var canaryPct float64
+		var isCanary int
+		if rulesRows.Scan(&tenantID, &ruleID, &versionID, &defJSON, &defSHA, &createdBy, &canaryPct, &isCanary) != nil {
+			continue
+		}
+		var decErr error
+		if defSHA == "" && !strings.EqualFold(createdBy, "system") {
+			decErr = errors.New("missing definition_sha256 on non-system rule version")
+		}
+		var def immutableRuleDefinition
+		if decErr == nil {
+			def, _, decErr = decodeAndVerifyRuleDefinition(defJSON, defSHA)
+		}
+		if decErr != nil {
+			_, _ = s.db.ExecContext(ctx,
+				`INSERT INTO workflow_alert_signal_log (id, created_at, signal_type, severity, entity_id, message, details_json)
+				 VALUES (?, ?, 'RULE_CHECKSUM_MISMATCH', 'CRITICAL', ?, ?, ?)`,
+				newID("sig"), nowStr, ruleID,
+				fmt.Sprintf("Skipped prod rule %s version %s due to integrity error: %v", ruleID, versionID, decErr),
+				fmt.Sprintf(`{"ruleId":%q,"versionId":%q}`, ruleID, versionID),
+			)
+			continue
+		}
+		if !def.Enabled {
+			continue
+		}
+		act := strings.ToUpper(strings.TrimSpace(def.ActionType))
+		if act == "" {
+			act = strings.ToUpper(strings.TrimSpace(def.RuleType))
+		}
+		if wantAction != "" && act != wantAction {
+			continue
+		}
+		costWeight := resolveRuleCostWeight(costWeights, ruleID, def.ActionType, def.RuleType)
+		activeRules = append(activeRules, evalRuleSpec{
+			id:         ruleID,
+			tenantID:   tenantID,
+			versionID:  versionID,
+			ruleType:   def.RuleType,
+			cond:       def.ConditionExpression,
+			action:     def.ActionType,
+			priority:   def.Priority,
+			canaryPct:  canaryPct,
+			costWeight: costWeight,
+			isCanary:   isCanary == 1,
+		})
+	}
+	if err := rulesRows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(activeRules, func(i, j int) bool {
+		return activeRules[i].priority > activeRules[j].priority
+	})
+	return activeRules, nil
+}
+
+// selectAutoAssignUser resolves the least-loaded eligible user from user_roles without hardcoding a fallback identity.
+func (s *Service) selectAutoAssignUser(ctx context.Context, condExpr string) (string, error) {
+	allowedRoles := map[string]bool{
+		string(security.RoleAdministrator): true,
+		string(security.RoleManager):       true,
+		string(security.RoleOperator):      true,
+	}
+	var cond struct {
+		Roles []string `json:"roles"`
+	}
+	if strings.HasPrefix(strings.TrimSpace(condExpr), "{") && json.Unmarshal([]byte(condExpr), &cond) == nil && len(cond.Roles) > 0 {
+		parsed := map[string]bool{}
+		for _, raw := range cond.Roles {
+			if r, ok := security.ParseRole(raw); ok && r != security.RoleViewer {
+				parsed[string(r)] = true
+			}
+		}
+		if len(parsed) > 0 {
+			allowedRoles = parsed
+		}
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT ur.user_id, ur.role,
+		        (SELECT COUNT(*) FROM exception_cases ec WHERE ec.assigned_to = ur.user_id AND ec.status = 'IN_PROGRESS') AS active_load
+		 FROM user_roles ur
+		 ORDER BY active_load ASC, ur.id ASC`,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var userID, rawRole string
+		var load int
+		if rows.Scan(&userID, &rawRole, &load) != nil {
+			continue
+		}
+		canonRole, ok := security.ParseRole(rawRole)
+		if !ok || !allowedRoles[string(canonRole)] {
+			continue
+		}
+		if trimmed := strings.TrimSpace(userID); trimmed != "" {
+			return trimmed, nil
+		}
+	}
+	return "", rows.Err()
+}
+
+// RunOperationsTick triggers a daily operations tick from an authorized admin or ops-center UI session.
+func (s *Service) RunOperationsTick() error {
+	sess, err := s.security.RequireAnyPermission(security.PermAutomationMutate, security.PermAutomationOpsCenter)
+	if err != nil {
+		return err
+	}
+	return s.runDailyOperationsTick(sess.UserID)
+}
+
+func (s *Service) runDailyOperationsTick(actor string) error {
 	if err := s.restoreCtrl.RequireIdle(); err != nil {
 		return err
 	}
@@ -865,12 +955,60 @@ func (s *Service) RunDailyOperationsTick(actor string) error {
 	if err := s.detectAndRecoverTimedOutJobs(ctx); err != nil {
 		return err
 	}
-	s.runDueScheduledJobs(ctx, actor)
+	ranAutoCycle := s.runDueScheduledJobs(ctx, actor)
+	if !ranAutoCycle {
+		if _, _, err := s.runExceptionScanAndAutoResolve(ctx, actor); err != nil {
+			return err
+		}
+	}
 	_, _, err := s.runObservabilityAndIncidentPipeline(ctx)
 	return err
 }
 
-func (s *Service) runDueScheduledJobs(ctx context.Context, actor string) {
+func (s *Service) runExceptionScanAndAutoResolve(ctx context.Context, actor string) (models.ExceptionDetectionResult, int, error) {
+	if err := s.restoreCtrl.RequireIdle(); err != nil {
+		return models.ExceptionDetectionResult{}, 0, err
+	}
+	release, ok := s.acquireJobLock("automation_cycle")
+	if !ok {
+		return models.ExceptionDetectionResult{}, 0, nil
+	}
+	defer release()
+
+	res, err := s.runExceptionScanInternal(ctx, actor)
+	if err != nil {
+		return models.ExceptionDetectionResult{}, 0, err
+	}
+	nowStr := time.Now().UTC().Format("2006-01-02 15:04:05")
+	cycleStart := time.Now()
+	maxCostUnits, maxRecords, maxExecMs := s.loadCycleCostLimits(ctx)
+	autoRules, rErr := s.loadActiveProdRules(ctx, "AUTO_RESOLVE", nowStr)
+	if rErr != nil {
+		return res, 0, rErr
+	}
+	if len(autoRules) == 0 {
+		return res, 0, nil
+	}
+
+	actionsApplied, _, _, _, telemetry := s.evaluateAutomationRules(ctx, autoRules, int(maxRecords), maxCostUnits, maxExecMs, cycleStart, nowStr)
+	hasCanary := false
+	for _, r := range autoRules {
+		if ct, ok := telemetry[r.id+"|"+r.versionID]; ok {
+			if r.isCanary {
+				hasCanary = true
+				_ = s.recordCanaryCohortMetricsInternal(ctx, r.id, r.versionID, nowStr, ct.canary, ct.control)
+			} else {
+				_ = s.recordCanaryCohortMetricsInternal(ctx, r.id, r.versionID, nowStr, models.CanaryCohortMetrics{}, ct.canary)
+			}
+		}
+	}
+	if hasCanary {
+		_, _ = s.evaluateAllActiveCanaries(ctx, actor)
+	}
+	return res, actionsApplied, nil
+}
+
+func (s *Service) runDueScheduledJobs(ctx context.Context, actor string) bool {
 	// Ordered respect for canonical dependencies: maintenance_cleanup -> automation_cycle -> cost_metrics_aggregation -> deployment_safety_checks -> risk_evaluation.
 	// observability_update runs on every tick via runObservabilityAndIncidentPipeline above.
 	orderedJobs := []string{
@@ -880,6 +1018,7 @@ func (s *Service) runDueScheduledJobs(ctx context.Context, actor string) {
 		"deployment_safety_checks",
 		"risk_evaluation",
 	}
+	ranAutoCycle := false
 	for _, jobID := range orderedJobs {
 		var enabled int
 		if err := s.db.QueryRowContext(ctx, `SELECT is_enabled FROM workflow_background_jobs WHERE job_id = ?`, jobID).Scan(&enabled); err != nil || enabled != 1 {
@@ -908,9 +1047,12 @@ func (s *Service) runDueScheduledJobs(ctx context.Context, actor string) {
 			}
 		}
 		if due {
-			_, _ = s.runJobInternal(ctx, jobID, actor)
+			if _, err := s.runJobInternal(ctx, jobID, actor); err == nil && jobID == "automation_cycle" {
+				ranAutoCycle = true
+			}
 		}
 	}
+	return ranAutoCycle
 }
 
 func (s *Service) detectAndRecoverTimedOutJobs(ctx context.Context) error {

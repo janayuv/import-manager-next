@@ -1,12 +1,15 @@
 package workflow
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"sync"
+	"time"
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
+	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
@@ -67,9 +70,61 @@ func (s *Service) acquireJobLock(jobID string) (func(), bool) {
 	}, true
 }
 
-// SetDB rebinds the service to an active database handle.
-func (s *Service) SetDB(db *sql.DB) {
+func (s *Service) setDB(db *sql.DB) {
 	s.db = db
+}
+
+// InternalRunner exposes internal scheduler, scan, and DB-rebinding operations
+// without registering them on the Wails-bound *Service.
+type InternalRunner struct {
+	svc *Service
+}
+
+// NewInternalRunner constructs an InternalRunner backed by svc.
+func NewInternalRunner(svc *Service) *InternalRunner {
+	return &InternalRunner{svc: svc}
+}
+
+// SetDB rebinds the underlying workflow service to an active database handle.
+func (r *InternalRunner) SetDB(db *sql.DB) {
+	if r != nil && r.svc != nil {
+		r.svc.setDB(db)
+	}
+}
+
+// RunDailyOperationsTick executes timeout recovery, due scheduled jobs, 5-minute exception/auto-resolve pass, and observability.
+func (r *InternalRunner) RunDailyOperationsTick(actor string) error {
+	if r == nil || r.svc == nil {
+		return nil
+	}
+	return r.svc.runDailyOperationsTick(actor)
+}
+
+// RunExceptionScanInternal executes the exception detector + SLA escalation pass without Wails exposure.
+func (r *InternalRunner) RunExceptionScanInternal(ctx context.Context, actor string) (models.ExceptionDetectionResult, error) {
+	if r == nil || r.svc == nil {
+		return models.ExceptionDetectionResult{}, nil
+	}
+	return r.svc.runExceptionScanInternal(ctx, actor)
+}
+
+// RunExceptionScanAndAutoResolve runs the exception scan and evaluates enabled AUTO_RESOLVE rules.
+func (r *InternalRunner) RunExceptionScanAndAutoResolve(ctx context.Context, actor string) (models.ExceptionDetectionResult, int, error) {
+	if r == nil || r.svc == nil {
+		return models.ExceptionDetectionResult{}, 0, nil
+	}
+	return r.svc.runExceptionScanAndAutoResolve(ctx, actor)
+}
+
+func istLocation() *time.Location {
+	return time.FixedZone("IST", 19800)
+}
+
+func istDateBounds(now time.Time) (string, string) {
+	istNow := now.In(istLocation())
+	todayStr := istNow.Format("2006-01-02")
+	sevenDaysAgoStr := istNow.AddDate(0, 0, -7).Format("2006-01-02")
+	return todayStr, sevenDaysAgoStr
 }
 
 func newID(prefix string) string {

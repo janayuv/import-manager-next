@@ -792,15 +792,16 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		}
 
 		// Sync 1:1 shipments.boe_id (setting when linked, clearing when explicitly unlinked)
+		shipNowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
 		if boeID != "" {
 			if bErr := repositories.EnsureActiveBOEAvailable(tx, boeID, sh.ID); bErr != nil {
 				return bErr
 			}
-			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = ? WHERE id = ? AND deleted_at IS NULL`, boeID, sh.ID); bErr != nil {
+			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, boeID, shipNowUTC, sh.ID); bErr != nil {
 				return bErr
 			}
 		} else {
-			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ? AND deleted_at IS NULL`, sh.ID); bErr != nil {
+			if _, bErr := tx.Exec(`UPDATE shipments SET boe_id = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, shipNowUTC, sh.ID); bErr != nil {
 				return bErr
 			}
 		}
@@ -808,7 +809,7 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		// Transition shipment status -> customs-clearance unless already delivered/terminal.
 		curSt := strings.ToLower(strings.TrimSpace(sh.Status))
 		if curSt != "delivered" && curSt != "ready-dly" && curSt != "cancelled" && curSt != "closed" && curSt != "completed" {
-			if _, sErr := tx.Exec(`UPDATE shipments SET status = 'customs-clearance' WHERE id = ? AND deleted_at IS NULL`, sh.ID); sErr != nil {
+			if _, sErr := tx.Exec(`UPDATE shipments SET status = 'customs-clearance', updated_at = ? WHERE id = ? AND deleted_at IS NULL`, shipNowUTC, sh.ID); sErr != nil {
 				return sErr
 			}
 		}
@@ -822,9 +823,6 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, fmt.Errorf("save BOE calculation: %w", err)
 	}
 
-	if boeID != "" && dutyPaid > 0 {
-		_, _ = s.shipRepo.UpdateReadyForDelivery("")
-	}
 	if s.audit != nil {
 		_ = s.audit.RecordTableAudit("boe_calculations", calcID, "UPSERT", sess.UserID, nil, result, map[string]any{
 			"shipmentId": sh.ID,
