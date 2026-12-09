@@ -155,11 +155,13 @@ func (s *Service) RunExceptionScanInternal(ctx context.Context, actor string) (m
 			); err != nil {
 				return err
 			}
-			_, _ = tx.ExecContext(ctx,
-				`INSERT INTO exception_lifecycle_events (id, exception_case_id, old_status, new_status, actor, created_at)
-				 VALUES (?, ?, 'NONE', 'OPEN', ?, ?)`,
-				newID("exev"), caseID, actor, nowStr,
-			)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO exception_lifecycle_events (id, exception_case_id, event_type, user_id, details, created_at)
+				 VALUES (?, ?, 'CREATED', ?, ?, ?)`,
+				newID("exev"), caseID, actor, fmt.Sprintf("NONE -> OPEN (%s)", c.exType), nowStr,
+			); err != nil {
+				return err
+			}
 			out.CreatedCount++
 		}
 
@@ -186,11 +188,13 @@ func (s *Service) RunExceptionScanInternal(ctx context.Context, actor string) (m
 					 WHERE id = ? AND status = 'IN_PROGRESS'`,
 					nowStr, sid,
 				); uErr == nil {
-					_, _ = tx.ExecContext(ctx,
-						`INSERT INTO exception_lifecycle_events (id, exception_case_id, old_status, new_status, actor, created_at)
-						 VALUES (?, ?, 'IN_PROGRESS', 'OPEN', 'self_heal', ?)`,
+					if _, lErr := tx.ExecContext(ctx,
+						`INSERT INTO exception_lifecycle_events (id, exception_case_id, event_type, user_id, details, created_at)
+						 VALUES (?, ?, 'SELF_HEALED', 'self_heal', 'IN_PROGRESS -> OPEN (stale > 14d)', ?)`,
 						newID("exev"), sid, nowStr,
-					)
+					); lErr != nil {
+						return lErr
+					}
 					out.SelfHealedCount++
 				}
 			}
@@ -217,11 +221,13 @@ func (s *Service) RunExceptionScanInternal(ctx context.Context, actor string) (m
 					`UPDATE exception_cases SET sla_status = 'BREACHED', priority = 'CRITICAL', updated_at = ? WHERE id = ?`,
 					nowStr, b[0],
 				)
-				_, _ = tx.ExecContext(ctx,
-					`INSERT INTO exception_escalation_log (id, exception_case_id, escalation_level, escalated_to, reason, created_at)
-					 VALUES (?, ?, 1, 'admin', 'SLA deadline exceeded', ?)`,
-					newID("esc"), b[0], nowStr,
-				)
+				if _, eErr := tx.ExecContext(ctx,
+					`INSERT INTO exception_escalation_log (id, exception_case_id, exception_type, escalation_level, notify_role, details, created_at)
+					 VALUES (?, ?, ?, 1, 'admin', 'SLA deadline exceeded', ?)`,
+					newID("esc"), b[0], b[1], nowStr,
+				); eErr != nil {
+					return eErr
+				}
 				out.EscalatedCount++
 			}
 		}
@@ -243,19 +249,23 @@ func (s *Service) ListExceptions(statusFilter, priorityFilter string) ([]models.
 	where := []string{"1=1"}
 	var args []any
 	if st := strings.TrimSpace(statusFilter); st != "" && !strings.EqualFold(st, "all") {
-		where = append(where, "status = ?")
+		where = append(where, "ec.status = ?")
 		args = append(args, strings.ToUpper(st))
 	}
 	if pr := strings.TrimSpace(priorityFilter); pr != "" && !strings.EqualFold(pr, "all") {
-		where = append(where, "priority = ?")
+		where = append(where, "ec.priority = ?")
 		args = append(args, strings.ToUpper(pr))
 	}
 
 	rows, err := s.db.Query(
-		`SELECT id, exception_type, entity_type, entity_id, status, priority,
-		        COALESCE(assigned_to, ''), COALESCE(assigned_at, ''), created_at, updated_at,
-		        COALESCE(resolved_by, ''), COALESCE(resolved_at, ''), COALESCE(sla_deadline, ''), sla_status
-		 FROM exception_cases WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT 200`,
+		`SELECT ec.id, ec.exception_type, ec.entity_type, ec.entity_id, ec.status, ec.priority,
+		        COALESCE(ec.assigned_to, ''), COALESCE(ec.assigned_at, ''), ec.created_at, ec.updated_at,
+		        COALESCE(ec.resolved_by, ''), COALESCE(ec.resolved_at, ''), COALESCE(ec.sla_deadline, ''), ec.sla_status,
+		        COALESCE(sh.invoice_number, ''), COALESCE(sup.supplier_name, ''), COALESCE(sh.status, ''), COALESCE(sh.eta, '')
+		 FROM exception_cases ec
+		 LEFT JOIN shipments sh ON ec.entity_type = 'shipment' AND ec.entity_id = sh.id
+		 LEFT JOIN suppliers sup ON sh.supplier_id = sup.id
+		 WHERE `+strings.Join(where, " AND ")+` ORDER BY ec.created_at DESC LIMIT 200`,
 		args...,
 	)
 	if err != nil {
@@ -267,7 +277,8 @@ func (s *Service) ListExceptions(statusFilter, priorityFilter string) ([]models.
 	for rows.Next() {
 		var ex models.ExceptionCase
 		if err := rows.Scan(&ex.ID, &ex.ExceptionType, &ex.EntityType, &ex.EntityID, &ex.Status, &ex.Priority,
-			&ex.AssignedTo, &ex.AssignedAt, &ex.CreatedAt, &ex.UpdatedAt, &ex.ResolvedBy, &ex.ResolvedAt, &ex.SLADeadline, &ex.SLAStatus); err != nil {
+			&ex.AssignedTo, &ex.AssignedAt, &ex.CreatedAt, &ex.UpdatedAt, &ex.ResolvedBy, &ex.ResolvedAt, &ex.SLADeadline, &ex.SLAStatus,
+			&ex.InvoiceNumber, &ex.SupplierName, &ex.ShipmentStatus, &ex.ShipmentETA); err != nil {
 			return nil, err
 		}
 		out = append(out, ex)
@@ -278,9 +289,116 @@ func (s *Service) ListExceptions(statusFilter, priorityFilter string) ([]models.
 	return out, rows.Err()
 }
 
+// GetExceptionDetails returns an exception case along with its notes, lifecycle history, and SLA escalations.
+func (s *Service) GetExceptionDetails(caseID string) (models.ExceptionCaseDetails, error) {
+	if _, err := s.security.RequireAnyPermission(security.PermAutomationView, security.PermAutomationOpsCenter, security.PermDataRead); err != nil {
+		return models.ExceptionCaseDetails{}, err
+	}
+	var out models.ExceptionCaseDetails
+	err := s.db.QueryRow(
+		`SELECT ec.id, ec.exception_type, ec.entity_type, ec.entity_id, ec.status, ec.priority,
+		        COALESCE(ec.assigned_to, ''), COALESCE(ec.assigned_at, ''), ec.created_at, ec.updated_at,
+		        COALESCE(ec.resolved_by, ''), COALESCE(ec.resolved_at, ''), COALESCE(ec.sla_deadline, ''), ec.sla_status,
+		        COALESCE(sh.invoice_number, ''), COALESCE(sup.supplier_name, ''), COALESCE(sh.status, ''), COALESCE(sh.eta, '')
+		 FROM exception_cases ec
+		 LEFT JOIN shipments sh ON ec.entity_type = 'shipment' AND ec.entity_id = sh.id
+		 LEFT JOIN suppliers sup ON sh.supplier_id = sup.id
+		 WHERE ec.id = ?`,
+		caseID,
+	).Scan(
+		&out.Case.ID, &out.Case.ExceptionType, &out.Case.EntityType, &out.Case.EntityID, &out.Case.Status, &out.Case.Priority,
+		&out.Case.AssignedTo, &out.Case.AssignedAt, &out.Case.CreatedAt, &out.Case.UpdatedAt,
+		&out.Case.ResolvedBy, &out.Case.ResolvedAt, &out.Case.SLADeadline, &out.Case.SLAStatus,
+		&out.Case.InvoiceNumber, &out.Case.SupplierName, &out.Case.ShipmentStatus, &out.Case.ShipmentETA,
+	)
+	if err != nil {
+		return models.ExceptionCaseDetails{}, fmt.Errorf("exception case %q not found: %w", caseID, err)
+	}
+
+	out.Notes = []models.ExceptionNote{}
+	if nRows, nErr := s.db.Query(
+		`SELECT note_id, exception_case_id, user_id, note_text, created_at
+		 FROM exception_notes WHERE exception_case_id = ? ORDER BY datetime(created_at) DESC, rowid DESC`,
+		caseID,
+	); nErr == nil {
+		defer nRows.Close()
+		for nRows.Next() {
+			var n models.ExceptionNote
+			if nRows.Scan(&n.NoteID, &n.ExceptionCaseID, &n.UserID, &n.NoteText, &n.CreatedAt) == nil {
+				out.Notes = append(out.Notes, n)
+			}
+		}
+	}
+
+	out.Lifecycle = []models.ExceptionLifecycleEvent{}
+	if lRows, lErr := s.db.Query(
+		`SELECT id, exception_case_id, event_type, COALESCE(user_id, ''), COALESCE(details, ''), created_at
+		 FROM exception_lifecycle_events WHERE exception_case_id = ? ORDER BY datetime(created_at) DESC, rowid DESC`,
+		caseID,
+	); lErr == nil {
+		defer lRows.Close()
+		for lRows.Next() {
+			var ev models.ExceptionLifecycleEvent
+			if lRows.Scan(&ev.ID, &ev.ExceptionCaseID, &ev.EventType, &ev.UserID, &ev.Details, &ev.CreatedAt) == nil {
+				out.Lifecycle = append(out.Lifecycle, ev)
+			}
+		}
+	}
+
+	out.Escalations = []models.ExceptionEscalationRecord{}
+	if eRows, eErr := s.db.Query(
+		`SELECT id, exception_case_id, exception_type, escalation_level, notify_role, details, created_at
+		 FROM exception_escalation_log WHERE exception_case_id = ? ORDER BY datetime(created_at) DESC, rowid DESC`,
+		caseID,
+	); eErr == nil {
+		defer eRows.Close()
+		for eRows.Next() {
+			var esc models.ExceptionEscalationRecord
+			if eRows.Scan(&esc.ID, &esc.ExceptionCaseID, &esc.ExceptionType, &esc.EscalationLevel, &esc.NotifyRole, &esc.Details, &esc.CreatedAt) == nil {
+				out.Escalations = append(out.Escalations, esc)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// AddExceptionNote attaches an investigation note to an exception case without changing its status.
+func (s *Service) AddExceptionNote(caseID, noteText string) (models.ExceptionNote, error) {
+	sess, err := s.security.RequireAnyPermission(security.PermAutomationMutate, security.PermAutomationOpsCenter, security.PermDataWrite)
+	if err != nil {
+		return models.ExceptionNote{}, err
+	}
+	trimmed := strings.TrimSpace(noteText)
+	if trimmed == "" {
+		return models.ExceptionNote{}, errors.New("note text cannot be empty")
+	}
+	var exists int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exception_cases WHERE id = ?`, caseID).Scan(&exists); err != nil || exists == 0 {
+		return models.ExceptionNote{}, fmt.Errorf("exception case %q not found", caseID)
+	}
+	nowStr := time.Now().UTC().Format("2006-01-02 15:04:05")
+	note := models.ExceptionNote{
+		NoteID:          newID("exnote"),
+		ExceptionCaseID: caseID,
+		UserID:          sess.UserID,
+		NoteText:        trimmed,
+		CreatedAt:       nowStr,
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO exception_notes (note_id, exception_case_id, user_id, note_text, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		note.NoteID, note.ExceptionCaseID, note.UserID, note.NoteText, note.CreatedAt,
+	); err != nil {
+		return models.ExceptionNote{}, err
+	}
+	_ = s.audit.RecordTableAudit("exception_notes", note.NoteID, "INSERT", sess.UserID, nil, note, nil)
+	return note, nil
+}
+
 // TransitionException enforces valid lifecycle transitions (terminal RESOLVED/IGNORED cannot reopen).
 func (s *Service) TransitionException(caseID, newStatus, noteText string) (models.ExceptionCase, error) {
-	sess, err := s.security.RequireAnyPermission(security.PermAutomationMutate, security.PermDataWrite)
+	sess, err := s.security.RequireAnyPermission(security.PermAutomationMutate, security.PermAutomationOpsCenter, security.PermDataWrite)
 	if err != nil {
 		return models.ExceptionCase{}, err
 	}
@@ -289,8 +407,8 @@ func (s *Service) TransitionException(caseID, newStatus, noteText string) (model
 		return models.ExceptionCase{}, fmt.Errorf("invalid exception status %q", newStatus)
 	}
 
-	var curStatus string
-	if err := s.db.QueryRow(`SELECT status FROM exception_cases WHERE id = ?`, caseID).Scan(&curStatus); err != nil {
+	var curStatus, exType, entityID string
+	if err := s.db.QueryRow(`SELECT status, exception_type, entity_id FROM exception_cases WHERE id = ?`, caseID).Scan(&curStatus, &exType, &entityID); err != nil {
 		return models.ExceptionCase{}, fmt.Errorf("exception case %q not found: %w", caseID, err)
 	}
 	if (curStatus == "RESOLVED" || curStatus == "IGNORED") && (target == "OPEN" || target == "IN_PROGRESS") {
@@ -306,11 +424,13 @@ func (s *Service) TransitionException(caseID, newStatus, noteText string) (model
 			); err != nil {
 				return err
 			}
-			_, _ = tx.Exec(
-				`INSERT INTO exception_resolution_log (id, exception_case_id, resolution_type, resolved_by, notes, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?)`,
-				newID("exres"), caseID, target, sess.UserID, noteText, nowStr,
-			)
+			if _, err := tx.Exec(
+				`INSERT INTO exception_resolution_log (resolution_id, exception_case_id, exception_type, entity_id, status, resolved_by, resolved_at, notes)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				newID("exres"), caseID, exType, entityID, target, sess.UserID, nowStr, strings.TrimSpace(noteText),
+			); err != nil {
+				return err
+			}
 		} else {
 			if _, err := tx.Exec(
 				`UPDATE exception_cases
@@ -325,17 +445,21 @@ func (s *Service) TransitionException(caseID, newStatus, noteText string) (model
 				return err
 			}
 		}
-		_, _ = tx.Exec(
-			`INSERT INTO exception_lifecycle_events (id, exception_case_id, old_status, new_status, actor, created_at)
+		if _, err := tx.Exec(
+			`INSERT INTO exception_lifecycle_events (id, exception_case_id, event_type, user_id, details, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?)`,
-			newID("exev"), caseID, curStatus, target, sess.UserID, nowStr,
-		)
+			newID("exev"), caseID, "TRANSITION_"+target, sess.UserID, fmt.Sprintf("%s -> %s", curStatus, target), nowStr,
+		); err != nil {
+			return err
+		}
 		if strings.TrimSpace(noteText) != "" {
-			_, _ = tx.Exec(
+			if _, err := tx.Exec(
 				`INSERT INTO exception_notes (note_id, exception_case_id, user_id, note_text, created_at)
 				 VALUES (?, ?, ?, ?, ?)`,
 				newID("exnote"), caseID, sess.UserID, strings.TrimSpace(noteText), nowStr,
-			)
+			); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

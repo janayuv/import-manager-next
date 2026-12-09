@@ -730,8 +730,8 @@ func (s *Service) evaluateAutomationRules(
 						return nil
 					}
 					if _, eErr := tx.ExecContext(ctx,
-						`INSERT INTO exception_lifecycle_events (id, exception_case_id, old_status, new_status, actor, created_at) VALUES (?, ?, ?, 'RESOLVED', ?, ?)`,
-						newID("exev"), ex.id, ex.status, "rule:"+r.id+":"+r.versionID, nowStr,
+						`INSERT INTO exception_lifecycle_events (id, exception_case_id, event_type, user_id, details, created_at) VALUES (?, ?, 'AUTO_RESOLVED', ?, ?, ?)`,
+						newID("exev"), ex.id, "rule:"+r.id+":"+r.versionID, fmt.Sprintf("%s -> RESOLVED", ex.status), nowStr,
 					); eErr != nil {
 						return eErr
 					}
@@ -1237,8 +1237,19 @@ func (s *Service) GetOperationsOverview() (models.OperationsOverview, error) {
 
 	out.WorkflowHealthScore = math.Max(0, 100.0-float64(out.BreachedSLACount)*5.0-float64(out.OpenIncidents)*10.0)
 
+	var latestSigAt string
+	_ = s.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM workflow_alert_signal_log WHERE datetime(created_at) >= datetime('now', '-10 minutes')`,
+	).Scan(&out.RecentSignals10m, &latestSigAt)
+	if out.RecentSignals10m > 0 && latestSigAt != "" {
+		if t, parseErr := time.Parse("2006-01-02 15:04:05", latestSigAt); parseErr == nil {
+			out.QuietWindowEndsAt = t.Add(10 * time.Minute).Format("2006-01-02 15:04:05")
+		}
+	}
+
 	fRows, err := s.db.Query(
-		`SELECT forecast_id, source_module, event_type, forecast_time, predicted_failure_probability, confidence_score, forecast_horizon_minutes, details_json
+		`SELECT forecast_id, source_module, event_type, forecast_time, predicted_failure_probability, confidence_score, forecast_horizon_minutes, details_json,
+		        COALESCE(primary_trigger, ''), COALESCE(trend_summary, '')
 		 FROM workflow_failure_forecast ORDER BY datetime(forecast_time) DESC, rowid DESC LIMIT 10`,
 	)
 	if err == nil {
@@ -1246,7 +1257,8 @@ func (s *Service) GetOperationsOverview() (models.OperationsOverview, error) {
 		for fRows.Next() {
 			var f models.FailureForecast
 			if err := fRows.Scan(&f.ForecastID, &f.SourceModule, &f.EventType, &f.ForecastTime,
-				&f.PredictedProbability, &f.ConfidenceScore, &f.HorizonMinutes, &f.DetailsJSON); err == nil {
+				&f.PredictedProbability, &f.ConfidenceScore, &f.HorizonMinutes, &f.DetailsJSON,
+				&f.PrimaryTrigger, &f.TrendSummary); err == nil {
 				out.Forecasts = append(out.Forecasts, f)
 			}
 		}
@@ -1254,6 +1266,40 @@ func (s *Service) GetOperationsOverview() (models.OperationsOverview, error) {
 	if out.Forecasts == nil {
 		out.Forecasts = []models.FailureForecast{}
 	}
+
+	out.Bursts = []models.FailureBurstRecord{}
+	if bRows, bErr := s.db.Query(
+		`SELECT burst_id, source_module, event_type, burst_start_time, burst_end_time, event_count, baseline_rate, current_rate, severity, COALESCE(root_cause_hint, ''), confidence_score
+		 FROM workflow_failure_burst_log ORDER BY datetime(burst_end_time) DESC, rowid DESC LIMIT 25`,
+	); bErr == nil {
+		defer bRows.Close()
+		for bRows.Next() {
+			var b models.FailureBurstRecord
+			if bRows.Scan(&b.BurstID, &b.SourceModule, &b.EventType, &b.BurstStartTime, &b.BurstEndTime,
+				&b.EventCount, &b.BaselineRate, &b.CurrentRate, &b.Severity, &b.RootCauseHint, &b.ConfidenceScore) == nil {
+				out.Bursts = append(out.Bursts, b)
+			}
+		}
+	}
+
+	out.Suppressions = []models.IncidentSuppressionRecord{}
+	if sRows, sErr := s.db.Query(
+		`SELECT suppression_id, source_module, event_type, suppression_start, suppression_end, last_activity_at, suppressed_event_count, confidence_score, COALESCE(reason, ''),
+		        CASE WHEN datetime(suppression_end) >= datetime('now') THEN 1 ELSE 0 END
+		 FROM workflow_incident_suppression ORDER BY datetime(suppression_end) DESC, rowid DESC LIMIT 25`,
+	); sErr == nil {
+		defer sRows.Close()
+		for sRows.Next() {
+			var sup models.IncidentSuppressionRecord
+			var activeInt int
+			if sRows.Scan(&sup.SuppressionID, &sup.SourceModule, &sup.EventType, &sup.SuppressionStart, &sup.SuppressionEnd,
+				&sup.LastActivityAt, &sup.SuppressedEventCount, &sup.ConfidenceScore, &sup.Reason, &activeInt) == nil {
+				sup.Active = activeInt == 1
+				out.Suppressions = append(out.Suppressions, sup)
+			}
+		}
+	}
+
 	return out, nil
 }
 
@@ -1439,4 +1485,58 @@ func (s *Service) ResolveIncident(in models.ResolveIncidentInput) error {
 	}
 	_ = s.audit.RecordTableAudit("workflow_incidents", in.IncidentID, "RESOLVE", sess.UserID, nil, in, nil)
 	return nil
+}
+
+// GetIncidentDetails returns full incident metadata, investigation history timeline, error context, and quiet-window status.
+func (s *Service) GetIncidentDetails(incidentID string) (models.IncidentDetails, error) {
+	if _, err := s.security.RequireAnyPermission(security.PermAutomationView, security.PermAutomationOpsCenter); err != nil {
+		return models.IncidentDetails{}, err
+	}
+
+	var out models.IncidentDetails
+	err := s.db.QueryRow(
+		`SELECT i.incident_id, i.linked_alert_id, i.trigger_event_type, i.severity, i.status,
+		        COALESCE((SELECT h.notes FROM workflow_incident_history h WHERE h.incident_id = i.incident_id AND h.event_type = 'ASSIGNED' ORDER BY datetime(h.event_timestamp) DESC LIMIT 1), 'unassigned'),
+		        i.created_at, COALESCE(i.last_correlated_at, i.created_at), COALESCE(i.resolved_at, ''), COALESCE(i.root_cause_summary, ''), i.correlated_event_count,
+		        COALESCE(i.source_module, ''), COALESCE(i.error_context_json, '{}')
+		 FROM workflow_incidents i WHERE i.incident_id = ?`,
+		incidentID,
+	).Scan(
+		&out.Incident.IncidentID, &out.Incident.AlertID, &out.Incident.IncidentType, &out.Incident.Severity, &out.Incident.Status,
+		&out.Incident.AssignedTo, &out.Incident.CreatedAt, &out.Incident.UpdatedAt, &out.Incident.ResolvedAt, &out.Incident.ResolutionNotes, &out.Incident.EscalationCount,
+		&out.SourceModule, &out.ErrorContextJSON,
+	)
+	if err != nil {
+		return models.IncidentDetails{}, fmt.Errorf("incident %q not found: %w", incidentID, err)
+	}
+
+	out.History = []models.IncidentHistoryEvent{}
+	if hRows, hErr := s.db.Query(
+		`SELECT history_id, incident_id, event_type, event_timestamp, COALESCE(notes, ''), COALESCE(details_json, '{}')
+		 FROM workflow_incident_history WHERE incident_id = ? ORDER BY datetime(event_timestamp) DESC, rowid DESC`,
+		incidentID,
+	); hErr == nil {
+		defer hRows.Close()
+		for hRows.Next() {
+			var ev models.IncidentHistoryEvent
+			if hRows.Scan(&ev.HistoryID, &ev.IncidentID, &ev.EventType, &ev.EventTimestamp, &ev.Notes, &ev.DetailsJSON) == nil {
+				if ev.EventType == "NOTE" && len(strings.TrimSpace(ev.Notes)) >= 10 {
+					out.HasValidNote = true
+				}
+				out.History = append(out.History, ev)
+			}
+		}
+	}
+
+	var latestSigAt string
+	_ = s.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM workflow_alert_signal_log WHERE datetime(created_at) >= datetime('now', '-10 minutes')`,
+	).Scan(&out.RecentSignals10m, &latestSigAt)
+	if out.RecentSignals10m > 0 && latestSigAt != "" {
+		if t, parseErr := time.Parse("2006-01-02 15:04:05", latestSigAt); parseErr == nil {
+			out.QuietWindowEndsAt = t.Add(10 * time.Minute).Format("2006-01-02 15:04:05")
+		}
+	}
+
+	return out, nil
 }

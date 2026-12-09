@@ -2,20 +2,53 @@ package models
 
 // ExceptionCase represents an operational import exception tracked in exception_cases.
 type ExceptionCase struct {
-	ID            string `json:"id"`
-	ExceptionType string `json:"exceptionType"` // OVERDUE_ETA | MISSING_BOE | MISSING_EXPENSE
-	EntityType    string `json:"entityType"`
-	EntityID      string `json:"entityId"`
-	Status        string `json:"status"`   // OPEN | IN_PROGRESS | RESOLVED | IGNORED
-	Priority      string `json:"priority"` // LOW | MEDIUM | HIGH | CRITICAL
-	AssignedTo    string `json:"assignedTo"`
-	AssignedAt    string `json:"assignedAt"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
-	ResolvedBy    string `json:"resolvedBy"`
-	ResolvedAt    string `json:"resolvedAt"`
-	SLADeadline   string `json:"slaDeadline"`
-	SLAStatus     string `json:"slaStatus"` // ON_TIME | BREACHED
+	ID             string `json:"id"`
+	ExceptionType  string `json:"exceptionType"` // OVERDUE_ETA | MISSING_BOE | MISSING_EXPENSE
+	EntityType     string `json:"entityType"`
+	EntityID       string `json:"entityId"`
+	Status         string `json:"status"`   // OPEN | IN_PROGRESS | RESOLVED | IGNORED
+	Priority       string `json:"priority"` // LOW | MEDIUM | HIGH | CRITICAL
+	AssignedTo     string `json:"assignedTo"`
+	AssignedAt     string `json:"assignedAt"`
+	CreatedAt      string `json:"createdAt"`
+	UpdatedAt      string `json:"updatedAt"`
+	ResolvedBy     string `json:"resolvedBy"`
+	ResolvedAt     string `json:"resolvedAt"`
+	SLADeadline    string `json:"slaDeadline"`
+	SLAStatus      string `json:"slaStatus"` // ON_TIME | BREACHED
+	InvoiceNumber  string `json:"invoiceNumber,omitempty"`
+	SupplierName   string `json:"supplierName,omitempty"`
+	ShipmentStatus string `json:"shipmentStatus,omitempty"`
+	ShipmentETA    string `json:"shipmentEta,omitempty"`
+}
+
+// ExceptionLifecycleEvent mirrors exception_lifecycle_events.
+type ExceptionLifecycleEvent struct {
+	ID              string `json:"id"`
+	ExceptionCaseID string `json:"exceptionCaseId"`
+	EventType       string `json:"eventType"`
+	UserID          string `json:"userId"`
+	Details         string `json:"details"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+// ExceptionEscalationRecord mirrors exception_escalation_log.
+type ExceptionEscalationRecord struct {
+	ID              string `json:"id"`
+	ExceptionCaseID string `json:"exceptionCaseId"`
+	ExceptionType   string `json:"exceptionType"`
+	EscalationLevel int    `json:"escalationLevel"`
+	NotifyRole      string `json:"notifyRole"`
+	Details         string `json:"details"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+// ExceptionCaseDetails aggregates an exception case with its notes, lifecycle events, and SLA escalations.
+type ExceptionCaseDetails struct {
+	Case        ExceptionCase               `json:"case"`
+	Notes       []ExceptionNote             `json:"notes"`
+	Lifecycle   []ExceptionLifecycleEvent   `json:"lifecycle"`
+	Escalations []ExceptionEscalationRecord `json:"escalations"`
 }
 
 // ExceptionNote stores investigation notes attached to an exception case.
@@ -291,6 +324,56 @@ type ResolveIncidentInput struct {
 	SkipQuietWindowCheck bool   `json:"skipQuietWindowCheck"`
 }
 
+// IncidentHistoryEvent mirrors workflow_incident_history.
+type IncidentHistoryEvent struct {
+	HistoryID      string `json:"historyId"`
+	IncidentID     string `json:"incidentId"`
+	EventType      string `json:"eventType"`
+	EventTimestamp string `json:"eventTimestamp"`
+	Notes          string `json:"notes"`
+	DetailsJSON    string `json:"detailsJson"`
+}
+
+// IncidentDetails aggregates full investigation history, context, and resolve-gate status for one incident.
+type IncidentDetails struct {
+	Incident          WorkflowIncident       `json:"incident"`
+	SourceModule      string                 `json:"sourceModule"`
+	ErrorContextJSON  string                 `json:"errorContextJson"`
+	History           []IncidentHistoryEvent `json:"history"`
+	HasValidNote      bool                   `json:"hasValidNote"`
+	RecentSignals10m  int                    `json:"recentSignals10m"`
+	QuietWindowEndsAt string                 `json:"quietWindowEndsAt,omitempty"`
+}
+
+// FailureBurstRecord mirrors workflow_failure_burst_log.
+type FailureBurstRecord struct {
+	BurstID         string  `json:"burstId"`
+	SourceModule    string  `json:"sourceModule"`
+	EventType       string  `json:"eventType"`
+	BurstStartTime  string  `json:"burstStartTime"`
+	BurstEndTime    string  `json:"burstEndTime"`
+	EventCount      int     `json:"eventCount"`
+	BaselineRate    float64 `json:"baselineRate"`
+	CurrentRate     float64 `json:"currentRate"`
+	Severity        string  `json:"severity"`
+	RootCauseHint   string  `json:"rootCauseHint"`
+	ConfidenceScore float64 `json:"confidenceScore"`
+}
+
+// IncidentSuppressionRecord mirrors workflow_incident_suppression.
+type IncidentSuppressionRecord struct {
+	SuppressionID        string  `json:"suppressionId"`
+	SourceModule         string  `json:"sourceModule"`
+	EventType            string  `json:"eventType"`
+	SuppressionStart     string  `json:"suppressionStart"`
+	SuppressionEnd       string  `json:"suppressionEnd"`
+	LastActivityAt       string  `json:"lastActivityAt"`
+	SuppressedEventCount int     `json:"suppressedEventCount"`
+	ConfidenceScore      float64 `json:"confidenceScore"`
+	Reason               string  `json:"reason"`
+	Active               bool    `json:"active"`
+}
+
 // FailureForecast mirrors 30m predictive failure forecasts.
 type FailureForecast struct {
 	ForecastID           string  `json:"forecastId"`
@@ -301,21 +384,27 @@ type FailureForecast struct {
 	ConfidenceScore      float64 `json:"confidenceScore"`
 	HorizonMinutes       int     `json:"horizonMinutes"`
 	DetailsJSON          string  `json:"detailsJson"`
+	PrimaryTrigger       string  `json:"primaryTrigger,omitempty"`
+	TrendSummary         string  `json:"trendSummary,omitempty"`
 }
 
-// OperationsOverview summarizes live workflow health, jobs, incidents, bursts, and forecasts.
+// OperationsOverview summarizes live workflow health, jobs, incidents, bursts, suppressions, and forecasts.
 type OperationsOverview struct {
-	WorkflowHealthScore float64            `json:"workflowHealthScore"`
-	SystemStability     float64            `json:"systemStability"`
-	OpenExceptions      int                `json:"openExceptions"`
-	BreachedSLACount    int                `json:"breachedSlaCount"`
-	OpenIncidents       int                `json:"openIncidents"`
-	ActiveSuppressions  int                `json:"activeSuppressions"`
-	RecentBursts        int                `json:"recentBursts"`
-	RestoreLocked       bool               `json:"restoreLocked"`
-	Jobs                []BackgroundJob    `json:"jobs"`
-	Forecasts           []FailureForecast  `json:"forecasts"`
-	Incidents           []WorkflowIncident `json:"incidents"`
+	WorkflowHealthScore float64                     `json:"workflowHealthScore"`
+	SystemStability     float64                     `json:"systemStability"`
+	OpenExceptions      int                         `json:"openExceptions"`
+	BreachedSLACount    int                         `json:"breachedSlaCount"`
+	OpenIncidents       int                         `json:"openIncidents"`
+	ActiveSuppressions  int                         `json:"activeSuppressions"`
+	RecentBursts        int                         `json:"recentBursts"`
+	RecentSignals10m    int                         `json:"recentSignals10m"`
+	QuietWindowEndsAt   string                      `json:"quietWindowEndsAt,omitempty"`
+	RestoreLocked       bool                        `json:"restoreLocked"`
+	Jobs                []BackgroundJob             `json:"jobs"`
+	Forecasts           []FailureForecast           `json:"forecasts"`
+	Incidents           []WorkflowIncident          `json:"incidents"`
+	Bursts              []FailureBurstRecord        `json:"bursts"`
+	Suppressions        []IncidentSuppressionRecord `json:"suppressions"`
 }
 
 // ErrorMemoryRecord mirrors deduplicated errors in error_memory.

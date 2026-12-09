@@ -63,9 +63,19 @@ func TestExceptionDetectionSLABreachSelfHealAndTerminalGuard(t *testing.T) {
 	if err != nil || len(cases) < 3 {
 		t.Fatalf("ListExceptions failed: len=%d err=%v", len(cases), err)
 	}
+	if cases[0].InvoiceNumber != "INV-WF-1" || cases[0].SupplierName != "WF Supplier" {
+		t.Fatalf("expected shipment metadata on ListExceptions, got %+v", cases[0])
+	}
 
-	// Simulate SLA breach and stale IN_PROGRESS (>14d) for self-heal
+	// Simulate SLA breach and stale IN_PROGRESS (>14d) for self-heal on a non-OVERDUE_ETA case
+	// so automation_cycle can still exercise AUTO_RESOLVE on OVERDUE_ETA below.
 	targetID := cases[0].ID
+	for _, c := range cases {
+		if c.ExceptionType != "OVERDUE_ETA" {
+			targetID = c.ID
+			break
+		}
+	}
 	staleTime := time.Now().UTC().Add(-16 * 24 * time.Hour).Format("2006-01-02 15:04:05")
 	pastSLA := time.Now().UTC().Add(-2 * time.Hour).Format("2006-01-02 15:04:05")
 	if _, err := db.Exec(`UPDATE exception_cases SET status = 'IN_PROGRESS', updated_at = ?, sla_deadline = ? WHERE id = ?`, staleTime, pastSLA, targetID); err != nil {
@@ -81,11 +91,29 @@ func TestExceptionDetectionSLABreachSelfHealAndTerminalGuard(t *testing.T) {
 	}
 
 	// Resolve and test terminal state guard
+	if _, err := rt.Workflow.AddExceptionNote(targetID, "Initial customs verification started"); err != nil {
+		t.Fatalf("AddExceptionNote: %v", err)
+	}
 	if _, err := rt.Workflow.TransitionException(targetID, "RESOLVED", "Verified documentation and cleared shipment"); err != nil {
 		t.Fatalf("resolve exception: %v", err)
 	}
+	details, err := rt.Workflow.GetExceptionDetails(targetID)
+	if err != nil {
+		t.Fatalf("GetExceptionDetails: %v", err)
+	}
+	if len(details.Notes) < 2 || len(details.Lifecycle) < 3 || len(details.Escalations) < 1 {
+		t.Fatalf("expected notes/lifecycle/escalations on GetExceptionDetails, got %+v", details)
+	}
 	if _, err := rt.Workflow.TransitionException(targetID, "OPEN", "Reopen without override"); err == nil {
 		t.Fatalf("expected terminal guard error when reopening RESOLVED exception")
+	}
+
+	var lifecycleCount, escalationCount, resolutionCount int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM exception_lifecycle_events WHERE exception_case_id = ?`, targetID).Scan(&lifecycleCount)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM exception_escalation_log WHERE exception_case_id = ?`, targetID).Scan(&escalationCount)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM exception_resolution_log WHERE exception_case_id = ?`, targetID).Scan(&resolutionCount)
+	if lifecycleCount < 3 || escalationCount < 1 || resolutionCount < 1 {
+		t.Fatalf("expected audit logs persisted (lifecycle=%d escalation=%d resolution=%d)", lifecycleCount, escalationCount, resolutionCount)
 	}
 
 	// Mark shipment delivered and run automation_cycle -> seeded AUTO_RESOLVE rule should resolve OVERDUE_ETA
@@ -351,6 +379,10 @@ func TestBackgroundJobsRecoveryGuardBurstSuppressionForecastAndResolveGate(t *te
 	if ov.RecentBursts == 0 || ov.ActiveSuppressions == 0 || len(ov.Forecasts) == 0 || len(ov.Incidents) == 0 {
 		t.Fatalf("expected bursts/suppressions/forecasts/incidents, got %+v", ov)
 	}
+	if len(ov.Bursts) == 0 || len(ov.Suppressions) == 0 || ov.RecentSignals10m == 0 || ov.QuietWindowEndsAt == "" {
+		t.Fatalf("expected enriched bursts/suppressions/quiet window on overview, got bursts=%d supp=%d sig10m=%d quietEnds=%q",
+			len(ov.Bursts), len(ov.Suppressions), ov.RecentSignals10m, ov.QuietWindowEndsAt)
+	}
 
 	incID := ov.Incidents[0].IncidentID
 	if err := rt.Workflow.AssignIncident(incID, "ops-lead"); err != nil {
@@ -368,6 +400,13 @@ func TestBackgroundJobsRecoveryGuardBurstSuppressionForecastAndResolveGate(t *te
 	}
 	if _, err := rt.Workflow.AddIncidentNote(incID, "Inspected logs and confirmed transient lock resolved"); err != nil {
 		t.Fatalf("AddIncidentNote: %v", err)
+	}
+	incDetails, err := rt.Workflow.GetIncidentDetails(incID)
+	if err != nil {
+		t.Fatalf("GetIncidentDetails: %v", err)
+	}
+	if !incDetails.HasValidNote || len(incDetails.History) < 2 || incDetails.RecentSignals10m == 0 {
+		t.Fatalf("expected incident details history + valid note + signals, got %+v", incDetails)
 	}
 	// Gate 3: active quiet window (<10m signals exist) must fail when SkipQuietWindowCheck=false
 	if err := rt.Workflow.ResolveIncident(models.ResolveIncidentInput{IncidentID: incID, ResolutionNotes: longSummary, SkipQuietWindowCheck: false}); err == nil {
