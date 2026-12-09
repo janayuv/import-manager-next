@@ -14,10 +14,25 @@ const mocks = vi.hoisted(() => ({
     openExceptions: 1,
     breachedSlaCount: 0,
     openIncidents: 1,
-    activeSuppressions: 0,
-    recentBursts: 0,
+    activeSuppressions: 1,
+    recentBursts: 1,
+    recentSignals10m: 0,
+    quietWindowEndsAt: '',
     restoreLocked: false,
-    jobs: [],
+    jobs: [
+      {
+        jobId: 'automation_cycle',
+        jobName: 'Workflow automation cycle',
+        jobType: 'AUTOMATION',
+        scheduleType: 'DAILY',
+        isEnabled: true,
+        expectedDurationMs: 180000,
+        maxRetries: 3,
+        retryDelaySec: 30,
+        lastStatus: 'COMPLETED',
+        lastCompletedAt: '2026-11-12 09:45:00',
+      },
+    ],
     forecasts: [
       {
         forecastId: 'fct-1',
@@ -27,7 +42,8 @@ const mocks = vi.hoisted(() => ({
         predictedProbability: 0.12,
         confidenceScore: 0.88,
         horizonMinutes: 30,
-        detailsJson: '{}',
+        detailsJson: '{"recentAlerts30m":0,"openIncidents":1,"horizonMinutes":30}',
+        primaryTrigger: 'recent_signals=0,open_incidents=1',
       },
     ],
     incidents: [
@@ -41,6 +57,35 @@ const mocks = vi.hoisted(() => ({
         createdAt: '2026-11-12 09:50:00',
         updatedAt: '2026-11-12 09:55:00',
         escalationCount: 1,
+      },
+    ],
+    bursts: [
+      {
+        burstId: 'brs-1',
+        sourceModule: 'boe_engine',
+        eventType: 'DB_TIMEOUT',
+        burstStartTime: '2026-11-12 09:30:00',
+        burstEndTime: '2026-11-12 09:45:00',
+        eventCount: 4,
+        baselineRate: 0.2,
+        currentRate: 0.27,
+        severity: 'HIGH',
+        rootCauseHint: 'repeated alert signal spike within 15m window',
+        confidenceScore: 0.85,
+      },
+    ],
+    suppressions: [
+      {
+        suppressionId: 'sup-1',
+        sourceModule: 'boe_engine',
+        eventType: 'DB_TIMEOUT',
+        suppressionStart: '2026-11-12 09:45:00',
+        suppressionEnd: '2026-11-12 10:00:00',
+        lastActivityAt: '2026-11-12 09:46:00',
+        suppressedEventCount: 2,
+        confidenceScore: 0.85,
+        reason: 'Auto burst dampening (15m window)',
+        active: true,
       },
     ],
   }),
@@ -60,8 +105,74 @@ const mocks = vi.hoisted(() => ({
       resolvedAt: '',
       slaDeadline: '2026-11-12 21:00:00',
       slaStatus: 'ON_TIME',
+      invoiceNumber: 'INV-2026-001',
+      supplierName: 'Apex Marine Exports',
+      shipmentStatus: 'customs-clearance',
+      shipmentEta: '2026-11-10',
     },
   ]),
+  getExceptionDetails: vi.fn().mockResolvedValue({
+    case: {
+      id: 'ex-1',
+      exceptionType: 'OVERDUE_ETA',
+      entityType: 'shipment',
+      entityId: 'shp-1',
+      status: 'OPEN',
+      priority: 'HIGH',
+      assignedTo: '',
+      assignedAt: '',
+      createdAt: '2026-11-12 09:00:00',
+      updatedAt: '2026-11-12 09:00:00',
+      resolvedBy: '',
+      resolvedAt: '',
+      slaDeadline: '2026-11-12 21:00:00',
+      slaStatus: 'ON_TIME',
+      invoiceNumber: 'INV-2026-001',
+      supplierName: 'Apex Marine Exports',
+      shipmentStatus: 'customs-clearance',
+      shipmentEta: '2026-11-10',
+    },
+    notes: [],
+    lifecycle: [
+      {
+        id: 'exev-1',
+        exceptionCaseId: 'ex-1',
+        eventType: 'CREATED',
+        userId: 'system',
+        details: 'NONE -> OPEN (OVERDUE_ETA)',
+        createdAt: '2026-11-12 09:00:00',
+      },
+    ],
+    escalations: [],
+  }),
+  getIncidentDetails: vi.fn().mockResolvedValue({
+    incident: {
+      incidentId: 'inc-1',
+      alertId: 'sig-1',
+      incidentType: 'SYNC_FAILURE',
+      severity: 'CRITICAL',
+      status: 'OPEN',
+      assignedTo: 'unassigned',
+      createdAt: '2026-11-12 09:50:00',
+      updatedAt: '2026-11-12 09:55:00',
+      escalationCount: 1,
+    },
+    sourceModule: 'gdrive',
+    errorContextJson: '{"entityId":"gdrive","message":"Token expired"}',
+    history: [
+      {
+        historyId: 'inh-1',
+        incidentId: 'inc-1',
+        eventType: 'NOTE',
+        eventTimestamp: '2026-11-12 09:56:00',
+        notes: 'Checked OAuth refresh token status and queued re-auth',
+        detailsJson: '{}',
+      },
+    ],
+    hasValidNote: true,
+    recentSignals10m: 0,
+    quietWindowEndsAt: '',
+  }),
   detectExceptions: vi.fn().mockResolvedValue({
     createdCount: 1,
     updatedCount: 0,
@@ -438,9 +549,12 @@ vi.mock('@/services/workflow-service', () => ({
   workflowService: {
     getOperationsOverview: mocks.getOperationsOverview,
     listExceptions: mocks.listExceptions,
+    getExceptionDetails: mocks.getExceptionDetails,
+    addExceptionNote: vi.fn(),
     detectExceptions: mocks.detectExceptions,
     transitionException: vi.fn(),
     listIncidents: vi.fn().mockResolvedValue([]),
+    getIncidentDetails: mocks.getIncidentDetails,
     assignIncident: vi.fn(),
     addIncidentNote: vi.fn(),
     resolveIncident: vi.fn(),
@@ -516,7 +630,7 @@ vi.mock('@/services/workflow-service', () => ({
 }));
 
 describe('Stage 10 Workflow & Diagnostics Admin Pages', () => {
-  it('renders Operations Center exceptions, incidents, and forecasts tabs', async () => {
+  it('renders Operations Center exceptions, incidents, bursts, and forecasts tabs', async () => {
     render(
       <MemoryRouter>
         <OperationsCenterPage />
@@ -525,12 +639,34 @@ describe('Stage 10 Workflow & Diagnostics Admin Pages', () => {
 
     await waitFor(() => {
       expect(screen.getByText('OVERDUE_ETA')).toBeTruthy();
+      expect(screen.getByText('INV-2026-001')).toBeTruthy();
+      expect(screen.getByText(/Apex Marine Exports/i)).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: /Details/i }));
+    await waitFor(() => {
+      expect(mocks.getExceptionDetails).toHaveBeenCalledWith('ex-1');
+      expect(screen.getByText('NONE -> OPEN (OVERDUE_ETA)')).toBeTruthy();
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
 
     const incidentsTab = screen.getByRole('tab', { name: /Incidents/i });
     fireEvent.mouseDown(incidentsTab, { button: 0 });
     fireEvent.click(incidentsTab);
     expect(screen.getByText('SYNC_FAILURE')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Manage/i }));
+    await waitFor(() => {
+      expect(mocks.getIncidentDetails).toHaveBeenCalledWith('inc-1');
+      expect(screen.getByText('Verified in log')).toBeTruthy();
+      expect(screen.getByText('Token expired')).toBeTruthy();
+    });
+
+    const burstsTab = screen.getByRole('tab', { name: /Bursts & Suppressions/i });
+    fireEvent.mouseDown(burstsTab, { button: 0 });
+    fireEvent.click(burstsTab);
+    expect(screen.getAllByText(/boe_engine/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Auto burst dampening/i)).toBeTruthy();
   });
 
   it('renders Automation Center background jobs, guard override, and triggers Run Now', async () => {

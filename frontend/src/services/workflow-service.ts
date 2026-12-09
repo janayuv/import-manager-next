@@ -14,9 +14,17 @@ import type {
   DryRunComparisonDelta,
   ErrorMemoryRecord,
   ExceptionCase,
+  ExceptionCaseDetails,
   ExceptionDetectionResult,
+  ExceptionEscalationRecord,
+  ExceptionLifecycleEvent,
+  ExceptionNote,
+  FailureBurstRecord,
   FailureForecast,
+  IncidentDetails,
+  IncidentHistoryEvent,
   IncidentNote,
+  IncidentSuppressionRecord,
   JobExecutionRecord,
   OperationalAlert,
   OperationsOverview,
@@ -51,9 +59,17 @@ export type {
   DryRunComparisonDelta,
   ErrorMemoryRecord,
   ExceptionCase,
+  ExceptionCaseDetails,
   ExceptionDetectionResult,
+  ExceptionEscalationRecord,
+  ExceptionLifecycleEvent,
+  ExceptionNote,
+  FailureBurstRecord,
   FailureForecast,
+  IncidentDetails,
+  IncidentHistoryEvent,
   IncidentNote,
+  IncidentSuppressionRecord,
   JobExecutionRecord,
   OperationalAlert,
   OperationsOverview,
@@ -82,11 +98,17 @@ export const workflowService = {
   detectExceptions: (): Promise<ExceptionDetectionResult> => WorkflowBindings.DetectExceptions(),
   listExceptions: (statusFilter = 'all', priorityFilter = 'all'): Promise<ExceptionCase[]> =>
     WorkflowBindings.ListExceptions(statusFilter, priorityFilter),
+  getExceptionDetails: (caseId: string): Promise<ExceptionCaseDetails> =>
+    WorkflowBindings.GetExceptionDetails(caseId),
+  addExceptionNote: (caseId: string, noteText: string): Promise<ExceptionNote> =>
+    WorkflowBindings.AddExceptionNote(caseId, noteText),
   transitionException: (caseId: string, newStatus: string, noteText: string): Promise<ExceptionCase> =>
     WorkflowBindings.TransitionException(caseId, newStatus, noteText),
 
   // Incidents
   listIncidents: (status = 'all'): Promise<WorkflowIncident[]> => WorkflowBindings.ListIncidents(status),
+  getIncidentDetails: (incidentId: string): Promise<IncidentDetails> =>
+    WorkflowBindings.GetIncidentDetails(incidentId),
   assignIncident: (incidentId: string, assignee: string): Promise<void> =>
     WorkflowBindings.AssignIncident(incidentId, assignee),
   addIncidentNote: (incidentId: string, noteText: string): Promise<IncidentNote> =>

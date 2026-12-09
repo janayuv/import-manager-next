@@ -1,33 +1,53 @@
 import * as React from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Activity, AlertTriangle, CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import {
+  Activity,
+  ArrowUpRight,
+  Clock,
+  Loader2,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { ErrorState, LoadingState, StatusBanner } from '@/components/ui/state-view';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Textarea } from '@/components/ui/textarea';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { BurstsSuppressionsPanel } from '@/components/operations/BurstsSuppressionsPanel';
+import { ExceptionDetailDialog } from '@/components/operations/ExceptionDetailDialog';
+import { ExceptionQueuePanel } from '@/components/operations/ExceptionQueuePanel';
+import { ForecastsPanel } from '@/components/operations/ForecastsPanel';
+import { IncidentResolvePanel } from '@/components/operations/IncidentResolvePanel';
+import { OperationsHealthHero } from '@/components/operations/OperationsHealthHero';
 import {
   workflowService,
   type ExceptionCase,
   type OperationsOverview,
-  type WorkflowIncident,
 } from '@/services/workflow-service';
 
 export function OperationsCenterPage() {
+  const auth = useOptionalAuth();
+  const canMutate = auth
+    ? auth.hasPermission('automation.ops_center') || auth.hasPermission('automation.mutate')
+    : true;
+  const currentUsername = auth?.session?.username || 'ops-lead';
+
   const [overview, setOverview] = React.useState<OperationsOverview | null>(null);
   const [exceptions, setExceptions] = React.useState<ExceptionCase[]>([]);
-  const [loading, setLoading] = React.useState(false);
+  const [initialLoading, setInitialLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = React.useState(false);
+  const [scanning, setScanning] = React.useState(false);
+  const [ticking, setTicking] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState('exceptions');
+  const [selectedException, setSelectedException] = React.useState<ExceptionCase | null>(null);
 
-  const [selectedIncident, setSelectedIncident] = React.useState<WorkflowIncident | null>(null);
-  const [assignee, setAssignee] = React.useState('ops-lead');
-  const [noteText, setNoteText] = React.useState('');
-  const [resolutionSummary, setResolutionSummary] = React.useState('');
-  const [skipQuietCheck, setSkipQuietCheck] = React.useState(false);
-
-  const refresh = React.useCallback(async () => {
-    setLoading(true);
+  const refresh = React.useCallback(async (silent = false) => {
+    if (!silent) setRefreshing(true);
     try {
       const [ov, ex] = await Promise.all([
         workflowService.getOperationsOverview(),
@@ -35,10 +55,16 @@ export function OperationsCenterPage() {
       ]);
       setOverview(ov);
       setExceptions(ex);
+      setLoadError(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load operations overview');
+      const msg = err instanceof Error ? err.message : 'Failed to load operations overview';
+      if (!silent) {
+        toast.error(msg);
+      }
+      setLoadError(msg);
     } finally {
-      setLoading(false);
+      setInitialLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -46,341 +72,289 @@ export function OperationsCenterPage() {
     void refresh();
   }, [refresh]);
 
+  React.useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      void refresh(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, refresh]);
+
   const handleDetectExceptions = async () => {
+    setScanning(true);
     try {
       const res = await workflowService.detectExceptions();
       toast.success(
         `Scan complete: ${res.createdCount} created, ${res.escalatedCount} escalated, ${res.selfHealedCount} self-healed`,
       );
-      await refresh();
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Exception detection failed');
+    } finally {
+      setScanning(false);
     }
   };
 
-  const handleTransitionException = async (caseId: string, status: string) => {
+  const handleRunOperationsTick = async () => {
+    setTicking(true);
     try {
-      await workflowService.transitionException(caseId, status, `Transitioned to ${status} via Operations Center`);
+      await workflowService.runDailyOperationsTick(currentUsername);
+      toast.success('Operations tick completed: recovery, correlation & 30m forecast updated');
+      await refresh(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Operations tick failed');
+    } finally {
+      setTicking(false);
+    }
+  };
+
+  const handleTransitionException = async (caseId: string, status: string, noteText: string) => {
+    try {
+      await workflowService.transitionException(caseId, status, noteText);
       toast.success(`Exception marked ${status}`);
-      await refresh();
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Transition failed');
     }
   };
 
-  const handleAssignIncident = async (incId: string) => {
+  const handleAssignIncident = async (incId: string, assignee: string) => {
     try {
       await workflowService.assignIncident(incId, assignee);
       toast.success(`Incident assigned to ${assignee}`);
-      await refresh();
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Assignment failed');
     }
   };
 
-  const handleAddNote = async () => {
-    if (!selectedIncident) return;
+  const handleAddNote = async (incId: string, noteText: string) => {
     try {
-      await workflowService.addIncidentNote(selectedIncident.incidentId, noteText);
-      setNoteText('');
+      await workflowService.addIncidentNote(incId, noteText);
       toast.success('Investigation note attached');
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to attach note');
+      throw err;
     }
   };
 
-  const handleResolveIncident = async () => {
-    if (!selectedIncident) return;
+  const handleResolveIncident = async (input: {
+    incidentId: string;
+    resolutionNotes: string;
+    skipQuietWindowCheck: boolean;
+  }) => {
     try {
-      await workflowService.resolveIncident({
-        incidentId: selectedIncident.incidentId,
-        resolutionNotes: resolutionSummary,
-        skipQuietWindowCheck: skipQuietCheck,
-      });
+      await workflowService.resolveIncident(input);
       toast.success('Incident resolved cleanly');
-      setSelectedIncident(null);
-      setResolutionSummary('');
-      await refresh();
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Resolve gate blocked resolution');
+      throw err;
     }
   };
+
+  const openIncidentCount = (overview?.incidents ?? []).filter((i) => i.status !== 'RESOLVED').length;
+  const activeExceptionCount = exceptions.filter(
+    (e) => e.status === 'OPEN' || e.status === 'IN_PROGRESS',
+  ).length;
+  const jobs = overview?.jobs ?? [];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Operations Center</h1>
-          <p className="text-sm text-muted-foreground">
-            Shipment exception SLAs, incident correlation & resolve gates, bursts, and 30-minute forecasts.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => void refresh()} disabled={loading}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Refresh
-          </Button>
-          <Button onClick={() => void handleDetectExceptions()}>
-            <Activity className="mr-2 h-4 w-4" />
-            Run Exception Scan
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Operations Center"
+        description="Shipment exception SLAs, incident correlation & resolve gates, bursts, and 30-minute forecasts."
+        badge={
+          overview ? (
+            <Badge variant={overview.restoreLocked ? 'warning' : 'outline'}>
+              {overview.restoreLocked ? 'Restore Lock' : 'Live Telemetry'}
+            </Badge>
+          ) : undefined
+        }
+        actions={
+          <>
+            <Button
+              variant={autoRefresh ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={() => setAutoRefresh((prev) => !prev)}
+            >
+              <Clock className="h-4 w-4" />
+              {autoRefresh ? 'Auto-Refresh: ON (15s)' : 'Auto-Refresh: OFF'}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void handleRunOperationsTick()}
+              disabled={!canMutate || ticking || Boolean(overview?.restoreLocked)}
+            >
+              {ticking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              Run Ops Tick
+            </Button>
+            <Button
+              onClick={() => void handleDetectExceptions()}
+              disabled={scanning || Boolean(overview?.restoreLocked)}
+            >
+              {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
+              Run Exception Scan
+            </Button>
+          </>
+        }
+      />
 
-      <div className="grid gap-4 md:grid-cols-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Workflow Health</CardDescription>
-            <CardTitle className="text-2xl">
-              {overview ? `${overview.workflowHealthScore.toFixed(0)}%` : '—'}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Stability score: {overview ? `${overview.systemStability.toFixed(0)}%` : '—'}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Open Exceptions</CardDescription>
-            <CardTitle className="text-2xl">{overview?.openExceptions ?? 0}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-destructive">
-            {overview?.breachedSlaCount ?? 0} SLA breached
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Open Incidents</CardDescription>
-            <CardTitle className="text-2xl">{overview?.openIncidents ?? 0}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {overview?.activeSuppressions ?? 0} active suppressions
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Bursts (24h)</CardDescription>
-            <CardTitle className="text-2xl">{overview?.recentBursts ?? 0}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {overview?.restoreLocked ? 'Restore Lock Active' : 'Scheduler Active'}
-          </CardContent>
-        </Card>
-      </div>
+      {overview?.restoreLocked && (
+        <StatusBanner
+          variant="warning"
+          title="Database Restore Lock Active"
+          description="Mutating actions (exception scans, incident resolution, and operations ticks) are temporarily paused until restore completes."
+        />
+      )}
 
-      <Tabs defaultValue="exceptions">
-        <TabsList>
-          <TabsTrigger value="exceptions">Exceptions ({exceptions.length})</TabsTrigger>
-          <TabsTrigger value="incidents">Incidents ({overview?.incidents.length ?? 0})</TabsTrigger>
-          <TabsTrigger value="forecasts">30m Forecasts ({overview?.forecasts.length ?? 0})</TabsTrigger>
-        </TabsList>
+      {loadError && !overview && (
+        <ErrorState
+          title="Failed to load Operations Center"
+          message={loadError}
+          onRetry={() => void refresh()}
+        />
+      )}
 
-        <TabsContent value="exceptions" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Shipment & Customs Exception Cases</CardTitle>
-              <CardDescription>
-                OVERDUE_ETA, MISSING_BOE (&gt;7d), and MISSING_EXPENSE cases with adaptive SLAs (4h/12h/24h/72h).
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-3">Type</th>
-                    <th className="py-2 pr-3">Entity</th>
-                    <th className="py-2 pr-3">Priority</th>
-                    <th className="py-2 pr-3">SLA Status</th>
-                    <th className="py-2 pr-3">Status</th>
-                    <th className="py-2">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {exceptions.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-muted-foreground">
-                        No exception cases detected.
-                      </td>
-                    </tr>
-                  ) : (
-                    exceptions.map((ex) => (
-                      <tr key={ex.id} className="border-b">
-                        <td className="py-2 pr-3 font-medium">{ex.exceptionType}</td>
-                        <td className="py-2 pr-3 font-mono text-xs">{ex.entityId}</td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={ex.priority === 'CRITICAL' ? 'destructive' : 'secondary'}>
-                            {ex.priority}
-                          </Badge>
-                        </td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={ex.slaStatus === 'BREACHED' ? 'destructive' : 'outline'}>
-                            {ex.slaStatus}
-                          </Badge>
-                        </td>
-                        <td className="py-2 pr-3">{ex.status}</td>
-                        <td className="flex gap-2 py-2">
-                          {ex.status !== 'RESOLVED' && ex.status !== 'IGNORED' && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => void handleTransitionException(ex.id, 'RESOLVED')}
-                              >
-                                <CheckCircle2 className="mr-1 h-3 w-3" />
-                                Resolve
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => void handleTransitionException(ex.id, 'IGNORED')}
-                              >
-                                Ignore
-                              </Button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        </TabsContent>
+      {initialLoading && !overview ? (
+        <LoadingState label="Loading Operations Center telemetry..." />
+      ) : (
+        <>
+          <OperationsHealthHero
+            overview={overview}
+            exceptions={exceptions}
+            onSelectBurstsTab={() => setActiveTab('bursts')}
+          />
 
-        <TabsContent value="incidents" className="space-y-4">
-          <div className="grid gap-4 lg:grid-cols-2">
+          {jobs.length > 0 && (
             <Card>
-              <CardHeader>
-                <CardTitle>Correlated Incidents</CardTitle>
-                <CardDescription>Select an incident to assign, document, or pass the Resolve Gate.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {(overview?.incidents ?? []).length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No incidents logged.</p>
-                ) : (
-                  (overview?.incidents ?? []).map((inc) => (
-                    <div
-                      key={inc.incidentId}
-                      className="flex items-center justify-between rounded-md border p-3 text-sm"
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base">Canonical Background Jobs</CardTitle>
+                    <CardDescription>
+                      Live scheduler state across the 6 workflow automation and recovery jobs.
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <Link
+                      to="/admin/automation-center"
+                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
                     >
-                      <div>
-                        <div className="flex items-center gap-2 font-medium">
-                          <AlertTriangle className="h-4 w-4 text-amber-500" />
-                          {inc.incidentType}
-                          <Badge variant={inc.status === 'RESOLVED' ? 'outline' : 'destructive'}>
-                            {inc.status}
-                          </Badge>
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          Severity: {inc.severity} • Correlated: {inc.escalationCount} • Assignee: {inc.assignedTo}
-                        </div>
-                      </div>
-                      <Button size="sm" variant="outline" onClick={() => setSelectedIncident(inc)}>
-                        Manage
-                      </Button>
-                    </div>
-                  ))
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Incident Resolve Gate</CardTitle>
-                <CardDescription>
-                  Requires an investigation note (&ge;10 chars), resolution summary (&ge;50 chars), and 10m quiet window.
-                </CardDescription>
+                      Automation Center
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Link>
+                    <Link
+                      to="/admin/error-center"
+                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                    >
+                      Error Center
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
+                </div>
               </CardHeader>
-              <CardContent className="space-y-4">
-                {!selectedIncident ? (
-                  <p className="text-sm text-muted-foreground">Select an incident on the left to manage.</p>
-                ) : (
-                  <>
-                    <div className="rounded bg-muted p-2 text-xs">
-                      Selected: <span className="font-mono font-semibold">{selectedIncident.incidentId}</span>
-                    </div>
-                    <div className="flex gap-2">
-                      <Input value={assignee} onChange={(e) => setAssignee(e.target.value)} placeholder="Assignee" />
-                      <Button variant="outline" onClick={() => void handleAssignIncident(selectedIncident.incidentId)}>
-                        Assign
-                      </Button>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="incident-note">Attach Investigation Note (&ge;10 chars)</Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="incident-note"
-                          value={noteText}
-                          onChange={(e) => setNoteText(e.target.value)}
-                          placeholder="Root cause findings..."
-                        />
-                        <Button variant="secondary" onClick={() => void handleAddNote()}>
-                          Add Note
-                        </Button>
+              <CardContent className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {jobs.map((job) => (
+                  <div
+                    key={job.jobId}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-surface-elevated/50 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-foreground">{job.jobName}</div>
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {job.lastCompletedAt ? `Last: ${job.lastCompletedAt}` : job.nextExpectedAt || job.scheduleType}
                       </div>
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="resolution-summary">Resolution Summary (&ge;50 chars)</Label>
-                      <Textarea
-                        id="resolution-summary"
-                        value={resolutionSummary}
-                        onChange={(e) => setResolutionSummary(e.target.value)}
-                        rows={3}
-                        placeholder="Document permanent corrective action and verification evidence..."
-                      />
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        checked={skipQuietCheck}
-                        onChange={(e) => setSkipQuietCheck(e.target.checked)}
-                      />
-                      Admin override: skip 10-minute quiet signal window check
-                    </label>
-                    <Button onClick={() => void handleResolveIncident()}>
-                      <ShieldAlert className="mr-2 h-4 w-4" />
-                      Resolve Incident
-                    </Button>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        <TabsContent value="forecasts">
-          <Card>
-            <CardHeader>
-              <CardTitle>30-Minute Predictive Failure Forecasts</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              {(overview?.forecasts ?? []).length === 0 ? (
-                <p className="text-muted-foreground">No forecasts generated yet.</p>
-              ) : (
-                (overview?.forecasts ?? []).map((f) => (
-                  <div key={f.forecastId} className="flex items-center justify-between rounded border p-3">
-                    <div>
-                      <div className="font-medium">
-                        {f.sourceModule} / {f.eventType}
-                      </div>
-                      <div className="text-xs text-muted-foreground">{f.forecastTime}</div>
-                    </div>
-                    <div className="text-right">
-                      <Badge variant={f.predictedProbability >= 0.5 ? 'destructive' : 'secondary'}>
-                        Risk {(f.predictedProbability * 100).toFixed(0)}%
+                    <div className="flex shrink-0 items-center gap-1">
+                      {job.guardStopped && <Badge variant="destructive">Halted</Badge>}
+                      <Badge
+                        variant={
+                          job.lastStatus === 'FAILED' || job.lastStatus === 'TIMEOUT'
+                            ? 'destructive'
+                            : job.isEnabled
+                              ? 'success'
+                              : 'secondary'
+                        }
+                      >
+                        {job.lastStatus || (job.isEnabled ? 'ENABLED' : 'PAUSED')}
                       </Badge>
-                      <div className="text-xs text-muted-foreground">
-                        Confidence {(f.confidenceScore * 100).toFixed(0)}%
-                      </div>
                     </div>
                   </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <TabsList>
+              <TabsTrigger value="exceptions">
+                Exceptions ({activeExceptionCount}/{exceptions.length})
+              </TabsTrigger>
+              <TabsTrigger value="incidents">
+                Incidents ({openIncidentCount}/{overview?.incidents.length ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="forecasts">
+                30m Forecasts ({overview?.forecasts.length ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="bursts">
+                Bursts &amp; Suppressions ({(overview?.bursts?.length ?? 0) + (overview?.suppressions?.length ?? 0)})
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="exceptions" className="space-y-4">
+              <ExceptionQueuePanel
+                exceptions={exceptions}
+                canMutate={canMutate}
+                restoreLocked={Boolean(overview?.restoreLocked)}
+                onTransition={handleTransitionException}
+                onSelectCase={setSelectedException}
+              />
+            </TabsContent>
+
+            <TabsContent value="incidents" className="space-y-4">
+              <IncidentResolvePanel
+                incidents={overview?.incidents ?? []}
+                defaultAssignee={currentUsername}
+                canMutate={canMutate}
+                restoreLocked={Boolean(overview?.restoreLocked)}
+                recentSignals10m={overview?.recentSignals10m}
+                quietWindowEndsAt={overview?.quietWindowEndsAt}
+                onAssign={handleAssignIncident}
+                onAddNote={handleAddNote}
+                onResolve={handleResolveIncident}
+              />
+            </TabsContent>
+
+            <TabsContent value="forecasts" className="space-y-4">
+              <ForecastsPanel forecasts={overview?.forecasts ?? []} />
+            </TabsContent>
+
+            <TabsContent value="bursts" className="space-y-4">
+              <BurstsSuppressionsPanel
+                bursts={overview?.bursts ?? []}
+                suppressions={overview?.suppressions ?? []}
+              />
+            </TabsContent>
+          </Tabs>
+
+          <ExceptionDetailDialog
+            exceptionCase={selectedException}
+            canMutate={canMutate}
+            onClose={() => setSelectedException(null)}
+            onUpdated={() => refresh(true)}
+          />
+        </>
+      )}
     </div>
   );
 }
