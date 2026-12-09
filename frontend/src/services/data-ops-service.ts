@@ -1,8 +1,9 @@
-import * as BackupBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/backup/service.js';
-import * as DriveBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/google_drive/service.js';
-import * as RecycleBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/recycle_bin/service.js';
-import * as DBAdminBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/database_management/service.js';
-import * as MobileSyncBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/mobile_sync/controlservice.js';
+import * as RawBackupBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/backup/service.js';
+import * as RawDriveBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/google_drive/service.js';
+import * as RawRecycleBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/recycle_bin/service.js';
+import * as RawDBAdminBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/database_management/service.js';
+import * as RawMobileSyncBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/mobile_sync/controlservice.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type { ServerInfo as MobileSyncServerInfo } from '../../bindings/github.com/janayuv/import-manager-next/backend/services/mobile_sync/models.js';
 import type {
   BackupHealthStatus,
@@ -86,6 +87,12 @@ export type {
   UpdateTableCellRequest,
 };
 export type { MobileSyncServerInfo };
+
+const BackupBindings = wrapServiceBindings(RawBackupBindings);
+const DriveBindings = wrapServiceBindings(RawDriveBindings);
+const RecycleBindings = wrapServiceBindings(RawRecycleBindings);
+const DBAdminBindings = wrapServiceBindings(RawDBAdminBindings);
+const MobileSyncBindings = wrapServiceBindings(RawMobileSyncBindings);
 
 export const backupService = {
   createBackup(req: CreateBackupRequest): Promise<BackupRecord> {

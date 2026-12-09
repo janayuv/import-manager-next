@@ -1,6 +1,7 @@
-import * as ShipmentBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment/service.js';
-import * as InvoiceBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/invoice/service.js';
-import * as WizardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/invoice_wizard/service.js';
+import * as RawShipmentBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment/service.js';
+import * as RawInvoiceBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/invoice/service.js';
+import * as RawWizardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/invoice_wizard/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   CSVImportResult,
   ContainerItemSummary,
@@ -50,6 +51,10 @@ export type {
   TransitStatusCount,
   WarehouseDwellSummary,
 };
+
+const ShipmentBindings = wrapServiceBindings(RawShipmentBindings);
+const InvoiceBindings = wrapServiceBindings(RawInvoiceBindings);
+const WizardBindings = wrapServiceBindings(RawWizardBindings);
 
 export const shipmentService = {
   list(req: ShipmentPageRequest): Promise<ShipmentPage> {

@@ -1,6 +1,7 @@
-import * as OptionsBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/options/service.js';
-import * as SupplierBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/supplier/service.js';
-import * as ItemBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/item_master/service.js';
+import * as RawOptionsBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/options/service.js';
+import * as RawSupplierBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/supplier/service.js';
+import * as RawItemBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/item_master/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   CSVImportResult,
   CSVImportRowError,
@@ -32,6 +33,10 @@ export type {
   SupplierPage,
   SupplierPageRequest,
 };
+
+const OptionsBindings = wrapServiceBindings(RawOptionsBindings);
+const SupplierBindings = wrapServiceBindings(RawSupplierBindings);
+const ItemBindings = wrapServiceBindings(RawItemBindings);
 
 export const optionsService = {
   list(table: string): Promise<LookupOption[]> {

@@ -1,6 +1,7 @@
-import * as ExpensesBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/expenses/service.js';
-import * as ExpenseReportBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/expense_reports/service.js';
-import * as ReportBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/reports/service.js';
+import * as RawExpensesBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/expenses/service.js';
+import * as RawExpenseReportBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/expense_reports/service.js';
+import * as RawReportBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/reports/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AllocationLedgerFilter,
   AllocationRunSummary,
@@ -60,6 +61,10 @@ export type {
   ServiceProvider,
   ServiceProviderInput,
 };
+
+const ExpensesBindings = wrapServiceBindings(RawExpensesBindings);
+const ExpenseReportBindings = wrapServiceBindings(RawExpenseReportBindings);
+const ReportBindings = wrapServiceBindings(RawReportBindings);
 
 export function formatPaiseINR(paise: number): string {
   const rupees = Math.round(paise / 100);

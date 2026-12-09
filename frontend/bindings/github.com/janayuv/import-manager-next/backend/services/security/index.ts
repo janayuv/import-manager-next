@@ -16,6 +16,7 @@ export {
     SecuritySettings,
     SecurityTrendPoint,
     SessionInfo,
+    SessionStatus,
     TOTPSetupBeginResult,
     TOTPStatus,
     UserRoleRow

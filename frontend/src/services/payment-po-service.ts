@@ -1,4 +1,5 @@
-import * as PaymentPOBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/payment_po/service.js';
+import * as RawPaymentPOBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/payment_po/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AdvanceReconciliationSummary,
   InvoicePaymentCandidate,
@@ -48,6 +49,8 @@ export type {
   PurchaseOrderPageRequest,
   ReconciledInvoiceItem,
 };
+
+const PaymentPOBindings = wrapServiceBindings(RawPaymentPOBindings);
 
 export const paymentPOService = {
   // Purchase Orders

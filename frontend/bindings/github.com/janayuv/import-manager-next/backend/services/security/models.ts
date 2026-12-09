@@ -344,6 +344,42 @@ export class SessionInfo {
 }
 
 /**
+ * SessionStatus describes the active desktop session and server-authoritative idle deadline.
+ */
+export class SessionStatus {
+    "session": SessionInfo;
+    "remainingSeconds": number;
+    "idleTimeoutMinutes": number;
+
+    /** Creates a new SessionStatus instance. */
+    constructor($$source: Partial<SessionStatus> = {}) {
+        if (!("session" in $$source)) {
+            this["session"] = (new SessionInfo());
+        }
+        if (!("remainingSeconds" in $$source)) {
+            this["remainingSeconds"] = 0;
+        }
+        if (!("idleTimeoutMinutes" in $$source)) {
+            this["idleTimeoutMinutes"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SessionStatus instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SessionStatus {
+        const $$createField0_0 = $$createType2;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("session" in $$parsedSource) {
+            $$parsedSource["session"] = $$createField0_0($$parsedSource["session"]);
+        }
+        return new SessionStatus($$parsedSource as Partial<SessionStatus>);
+    }
+}
+
+/**
  * TOTPSetupBeginResult carries the newly generated secret and otpauth URI for offline QR enrollment.
  */
 export class TOTPSetupBeginResult {
@@ -450,3 +486,4 @@ export class UserRoleRow {
 // Private type creation functions
 const $$createType0 = LockoutStatus.createFrom;
 const $$createType1 = $Create.Array($Create.Any);
+const $$createType2 = SessionInfo.createFrom;

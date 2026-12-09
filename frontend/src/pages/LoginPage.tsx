@@ -2,7 +2,7 @@ import * as React from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertTriangle, ArrowLeft, KeyRound, Lock, ShieldCheck, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Clock, KeyRound, Lock, ShieldAlert, ShieldCheck, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -70,8 +70,31 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 type RecoveryFormValues = z.infer<typeof recoveryPasswordSchema>;
 type ForgotFormValues = z.infer<typeof forgotPasswordSchema>;
 
+const LOGOUT_NOTICE_META = {
+  IDLE_TIMEOUT: {
+    variant: 'warning' as const,
+    icon: Clock,
+    title: 'Session Timed Out',
+  },
+  SESSION_REVOKED: {
+    variant: 'destructive' as const,
+    icon: ShieldAlert,
+    title: 'Session Terminated',
+  },
+  SESSION_EXPIRED: {
+    variant: 'destructive' as const,
+    icon: AlertTriangle,
+    title: 'Session Expired',
+  },
+  NOT_AUTHENTICATED: {
+    variant: 'warning' as const,
+    icon: Lock,
+    title: 'Authentication Required',
+  },
+};
+
 export function LoginPage() {
-  const { setupStatus, login, completeSetup, refreshAuth } = useAuth();
+  const { setupStatus, login, completeSetup, refreshAuth, logoutNotice, clearLogoutNotice } = useAuth();
   const [authError, setAuthError] = React.useState<string | null>(null);
   const [showRecoveryPanel, setShowRecoveryPanel] = React.useState(false);
   const [showForgotPassword, setShowForgotPassword] = React.useState(false);
@@ -105,6 +128,10 @@ export function LoginPage() {
   });
 
   React.useEffect(() => {
+    toast.dismiss();
+  }, []);
+
+  React.useEffect(() => {
     if (setupStatus?.adminUsername) {
       loginForm.setValue('username', setupStatus.adminUsername);
     }
@@ -112,6 +139,7 @@ export function LoginPage() {
 
   const onSubmitSetup = async (values: SetupFormValues) => {
     setAuthError(null);
+    clearLogoutNotice?.();
     try {
       await completeSetup(values.username, values.password);
       toast.success('Administrator account created');
@@ -124,6 +152,7 @@ export function LoginPage() {
 
   const onSubmitLogin = async (values: LoginFormValues) => {
     setAuthError(null);
+    clearLogoutNotice?.();
     try {
       await login(values.username, values.password, values.rememberMe);
       toast.success('Signed in');
@@ -205,6 +234,15 @@ export function LoginPage() {
               : 'Sign in with your local administrator credentials.'}
           </p>
         </div>
+
+        {logoutNotice && (
+          <StatusBanner
+            variant={LOGOUT_NOTICE_META[logoutNotice.reason]?.variant ?? 'warning'}
+            icon={LOGOUT_NOTICE_META[logoutNotice.reason]?.icon ?? AlertTriangle}
+            title={LOGOUT_NOTICE_META[logoutNotice.reason]?.title ?? 'Signed Out'}
+            description={logoutNotice.message}
+          />
+        )}
 
         {recoveryMode && (
           <StatusBanner

@@ -72,6 +72,20 @@ test.describe('Import Lifecycle E2E (Shipments -> BOE -> Landed Cost -> Backups 
             permissions: ADMIN_PERMS,
             expiresAt: '2099-01-01T00:00:00Z',
           });
+        case 2624966088: // SecurityService.GetSessionStatus
+        case 2860418555: // SecurityService.TouchSession
+          return json({
+            session: {
+              sessionId: 'e2e-sess-lifecycle',
+              userId: 'admin',
+              username: 'admin',
+              role: 'administrator',
+              permissions: ADMIN_PERMS,
+              expiresAt: '2099-01-01T00:00:00Z',
+            },
+            remainingSeconds: 1800,
+            idleTimeoutMinutes: 30,
+          });
         case 3183432689: // DashboardService.GetOverview
           return json({
             financialYear: 'ALL',
@@ -213,7 +227,7 @@ test.describe('Import Lifecycle E2E (Shipments -> BOE -> Landed Cost -> Backups 
     });
 
     await page.goto('/');
-    await expect(page.getByText('Primary Company')).toBeVisible();
+    await expect(page.getByText('Primary Company').first()).toBeVisible();
 
     // 1. Shipments
     await page.getByRole('button', { name: /Import Shipment/i }).click();

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { registerSessionCleanupCallback } from '@/lib/session-cleanup';
 
 interface UnsavedChangesContextValue {
   dirtySources: string[];
@@ -10,6 +11,12 @@ const UnsavedChangesContext = React.createContext<UnsavedChangesContextValue | n
 
 export function UnsavedChangesProvider({ children }: { children: React.ReactNode }) {
   const [sources, setSources] = React.useState<Record<string, string>>({});
+
+  React.useEffect(() => {
+    return registerSessionCleanupCallback(() => {
+      setSources({});
+    });
+  }, []);
 
   const setSourceDirty = React.useCallback((key: string, label: string, dirty: boolean) => {
     setSources((prev) => {

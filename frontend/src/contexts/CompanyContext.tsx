@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { toast } from 'sonner';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { registerSessionCleanupCallback } from '@/lib/session-cleanup';
 import { companyService } from '@/services/company-service';
 import type { Company, CreateCompanyInput, UpdateCompanyInput } from '@/types/company';
 
@@ -17,29 +19,55 @@ interface CompanyContextValue {
 const CompanyContext = React.createContext<CompanyContextValue | null>(null);
 
 export function CompanyProvider({ children }: { children: React.ReactNode }) {
+  const auth = useOptionalAuth();
+  const hasAuthProvider = auth !== null;
+  const sessionUserId = auth?.session?.userId ?? null;
   const [loading, setLoading] = React.useState(true);
   const [switching, setSwitching] = React.useState(false);
   const [currentCompany, setCurrentCompany] = React.useState<Company | null>(null);
   const [companies, setCompanies] = React.useState<Company[]>([]);
+  const fetchGenRef = React.useRef(0);
 
   const refreshCompanies = React.useCallback(async () => {
+    const gen = ++fetchGenRef.current;
+    setLoading(true);
     try {
       const [list, active] = await Promise.all([
         companyService.listCompanies(),
         companyService.getActiveCompany(),
       ]);
+      if (gen !== fetchGenRef.current) return;
       setCompanies(Array.isArray(list) ? list : []);
       setCurrentCompany(active ?? null);
     } catch (err) {
+      if (gen !== fetchGenRef.current) return;
       console.error('Failed to load companies:', err);
     } finally {
-      setLoading(false);
+      if (gen === fetchGenRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   React.useEffect(() => {
+    return registerSessionCleanupCallback(() => {
+      fetchGenRef.current += 1;
+      setCompanies([]);
+      setCurrentCompany(null);
+      setLoading(false);
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (hasAuthProvider && !sessionUserId) {
+      fetchGenRef.current += 1;
+      setCompanies([]);
+      setCurrentCompany(null);
+      setLoading(false);
+      return;
+    }
     void refreshCompanies();
-  }, [refreshCompanies]);
+  }, [hasAuthProvider, sessionUserId, refreshCompanies]);
 
   const switchCompany = React.useCallback(
     async (companyID: string) => {

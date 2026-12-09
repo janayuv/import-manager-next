@@ -1,5 +1,6 @@
-import * as DashboardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/dashboard/service.js';
-import * as SettingsBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/settings/service.js';
+import * as RawDashboardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/dashboard/service.js';
+import * as RawSettingsBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/settings/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AppSettingsProfile,
   DashboardActivityItem,
@@ -25,6 +26,9 @@ export type {
   DashboardSupplierSummary,
   ModuleDisplaySettings,
 };
+
+const DashboardBindings = wrapServiceBindings(RawDashboardBindings);
+const SettingsBindings = wrapServiceBindings(RawSettingsBindings);
 
 export const dashboardService = {
   getOverview(filter: DashboardFilter): Promise<DashboardOverview> {

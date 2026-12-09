@@ -1,4 +1,5 @@
-import * as RoDTEPBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/rodtep/service.js';
+import * as RawRoDTEPBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/rodtep/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   RoDTEPScrip,
   RoDTEPScripInput,
@@ -14,6 +15,8 @@ import type {
   RoDTEPBOEDebitSummary,
   BOEEvalContext,
 } from '../types/rodtep';
+
+const RoDTEPBindings = wrapServiceBindings(RawRoDTEPBindings);
 
 export const rodtepService = {
   // Scrip Master Operations

@@ -1,6 +1,7 @@
-import * as BoeBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe/service.js';
-import * as BoeEntryBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe_entry/service.js';
-import * as BoeSummaryBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe_summary/service.js';
+import * as RawBoeBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe/service.js';
+import * as RawBoeEntryBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe_entry/service.js';
+import * as RawBoeSummaryBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/boe_summary/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   BOEAttachment,
   BOECalcLineResult,
@@ -40,6 +41,10 @@ export type {
   ParsedBOEInvoiceSection,
   ParsedBOEItem,
 };
+
+const BoeBindings = wrapServiceBindings(RawBoeBindings);
+const BoeEntryBindings = wrapServiceBindings(RawBoeEntryBindings);
+const BoeSummaryBindings = wrapServiceBindings(RawBoeSummaryBindings);
 
 export const boeService = {
   list(search = ''): Promise<BOEDetail[]> {

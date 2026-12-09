@@ -1,4 +1,5 @@
-import * as CBICBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/cbic_rates/service.js';
+import * as RawCBICBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/cbic_rates/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   CBICExchangeRate,
   CBICExchangeRateInput,
@@ -8,6 +9,8 @@ export type {
   CBICExchangeRate,
   CBICExchangeRateInput,
 };
+
+const CBICBindings = wrapServiceBindings(RawCBICBindings);
 
 export const cbicRatesService = {
   list(currency = ''): Promise<CBICExchangeRate[]> {

@@ -1,4 +1,5 @@
-import * as SecurityBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/security/service.js';
+import * as RawSecurityBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/security/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AuthSetupStatus,
   LabeledLockoutStatus,
@@ -8,6 +9,7 @@ import type {
   SecuritySettings,
   SecurityTrendPoint,
   SessionInfo,
+  SessionStatus,
   TOTPSetupBeginResult,
   TOTPStatus,
   UserRoleRow,
@@ -23,10 +25,25 @@ export type {
   SecuritySettings,
   SecurityTrendPoint,
   SessionInfo,
+  SessionStatus,
   TOTPSetupBeginResult,
   TOTPStatus,
   UserRoleRow,
 };
+
+const SecurityBindings = wrapServiceBindings(RawSecurityBindings, {
+  skipAuthHandling: [
+    'GetAuthSetupStatus',
+    'CompleteAdminSetup',
+    'Authenticate',
+    'GetMySession',
+    'GetSessionStatus',
+    'ResetPasswordWithRecovery',
+    'RecoverySetAdminPassword',
+    'Logout',
+    'LogoutWithReason',
+  ],
+});
 
 export const securityService = {
   getAuthSetupStatus(): Promise<AuthSetupStatus> {
@@ -41,11 +58,20 @@ export const securityService = {
   getMySession(): Promise<SessionInfo> {
     return SecurityBindings.GetMySession();
   },
+  getSessionStatus(): Promise<SessionStatus> {
+    return SecurityBindings.GetSessionStatus();
+  },
+  touchSession(idleMs: number): Promise<SessionStatus> {
+    return SecurityBindings.TouchSession(idleMs);
+  },
   getMyPermissions(): Promise<string[]> {
     return SecurityBindings.GetMyPermissions().then((items) => items ?? []);
   },
   logout(): Promise<void> {
     return SecurityBindings.Logout();
+  },
+  logoutWithReason(reason: string): Promise<void> {
+    return SecurityBindings.LogoutWithReason(reason);
   },
   changePassword(currentPassword: string, newPassword: string): Promise<void> {
     return SecurityBindings.ChangePassword(currentPassword, newPassword);

@@ -1,4 +1,5 @@
-import * as ShipmentWizardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment_wizard/service.js';
+import * as RawShipmentWizardBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment_wizard/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   BOEAttachment,
   FreezeReadinessReport,
@@ -48,6 +49,8 @@ export type {
   WizardMilestoneSummary,
   WizardPaymentRef,
 };
+
+const ShipmentWizardBindings = wrapServiceBindings(RawShipmentWizardBindings);
 
 export type WizardMilestoneKey =
   | 'received_invoice'

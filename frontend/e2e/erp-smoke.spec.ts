@@ -87,6 +87,21 @@ test.describe('Import Manager Desktop WebView UI E2E', () => {
             permissions: ADMIN_PERMS,
             expiresAt: '2099-01-01T00:00:00Z',
           });
+        // SecurityService.GetSessionStatus & TouchSession
+        case 2624966088:
+        case 2860418555:
+          return json({
+            session: {
+              sessionId: 'e2e-sess-1',
+              userId: 'admin',
+              username: 'admin',
+              role: 'administrator',
+              permissions: ADMIN_PERMS,
+              expiresAt: '2099-01-01T00:00:00Z',
+            },
+            remainingSeconds: 1800,
+            idleTimeoutMinutes: 30,
+          });
         // DashboardService.GetOverview
         case 3183432689:
           return json({

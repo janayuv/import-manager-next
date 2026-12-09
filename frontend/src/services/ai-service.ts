@@ -1,4 +1,5 @@
-import * as AIBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/ai/service.js';
+import * as RawAIBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/ai/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AIConnectionTestResult,
   AICsvHeaderMapResult,
@@ -44,6 +45,8 @@ export type {
   AITechnicalWriteUpResult,
   SaveAISettingsInput,
 };
+
+const AIBindings = wrapServiceBindings(RawAIBindings);
 
 export const aiService = {
   getSettings: (): Promise<AISettings> => AIBindings.GetSettings(),

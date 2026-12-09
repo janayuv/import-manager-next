@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"log"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/app/lifecycle"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
+	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -26,14 +28,26 @@ func main() {
 	}
 }
 
+func marshalWailsError(err error) []byte {
+	var authErr *security.AuthError
+	if errors.As(err, &authErr) && authErr != nil {
+		b, mErr := json.Marshal(authErr)
+		if mErr == nil {
+			return b
+		}
+	}
+	return nil
+}
+
 func run() int {
 	// Initialize Wails application & SingleInstance lock BEFORE opening SQLCipher
 	// or running startup recovery/migrations so a duplicate instance exits before
 	// touching the live database.
 	var windowPtr atomic.Pointer[application.WebviewWindow]
 	app := application.New(application.Options{
-		Name:        config.AppName,
-		Description: "Import Manager Next Generation Desktop ERP",
+		Name:         config.AppName,
+		Description:  "Import Manager Next Generation Desktop ERP",
+		MarshalError: marshalWailsError,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},

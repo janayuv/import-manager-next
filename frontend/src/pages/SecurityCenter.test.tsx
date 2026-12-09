@@ -173,4 +173,39 @@ describe('SecurityCenterPage Google Authenticator & Labeled Lockouts', () => {
       expect(screen.getByText(/Only 2 recovery codes remaining/i)).toBeInTheDocument();
     });
   });
+
+  it('emits security-policy-updated after updateSecuritySettings succeeds', async () => {
+    vi.mocked(securityService.getTOTPStatus).mockResolvedValue({
+      enabled: false,
+      remainingRecoveryCodes: 0,
+    });
+    vi.mocked(securityService.updateSecuritySettings).mockResolvedValue({
+      idleTimeoutMinutes: 5,
+      lockoutThreshold: 5,
+      lockoutWindowMinutes: 15,
+      lockoutDurationMinutes: 30,
+      passwordHistoryDepth: 5,
+      policyVersion: 2,
+    });
+
+    const { subscribeAppActions } = await import('@/lib/app-events');
+    const received: string[] = [];
+    const unsub = subscribeAppActions((action) => {
+      received.push(action.type);
+    });
+
+    render(<SecurityCenterPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Save Security Policy/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Security Policy/i }));
+
+    await waitFor(() => {
+      expect(securityService.updateSecuritySettings).toHaveBeenCalled();
+      expect(received).toContain('security-policy-updated');
+    });
+    unsub();
+  });
 });

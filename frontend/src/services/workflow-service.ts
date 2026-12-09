@@ -1,4 +1,5 @@
-import * as WorkflowBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/workflow/service.js';
+import * as RawWorkflowBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/workflow/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AutoRollbackResult,
   AutomationCostLimit,
@@ -72,6 +73,8 @@ export type {
   WorkflowRule,
   WorkflowRuleVersion,
 };
+
+const WorkflowBindings = wrapServiceBindings(RawWorkflowBindings);
 
 export const workflowService = {
   // Operations & Exceptions

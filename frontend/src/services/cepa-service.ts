@@ -1,5 +1,8 @@
-import * as CEPABindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/cepa/service.js';
+import * as RawCEPABindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/cepa/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type { CEPASavingsFilter, CEPASavingsReport } from '@/types/cepa';
+
+const CEPABindings = wrapServiceBindings(RawCEPABindings);
 
 export const cepaService = {
   getSavingsReport(filter: CEPASavingsFilter): Promise<CEPASavingsReport> {

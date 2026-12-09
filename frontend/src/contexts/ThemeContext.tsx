@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { registerSessionCleanupCallback } from '@/lib/session-cleanup';
 import {
   applyThemeProfile,
   settingsService,
@@ -97,6 +98,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [mode, setModeState] = React.useState<ColorMode>(initial.mode);
   const [profile, setProfileState] = React.useState<AppSettingsProfile | null>(() => readCachedProfile());
   const profileRef = React.useRef<AppSettingsProfile | null>(profile);
+
+  React.useEffect(() => {
+    return registerSessionCleanupCallback(() => {
+      profileRef.current = null;
+      setProfileState(null);
+      try {
+        window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors in restricted WebViews.
+      }
+    });
+  }, []);
 
   React.useEffect(() => {
     applyThemeProfile({ theme, mode });

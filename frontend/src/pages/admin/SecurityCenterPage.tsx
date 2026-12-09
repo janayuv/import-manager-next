@@ -27,6 +27,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useAuth } from '@/contexts/AuthContext';
+import { emitAppAction } from '@/lib/app-events';
 import {
   securityService,
   type LabeledLockoutStatus,
@@ -167,6 +168,7 @@ export function SecurityCenterPage() {
       };
       const updated = await securityService.updateSecuritySettings(payload);
       setPolicyVersion(updated.policyVersion);
+      emitAppAction({ type: 'security-policy-updated' });
       toast.success(`Security policy updated (v${updated.policyVersion})`);
       await loadAll();
     } catch (err) {

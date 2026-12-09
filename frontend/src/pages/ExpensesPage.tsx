@@ -56,10 +56,14 @@ import {
   makeLineKey,
   type DraftLine,
 } from '@/components/expenses/ExpenseLinesGrid';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { downloadTextFile } from '@/lib/download';
+import {
+  EXPENSE_DRAFT_STORAGE_BASE,
+  getUserScopedStorageKey,
+} from '@/lib/session-cleanup';
 import {
   adaptExpenseTypeRatesForSupply,
   calculateInvoiceLocal,
@@ -79,8 +83,6 @@ import {
   type ServiceProviderInput,
 } from '@/services/expense-service';
 import { shipmentService, type Shipment } from '@/services/shipment-invoice-service';
-
-const EXPENSE_DRAFT_STORAGE_KEY = 'im_next_expense_invoice_draft_v1';
 
 interface BatchBill {
   key: string;
@@ -125,6 +127,13 @@ const toLineInputs = draftLinesToInputs;
 
 export function ExpensesPage() {
   const { hasPermission } = useAuth();
+  const auth = useOptionalAuth();
+  const draftStorageKey = React.useMemo(() => {
+    if (auth === null) {
+      return `${EXPENSE_DRAFT_STORAGE_BASE}:anonymous`;
+    }
+    return getUserScopedStorageKey(EXPENSE_DRAFT_STORAGE_BASE, auth.session?.userId);
+  }, [auth]);
   const { currentCompany } = useCompany();
   const [searchParams] = useSearchParams();
   const shipmentIdParam = (searchParams.get('shipmentId') || '').trim();
@@ -464,7 +473,7 @@ export function ExpensesPage() {
 
   // Persist unsaved new-invoice draft in localStorage
   React.useEffect(() => {
-    if (!invOpen || editingInv) return;
+    if (!invOpen || editingInv || !draftStorageKey) return;
     const hasContent =
       invoiceNo.trim().length > 0 ||
       remarks.trim().length > 0 ||
@@ -485,13 +494,14 @@ export function ExpensesPage() {
         roundOffInr,
         draftLines,
       };
-      localStorage.setItem(EXPENSE_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(draftStorageKey, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
   }, [
     invOpen,
     editingInv,
+    draftStorageKey,
     shipmentId,
     serviceProviderId,
     invoiceNo,
@@ -895,19 +905,23 @@ export function ExpensesPage() {
     setDraftLines(initial);
     setBackendPreview(null);
 
-    try {
-      const raw = localStorage.getItem(EXPENSE_DRAFT_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as StoredExpenseDraft;
-        if (parsed && Array.isArray(parsed.draftLines) && parsed.draftLines.length > 0) {
-          setRecoverableDraft(parsed);
+    if (draftStorageKey) {
+      try {
+        const raw = localStorage.getItem(draftStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as StoredExpenseDraft;
+          if (parsed && Array.isArray(parsed.draftLines) && parsed.draftLines.length > 0) {
+            setRecoverableDraft(parsed);
+          } else {
+            setRecoverableDraft(null);
+          }
         } else {
           setRecoverableDraft(null);
         }
-      } else {
+      } catch {
         setRecoverableDraft(null);
       }
-    } catch {
+    } else {
       setRecoverableDraft(null);
     }
 
@@ -1413,8 +1427,9 @@ export function ExpensesPage() {
 
   const handleDiscardDraft = () => {
     setRecoverableDraft(null);
+    if (!draftStorageKey) return;
     try {
-      localStorage.removeItem(EXPENSE_DRAFT_STORAGE_KEY);
+      localStorage.removeItem(draftStorageKey);
     } catch {
       // Ignore
     }

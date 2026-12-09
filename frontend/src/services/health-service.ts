@@ -1,4 +1,5 @@
 import { Call } from '@wailsio/runtime';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type { BackupRecord } from './data-ops-service';
 
 export interface JobHealthSummary {
@@ -67,18 +68,29 @@ export interface SystemHealthSummary {
   googleDriveTokenExpiry: string;
 }
 
+const HealthBindings = wrapServiceBindings({
+  GetSystemHealthSummary: (): Promise<SystemHealthSummary> =>
+    Call.ByName('main.AppService.GetSystemHealthSummary'),
+  RunManualIntegrityCheck: (): Promise<string> =>
+    Call.ByName('main.AppService.RunManualIntegrityCheck'),
+  RunVerifiedBackup: (): Promise<BackupRecord> =>
+    Call.ByName('main.AppService.RunVerifiedBackup'),
+  RunIdempotentJobRecovery: (jobId: string): Promise<void> =>
+    Call.ByName('main.AppService.RunIdempotentJobRecovery', jobId),
+});
+
 export async function fetchSystemHealthSummary(): Promise<SystemHealthSummary> {
-  return Call.ByName('main.AppService.GetSystemHealthSummary');
+  return HealthBindings.GetSystemHealthSummary();
 }
 
 export async function runManualIntegrityCheck(): Promise<string> {
-  return Call.ByName('main.AppService.RunManualIntegrityCheck');
+  return HealthBindings.RunManualIntegrityCheck();
 }
 
 export async function runVerifiedBackup(): Promise<BackupRecord> {
-  return Call.ByName('main.AppService.RunVerifiedBackup');
+  return HealthBindings.RunVerifiedBackup();
 }
 
 export async function runIdempotentJobRecovery(jobId: string): Promise<void> {
-  return Call.ByName('main.AppService.RunIdempotentJobRecovery', jobId);
+  return HealthBindings.RunIdempotentJobRecovery(jobId);
 }

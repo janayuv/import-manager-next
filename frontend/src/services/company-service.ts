@@ -1,5 +1,8 @@
-import * as AppBindings from '../../bindings/github.com/janayuv/import-manager-next/appservice.js';
+import * as RawAppBindings from '../../bindings/github.com/janayuv/import-manager-next/appservice.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type { Company, CreateCompanyInput, UpdateCompanyInput } from '@/types/company';
+
+const AppBindings = wrapServiceBindings(RawAppBindings);
 
 export const companyService = {
   async listCompanies(): Promise<Company[]> {

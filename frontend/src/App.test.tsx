@@ -4,6 +4,18 @@ import { App } from './App';
 import { applyThemeProfile, settingsService } from '@/services/dashboard-settings-service';
 import { securityService } from '@/services/security-service';
 
+vi.mock('sonner', () => ({
+  Toaster: () => null,
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}));
+
 vi.mock('@/services/dashboard-settings-service', () => ({
   dashboardService: {
     getOverview: vi.fn().mockResolvedValue({
@@ -96,8 +108,11 @@ vi.mock('@/services/security-service', () => ({
     completeAdminSetup: vi.fn(),
     authenticate: vi.fn(),
     getMySession: vi.fn(),
+    getSessionStatus: vi.fn(),
+    touchSession: vi.fn(),
     getMyPermissions: vi.fn(),
     logout: vi.fn(),
+    logoutWithReason: vi.fn(),
     changePassword: vi.fn(),
     getSecuritySettings: vi.fn(),
     updateSecuritySettings: vi.fn(),
@@ -417,6 +432,190 @@ describe('Stage 3 Auth & Shell', () => {
 
     await waitFor(() => {
       expect(securityService.recoverySetAdminPassword).toHaveBeenCalledWith('StrongPass!99', '654321');
+    });
+  });
+
+  it('shows distinct LoginPage alert banners for IDLE_TIMEOUT, SESSION_REVOKED, SESSION_EXPIRED, NOT_AUTHENTICATED and clears on submit', async () => {
+    const { Call } = await import('@wailsio/runtime');
+    const makeAuthErr = (reason: string, message: string) => {
+      const err = new Call.RuntimeError(message);
+      (err as Error & { cause?: unknown }).cause = { code: 'UNAUTHENTICATED', reason, message };
+      return err;
+    };
+
+    const cases = [
+      {
+        reason: 'IDLE_TIMEOUT',
+        expectedText: 'Your session timed out due to inactivity. Please sign in again.',
+      },
+      {
+        reason: 'SESSION_REVOKED',
+        expectedText: 'Your session was terminated by an administrator. Please sign in again.',
+      },
+      {
+        reason: 'SESSION_EXPIRED',
+        expectedText: 'Your session expired. Please sign in again.',
+      },
+      {
+        reason: 'NOT_AUTHENTICATED',
+        expectedText: 'Authentication required. Please sign in.',
+      },
+    ];
+
+    for (const c of cases) {
+      vi.clearAllMocks();
+      vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+        needsSetup: false,
+        adminUsername: 'admin',
+        recoveryMode: false,
+        totpEnabled: false,
+      });
+      vi.mocked(securityService.getSessionStatus)
+        .mockResolvedValueOnce({
+          session: {
+            sessionId: 'sess-case',
+            userId: 'admin',
+            username: 'admin',
+            role: 'administrator',
+            permissions: ['data.read', 'security.session_read'],
+            rememberMe: false,
+            createdAt: '',
+            lastActive: '',
+            expiresAt: '',
+          },
+          remainingSeconds: 60,
+          idleTimeoutMinutes: 1,
+        })
+        .mockRejectedValueOnce(makeAuthErr(c.reason, 'auth failed'));
+      vi.mocked(securityService.logoutWithReason).mockResolvedValue(undefined);
+      vi.mocked(securityService.authenticate).mockResolvedValue({
+        sessionId: 'sess-next',
+        userId: 'admin',
+        username: 'admin',
+        role: 'administrator',
+        permissions: ['data.read'],
+        rememberMe: false,
+        createdAt: '',
+        lastActive: '',
+        expiresAt: '',
+      });
+
+      const { unmount } = render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText(/ERP Executive Dashboard/i)).toBeInTheDocument();
+      });
+
+      const { emitAppAction } = await import('@/lib/app-events');
+      emitAppAction({ type: 'security-policy-updated' });
+
+      await waitFor(() => {
+        expect(screen.getByText('Desktop Sign-In')).toBeInTheDocument();
+        expect(screen.getByText(c.expectedText)).toBeInTheDocument();
+      });
+
+      // Submitting login clears notice
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'StrongPass1!' } });
+      fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+      await waitFor(() => {
+        expect(securityService.authenticate).toHaveBeenCalled();
+        expect(screen.queryByText(c.expectedText)).not.toBeInTheDocument();
+      });
+      unmount();
+    }
+  });
+
+  it('renders clean LoginPage without warning banner after manual sign out and enforces RequirePermission on restored hash', async () => {
+    window.location.hash = '#/admin/security-center';
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+      totpEnabled: false,
+    });
+    vi.mocked(securityService.getSessionStatus).mockResolvedValue({
+      session: {
+        sessionId: 'sess-admin',
+        userId: 'admin',
+        username: 'admin',
+        role: 'administrator',
+        permissions: ['security.session_read'],
+        rememberMe: false,
+        createdAt: '',
+        lastActive: '',
+        expiresAt: '',
+      },
+      remainingSeconds: 1800,
+      idleTimeoutMinutes: 30,
+    });
+    vi.mocked(securityService.getSecurityDashboardMetrics).mockResolvedValue({
+      activeSessions: 1,
+      lockedAccounts: 0,
+      resetLockedAccounts: 0,
+      failedLogins24h: 0,
+      totalUsersWithRoles: 1,
+      policyVersion: 1,
+    });
+    vi.mocked(securityService.getSecurityTrendSeries).mockResolvedValue([]);
+    vi.mocked(securityService.getSecuritySettings).mockResolvedValue({
+      idleTimeoutMinutes: 30,
+      lockoutThreshold: 5,
+      lockoutWindowMinutes: 15,
+      lockoutDurationMinutes: 15,
+      passwordHistoryDepth: 5,
+      policyVersion: 1,
+    });
+    vi.mocked(securityService.getActiveSessions).mockResolvedValue([]);
+    vi.mocked(securityService.getLockoutStatus).mockResolvedValue({
+      userId: 'admin',
+      isLocked: false,
+      failureCount: 0,
+      threshold: 5,
+      remainingSecs: 0,
+    });
+    vi.mocked(securityService.getRecentAuthEvents).mockResolvedValue([]);
+    vi.mocked(securityService.getAllLockoutStatuses).mockResolvedValue([]);
+    vi.mocked(securityService.getTOTPStatus).mockResolvedValue({
+      enabled: false,
+      remainingRecoveryCodes: 0,
+    });
+    vi.mocked(securityService.logoutWithReason).mockResolvedValue(undefined);
+    vi.mocked(securityService.authenticate).mockResolvedValue({
+      sessionId: 'sess-viewer',
+      userId: 'viewer',
+      username: 'viewer',
+      role: 'viewer',
+      permissions: ['data.read'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Security Center')).toBeInTheDocument();
+    });
+
+    // Sign out manually via sidebar/header Sign Out button
+    const signOutButton = screen.getAllByRole('button', { name: /Sign Out/i })[0];
+    expect(signOutButton).toBeDefined();
+    fireEvent.click(signOutButton!);
+
+    await waitFor(() => {
+      expect(screen.getByText('Desktop Sign-In')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/timed out/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/terminated/i)).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('#/admin/security-center');
+
+    // Lower-privileged user signs in on preserved hash route -> Access Denied
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'viewer' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'ViewerPass1!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Access Denied')).toBeInTheDocument();
     });
   });
 });

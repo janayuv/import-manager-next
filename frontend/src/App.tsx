@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
+import { IdleTimeoutWarningDialog } from '@/components/auth/IdleTimeoutWarningDialog';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { LoadingState } from '@/components/ui/state-view';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
@@ -338,6 +339,7 @@ export function App() {
         <CompanyProvider>
           <UnsavedChangesProvider>
             <AuthenticatedRoutes />
+            <IdleTimeoutWarningDialog />
             <Toaster richColors position="top-right" />
           </UnsavedChangesProvider>
         </CompanyProvider>

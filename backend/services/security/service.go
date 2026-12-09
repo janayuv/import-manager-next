@@ -177,15 +177,38 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.lockout = lm
 }
 
-// RequirePermission validates an active desktop session and checks canonical permission authorization.
+func (s *Service) idleTimeoutMinutes() int {
+	settings, err := s.loadSettingsUnlocked()
+	if err != nil {
+		return DefaultIdleTimeoutMins
+	}
+	return effectiveIdleTimeout(settings.IdleTimeoutMinutes)
+}
+
+func (s *Service) recordExpiryAudit(notice *ExpiredSessionNotice, idleTimeoutMins int) {
+	if notice == nil || s.audit == nil {
+		return
+	}
+	action := "SESSION_IDLE_TIMEOUT"
+	if notice.Reason == ReasonSessionExpired {
+		action = "SESSION_EXPIRED"
+	}
+	_ = s.audit.RecordUserActivity(notice.UserID, action, "session", notice.SessionID, "EXPIRED", "SECURITY", map[string]any{
+		"expiredAt":          notice.ExpiredAt.UTC().Format(time.RFC3339),
+		"idleTimeoutMinutes": effectiveIdleTimeout(idleTimeoutMins),
+	})
+}
+
+// RequirePermission validates an active desktop session and checks canonical permission authorization
+// without extending the session's idle timestamp.
 // Backend services must always use this helper rather than trusting client-supplied role parameters.
 func (s *Service) RequirePermission(perm string) (SessionInfo, error) {
-	settings, err := s.loadSettingsUnlocked()
-	idle := DefaultIdleTimeoutMins
-	if err == nil && settings.IdleTimeoutMinutes > 0 {
-		idle = settings.IdleTimeoutMinutes
+	idle := s.idleTimeoutMinutes()
+	sess, notice, err := s.sessions.RequirePermission(perm, idle)
+	if notice != nil {
+		s.recordExpiryAudit(notice, idle)
 	}
-	return s.sessions.RequirePermission(perm, idle)
+	return sess, err
 }
 
 // RequireAnyPermission enforces that the active desktop session holds at least one of the listed permissions.
@@ -369,14 +392,37 @@ func (s *Service) Authenticate(username, password string, rememberMe bool) (Sess
 	return sess, nil
 }
 
-// GetMySession returns the active authenticated desktop session or ErrUnauthenticated.
+// GetMySession returns the active authenticated desktop session or AuthError without extending lastActive.
 func (s *Service) GetMySession() (SessionInfo, error) {
-	settings, _ := s.loadSettingsUnlocked()
-	idle := settings.IdleTimeoutMinutes
-	if idle <= 0 {
-		idle = DefaultIdleTimeoutMins
+	idle := s.idleTimeoutMinutes()
+	status, notice, err := s.sessions.Peek(idle)
+	if notice != nil {
+		s.recordExpiryAudit(notice, idle)
 	}
-	return s.sessions.Current(idle)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	return status.Session, nil
+}
+
+// GetSessionStatus returns the active session and server-authoritative idle deadline without extending lastActive.
+func (s *Service) GetSessionStatus() (SessionStatus, error) {
+	idle := s.idleTimeoutMinutes()
+	status, notice, err := s.sessions.Peek(idle)
+	if notice != nil {
+		s.recordExpiryAudit(notice, idle)
+	}
+	return status, err
+}
+
+// TouchSession records UI activity backdated by idleMs (clamped to [0, timeout]) and returns updated SessionStatus.
+func (s *Service) TouchSession(idleMs int64) (SessionStatus, error) {
+	idle := s.idleTimeoutMinutes()
+	status, notice, err := s.sessions.Touch(idle, idleMs)
+	if notice != nil {
+		s.recordExpiryAudit(notice, idle)
+	}
+	return status, err
 }
 
 // GetMyPermissions returns the current session's canonical RBAC permission list.
@@ -388,13 +434,34 @@ func (s *Service) GetMyPermissions() ([]string, error) {
 	return sess.Permissions, nil
 }
 
-// Logout terminates the active desktop session cleanly.
-func (s *Service) Logout() error {
-	if sess, err := s.GetMySession(); err == nil {
-		_ = s.audit.RecordUserActivity(sess.UserID, "LOGOUT", "session", sess.SessionID, "SUCCESS", "INFO", nil)
+// LogoutWithReason terminates the active desktop session cleanly and records an audit event with reason metadata.
+func (s *Service) LogoutWithReason(reason string) error {
+	cleanReason := strings.TrimSpace(reason)
+	if cleanReason == "" {
+		cleanReason = "user_logout"
+	}
+	idle := s.idleTimeoutMinutes()
+	status, notice, err := s.sessions.Peek(idle)
+	if err == nil {
+		action := "LOGOUT"
+		severity := "INFO"
+		if cleanReason == "idle_timeout" {
+			action = "SESSION_IDLE_TIMEOUT"
+			severity = "SECURITY"
+		}
+		_ = s.audit.RecordUserActivity(status.Session.UserID, action, "session", status.Session.SessionID, "SUCCESS", severity, map[string]any{
+			"reason": cleanReason,
+		})
+	} else if notice != nil {
+		s.recordExpiryAudit(notice, idle)
 	}
 	s.sessions.ClearActive()
 	return nil
+}
+
+// Logout terminates the active desktop session cleanly.
+func (s *Service) Logout() error {
+	return s.LogoutWithReason("user_logout")
 }
 
 // ChangePassword updates the admin password after validating complexity, current password, and password history.
@@ -548,6 +615,13 @@ func (s *Service) UpdateSecuritySettings(input SecuritySettings) (SecuritySettin
 	if err != nil {
 		return SecuritySettings{}, fmt.Errorf("save security policy: %w", err)
 	}
+
+	// Keep the saving administrator's active session alive even if idleTimeoutMinutes was shortened.
+	priorIdle := effectiveIdleTimeout(cur.IdleTimeoutMinutes)
+	if idle > priorIdle {
+		priorIdle = idle
+	}
+	_, _, _ = s.sessions.Touch(priorIdle, 0)
 
 	_ = s.audit.RecordUserActivity(sess.UserID, "UPDATE_SECURITY_POLICY", "security_policy", strconv.Itoa(nextVer), "SUCCESS", "SECURITY", updated)
 	return updated, nil

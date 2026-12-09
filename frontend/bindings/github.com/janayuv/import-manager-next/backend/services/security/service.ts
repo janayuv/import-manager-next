@@ -134,7 +134,7 @@ export function GetMyPermissions(): $CancellablePromise<string[]> {
 }
 
 /**
- * GetMySession returns the active authenticated desktop session or ErrUnauthenticated.
+ * GetMySession returns the active authenticated desktop session or AuthError without extending lastActive.
  */
 export function GetMySession(): $CancellablePromise<$models.SessionInfo> {
     return $Call.ByID(1530962504).then(($result: any) => {
@@ -188,11 +188,20 @@ export function GetSecurityTrendSeries(days: number): $CancellablePromise<$model
 }
 
 /**
+ * GetSessionStatus returns the active session and server-authoritative idle deadline without extending lastActive.
+ */
+export function GetSessionStatus(): $CancellablePromise<$models.SessionStatus> {
+    return $Call.ByID(2624966088).then(($result: any) => {
+        return $$createType16($result);
+    });
+}
+
+/**
  * GetTOTPStatus reports Google Authenticator recovery status and remaining unused backup codes.
  */
 export function GetTOTPStatus(): $CancellablePromise<$models.TOTPStatus> {
     return $Call.ByID(3954528029).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType17($result);
     });
 }
 
@@ -208,7 +217,7 @@ export function IsRecoveryModeActive(): $CancellablePromise<boolean> {
  */
 export function ListUserRoles(): $CancellablePromise<$models.UserRoleRow[]> {
     return $Call.ByID(103017262).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -217,6 +226,13 @@ export function ListUserRoles(): $CancellablePromise<$models.UserRoleRow[]> {
  */
 export function Logout(): $CancellablePromise<void> {
     return $Call.ByID(1894973360);
+}
+
+/**
+ * LogoutWithReason terminates the active desktop session cleanly and records an audit event with reason metadata.
+ */
+export function LogoutWithReason(reason: string): $CancellablePromise<void> {
+    return $Call.ByID(3840002180, reason);
 }
 
 /**
@@ -260,7 +276,8 @@ export function RequireAnyPermission(...perms: string[]): $CancellablePromise<$m
 }
 
 /**
- * RequirePermission validates an active desktop session and checks canonical permission authorization.
+ * RequirePermission validates an active desktop session and checks canonical permission authorization
+ * without extending the session's idle timestamp.
  * Backend services must always use this helper rather than trusting client-supplied role parameters.
  */
 export function RequirePermission(perm: string): $CancellablePromise<$models.SessionInfo> {
@@ -306,6 +323,15 @@ export function TerminateSessionForAdmin(sessionID: string): $CancellablePromise
 }
 
 /**
+ * TouchSession records UI activity backdated by idleMs (clamped to [0, timeout]) and returns updated SessionStatus.
+ */
+export function TouchSession(idleMs: number): $CancellablePromise<$models.SessionStatus> {
+    return $Call.ByID(2860418555, idleMs).then(($result: any) => {
+        return $$createType16($result);
+    });
+}
+
+/**
  * UpdateSecuritySettings persists policy settings, increments policy version, and writes security_policy_versions.
  */
 export function UpdateSecuritySettings(input: $models.SecuritySettings): $CancellablePromise<$models.SecuritySettings> {
@@ -339,6 +365,7 @@ const $$createType12 = $models.SecurityDashboardMetrics.createFrom;
 const $$createType13 = $models.SecuritySettings.createFrom;
 const $$createType14 = $models.SecurityTrendPoint.createFrom;
 const $$createType15 = $Create.Array($$createType14);
-const $$createType16 = $models.TOTPStatus.createFrom;
-const $$createType17 = $models.UserRoleRow.createFrom;
-const $$createType18 = $Create.Array($$createType17);
+const $$createType16 = $models.SessionStatus.createFrom;
+const $$createType17 = $models.TOTPStatus.createFrom;
+const $$createType18 = $models.UserRoleRow.createFrom;
+const $$createType19 = $Create.Array($$createType18);

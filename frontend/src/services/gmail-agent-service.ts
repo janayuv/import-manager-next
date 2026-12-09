@@ -1,4 +1,5 @@
-import * as GmailAgentBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/gmail_agent/service.js';
+import * as RawGmailAgentBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/gmail_agent/service.js';
+import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   ApproveGmailInvoiceLineInput,
   ApproveGmailProposalInput,
@@ -46,6 +47,8 @@ export type {
   GmailSyncResult,
   SaveGmailAgentConfigInput,
 };
+
+const GmailAgentBindings = wrapServiceBindings(RawGmailAgentBindings);
 
 export const gmailAgentService = {
   getOAuthStatus: (): Promise<GmailOAuthStatus> => GmailAgentBindings.GetOAuthStatus(),

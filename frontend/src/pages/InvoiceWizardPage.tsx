@@ -51,6 +51,11 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import {
+  getUserScopedStorageKey,
+  INVOICE_WIZARD_DRAFT_STORAGE_BASE,
+} from '@/lib/session-cleanup';
 import { useUnsavedChangesReporter } from '@/contexts/UnsavedChangesContext';
 import { itemService, type Item } from '@/services/master-service';
 import {
@@ -89,9 +94,21 @@ interface StoredDraft {
   lines: WizardLine[];
 }
 
-const DRAFT_STORAGE_KEY = 'im_next_invoice_wizard_drafts_v1';
 const MAX_DRAFTS = 20;
 const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function readStoredDrafts(storageKey: string | null): StoredDraft[] {
+  if (!storageKey) return [];
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as StoredDraft[];
+    const cutoff = Date.now() - DRAFT_TTL_MS;
+    return parsed.filter((d) => d.savedAt >= cutoff).slice(0, MAX_DRAFTS);
+  } catch {
+    return [];
+  }
+}
 
 function roundPrecision(val: number, decimals: number): number {
   if (decimals <= 0) return Math.round(val);
@@ -101,6 +118,13 @@ function roundPrecision(val: number, decimals: number): number {
 
 export function InvoiceWizardPage() {
   const navigate = useNavigate();
+  const auth = useOptionalAuth();
+  const draftStorageKey = React.useMemo(() => {
+    if (auth === null) {
+      return `${INVOICE_WIZARD_DRAFT_STORAGE_BASE}:anonymous`;
+    }
+    return getUserScopedStorageKey(INVOICE_WIZARD_DRAFT_STORAGE_BASE, auth.session?.userId);
+  }, [auth]);
   const [searchParams, setSearchParams] = useSearchParams();
   const editIdParam = searchParams.get('id') || searchParams.get('invoiceId') || '';
   const shipmentIdParam = (searchParams.get('shipmentId') || '').trim();
@@ -141,17 +165,11 @@ export function InvoiceWizardPage() {
   const pasteFileRef = React.useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = React.useState(false);
 
-  const [drafts, setDrafts] = React.useState<StoredDraft[]>(() => {
-    try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw) as StoredDraft[];
-      const cutoff = Date.now() - DRAFT_TTL_MS;
-      return parsed.filter((d) => d.savedAt >= cutoff).slice(0, MAX_DRAFTS);
-    } catch {
-      return [];
-    }
-  });
+  const [drafts, setDrafts] = React.useState<StoredDraft[]>(() => readStoredDrafts(draftStorageKey));
+
+  React.useEffect(() => {
+    setDrafts(readStoredDrafts(draftStorageKey));
+  }, [draftStorageKey]);
 
   const loadDraftForEdit = React.useCallback(async (invoiceId: string) => {
     try {
@@ -399,7 +417,7 @@ export function InvoiceWizardPage() {
 
   const saveLocalDraft = React.useCallback(
     (nextLines: WizardLine[]) => {
-      if (!selectedShipmentId || nextLines.length === 0) return;
+      if (!selectedShipmentId || nextLines.length === 0 || !draftStorageKey) return;
       const sh = shipments.find((s) => s.id === selectedShipmentId);
       const entry: StoredDraft = {
         id: editingInvoiceId ? `draft-${editingInvoiceId}` : `draft-${selectedShipmentId}`,
@@ -417,11 +435,15 @@ export function InvoiceWizardPage() {
       setDrafts((prev) => {
         const filtered = prev.filter((d) => d.id !== entry.id);
         const merged = [entry, ...filtered].slice(0, MAX_DRAFTS);
-        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(merged));
+        try {
+          localStorage.setItem(draftStorageKey, JSON.stringify(merged));
+        } catch {
+          // Ignore storage quota errors
+        }
         return merged;
       });
     },
-    [selectedShipmentId, shipments, lineTotalDecimals, invoiceTotalDecimals, editingInvoiceId],
+    [selectedShipmentId, shipments, lineTotalDecimals, invoiceTotalDecimals, editingInvoiceId, draftStorageKey],
   );
 
   const computedInvoiceTotal = React.useMemo(() => {
@@ -600,7 +622,13 @@ export function InvoiceWizardPage() {
         (d) => d.shipmentId !== selectedShipmentId && d.id !== `draft-${editingInvoiceId}`,
       );
       setDrafts(remaining);
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(remaining));
+      if (draftStorageKey) {
+        try {
+          localStorage.setItem(draftStorageKey, JSON.stringify(remaining));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
       setHasUnsavedInputs(false);
 
       toast.success(
