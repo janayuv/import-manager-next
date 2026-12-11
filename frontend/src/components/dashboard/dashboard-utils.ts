@@ -226,6 +226,22 @@ export function buildDashboardSuggestions({
     });
   }
 
+  // 3. Overdue Open Cover Insurance Policy Numbers (>7 days since intimation email)
+  if (k.overdueInsurancePolicyCount > 0) {
+    const overdueIns = k.overdueInsurancePolicyCount;
+    suggestions.push({
+      id: 'overdue-insurance-policy',
+      priority: 'urgent',
+      category: 'Open Cover Insurance',
+      title: `Record Policy No. for ${overdueIns} shipment${overdueIns === 1 ? '' : 's'} with overdue insurance`,
+      description:
+        'Open Cover intimation email was sent over 7 days ago without a recorded Policy No. Follow up with the insurer and update the shipment.',
+      metricBadge: `${overdueIns} overdue`,
+      actionLabel: 'View Overdue Insurance',
+      action: { kind: 'navigate', path: '/shipments?insuranceFilter=overdue' },
+    });
+  }
+
   // 3. SLA Breaches / Open Exceptions / Incidents
   if (k.slaBreachCount > 0 || k.openIncidentCount > 0 || (opsOverview?.forecasts?.length ?? 0) > 0) {
     suggestions.push({

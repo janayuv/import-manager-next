@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Events } from '@wailsio/runtime';
 import { trimMemory } from '@/services/app-service';
 import { gmailAgentService } from '@/services/gmail-agent-service';
+import { insuranceService } from '@/services/insurance-service';
 import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
 import {
   Activity,
@@ -70,7 +71,7 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   permission?: string;
-  badgeKey?: 'gmailPending';
+  badgeKey?: 'gmailPending' | 'insuranceOverdue';
 }
 
 interface NavGroup {
@@ -95,7 +96,7 @@ const NAV_GROUPS: NavGroup[] = [
         permission: 'data.read',
         badgeKey: 'gmailPending',
       },
-      { to: '/shipments', label: 'Shipments', icon: Ship },
+      { to: '/shipments', label: 'Shipments', icon: Ship, badgeKey: 'insuranceOverdue' },
       { to: '/shipment-wizard', label: 'Shipment Wizard', icon: ListChecks, permission: 'data.read' },
       { to: '/transit-shipments', label: 'Transit Tracker', icon: Compass },
       { to: '/invoices', label: 'Invoices', icon: FileText },
@@ -223,7 +224,8 @@ export function AppShell() {
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<DocumentPreviewFile | null>(null);
   const [gmailPendingCount, setGmailPendingCount] = React.useState(0);
-  const canReadGmail = hasPermission('data.read');
+  const [insuranceOverdueCount, setInsuranceOverdueCount] = React.useState(0);
+  const canReadData = hasPermission('data.read');
 
   const toggleSidebar = React.useCallback((hidden: boolean) => {
     setSidebarHidden(hidden);
@@ -324,8 +326,9 @@ export function AppShell() {
   }, []);
 
   React.useEffect(() => {
-    if (!canReadGmail) {
+    if (!canReadData) {
       setGmailPendingCount(0);
+      setInsuranceOverdueCount(0);
       return;
     }
 
@@ -341,7 +344,19 @@ export function AppShell() {
       }
     };
 
+    const refreshInsuranceOverdueCount = async () => {
+      try {
+        const count = await insuranceService.getOverdueCount();
+        if (active) {
+          setInsuranceOverdueCount(count ?? 0);
+        }
+      } catch {
+        // Ignore transient badge fetch errors (e.g. before company DB mount).
+      }
+    };
+
     void refreshPendingCount();
+    void refreshInsuranceOverdueCount();
 
     let unlistenProposals: (() => void) | undefined;
     let unlistenSync: (() => void) | undefined;
@@ -356,8 +371,15 @@ export function AppShell() {
       // Ignore if Wails event runtime is unavailable.
     }
 
+    const unsubAppActions = subscribeAppActions((action) => {
+      if (action.type === 'insurance-updated') {
+        void refreshInsuranceOverdueCount();
+      }
+    });
+
     return () => {
       active = false;
+      unsubAppActions();
       try {
         unlistenProposals?.();
         unlistenSync?.();
@@ -365,7 +387,7 @@ export function AppShell() {
         // Ignore cleanup errors.
       }
     };
-  }, [canReadGmail]);
+  }, [canReadData]);
 
   const renderNavLink = (item: NavItem, collapsed: boolean, onNavigate?: () => void) => {
     const Icon = item.icon;
@@ -396,6 +418,16 @@ export function AppShell() {
             aria-label={`${gmailPendingCount} pending email proposals`}
           >
             {gmailPendingCount}
+          </Badge>
+        )}
+        {!collapsed && item.badgeKey === 'insuranceOverdue' && insuranceOverdueCount > 0 && (
+          <Badge
+            variant="destructive"
+            className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
+            title={`${insuranceOverdueCount} shipment${insuranceOverdueCount === 1 ? '' : 's'} with overdue Open Cover insurance policy`}
+            aria-label={`${insuranceOverdueCount} overdue insurance ${insuranceOverdueCount === 1 ? 'policy' : 'policies'}`}
+          >
+            {insuranceOverdueCount}
           </Badge>
         )}
       </NavLink>
@@ -434,6 +466,9 @@ export function AppShell() {
           const hasActiveItem = visibleItems.some((item) => isNavItemActive(location.pathname, item.to));
           const hasGmailPendingBadge =
             gmailPendingCount > 0 && visibleItems.some((item) => item.badgeKey === 'gmailPending');
+          const hasInsuranceOverdueBadge =
+            insuranceOverdueCount > 0 &&
+            visibleItems.some((item) => item.badgeKey === 'insuranceOverdue');
 
           return (
             <div key={group.id} className="space-y-1">
@@ -457,6 +492,16 @@ export function AppShell() {
                       aria-label={`${gmailPendingCount} pending email proposals`}
                     >
                       {gmailPendingCount}
+                    </Badge>
+                  )}
+                  {!isOpen && hasInsuranceOverdueBadge && (
+                    <Badge
+                      variant="destructive"
+                      className="h-4 min-w-4 justify-center px-1 text-[10px] font-semibold"
+                      title={`${insuranceOverdueCount} shipment${insuranceOverdueCount === 1 ? '' : 's'} with overdue Open Cover insurance policy`}
+                      aria-label={`${insuranceOverdueCount} overdue insurance ${insuranceOverdueCount === 1 ? 'policy' : 'policies'}`}
+                    >
+                      {insuranceOverdueCount}
                     </Badge>
                   )}
                   {isOpen ? (

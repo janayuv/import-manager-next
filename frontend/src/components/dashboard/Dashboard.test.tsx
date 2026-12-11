@@ -213,6 +213,57 @@ describe('Executive Dashboard Intelligence & Communication', () => {
     expect(ids).toContain('rodtep-expiring');
   });
 
+  it('generates an urgent overdue-insurance-policy suggestion when overdueInsurancePolicyCount > 0', () => {
+    const overviewWithOverdue = makeOverview({
+      kpis: {
+        ...makeOverview().kpis,
+        overdueInsurancePolicyCount: 2,
+      },
+    });
+    const derivedWithOverdue = computeDerivedMetrics(overviewWithOverdue);
+    const suggestionsWithOverdue = buildDashboardSuggestions({
+      overview: overviewWithOverdue,
+      derived: derivedWithOverdue,
+      backupHealth: null,
+      transitReport: null,
+      cepaReport: null,
+      opsOverview: null,
+      systemHealth: null,
+      currentCompany: null,
+      canWrite: true,
+      canBackup: true,
+      canOpsCenter: true,
+    });
+
+    const overdueSuggestion = suggestionsWithOverdue.find(
+      (s) => s.id === 'overdue-insurance-policy',
+    );
+    expect(overdueSuggestion).toBeDefined();
+    expect(overdueSuggestion?.priority).toBe('urgent');
+    expect(overdueSuggestion?.action).toEqual({
+      kind: 'navigate',
+      path: '/shipments?insuranceFilter=overdue',
+    });
+
+    const overviewZero = makeOverview();
+    const suggestionsZero = buildDashboardSuggestions({
+      overview: overviewZero,
+      derived: computeDerivedMetrics(overviewZero),
+      backupHealth: null,
+      transitReport: null,
+      cepaReport: null,
+      opsOverview: null,
+      systemHealth: null,
+      currentCompany: null,
+      canWrite: true,
+      canBackup: true,
+      canOpsCenter: true,
+    });
+    expect(
+      suggestionsZero.find((s) => s.id === 'overdue-insurance-policy'),
+    ).toBeUndefined();
+  });
+
   it('supports filtering and dismissing suggestions in SuggestionsPanel', () => {
     const overview = makeOverview();
     const derived = computeDerivedMetrics(overview);
