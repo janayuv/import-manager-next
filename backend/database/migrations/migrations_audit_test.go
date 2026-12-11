@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 29 {
-		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 30 {
+		t.Fatalf("expected 30 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -51,9 +51,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 179 tables, 1 view
-	if len(tables) != 179 {
-		t.Errorf("expected exactly 179 tables, got %d", len(tables))
+	// Verify exact count: 180 tables, 1 view
+	if len(tables) != 180 {
+		t.Errorf("expected exactly 180 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -329,8 +329,8 @@ func TestMigration0028_GmailAgentSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 29 {
-		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 28 {
+		t.Fatalf("expected at least 28 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	for _, tbl := range []string{"gmail_agent_emails", "gmail_agent_attachments", "gmail_agent_proposals"} {
@@ -417,8 +417,8 @@ func TestMigration0029_WorkflowFixFirstHardening(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 29 {
-		t.Fatalf("expected 29 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 29 {
+		t.Fatalf("expected at least 29 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	// Verify shipments.updated_at column exists
@@ -460,5 +460,66 @@ func TestMigration0029_WorkflowFixFirstHardening(t *testing.T) {
 		WHERE tenant_id = 'tenant-default' AND environment_id = 'env-prod' AND rule_id = 'rule-auto-assign-load-balance' AND status = 'DEPLOYED'
 	`).Scan(&deployedVer); err != nil || deployedVer != "rule-auto-assign-load-balance-v-m0029" {
 		t.Fatalf("expected m0029 version deployed in env-prod, got %q err=%v", deployedVer, err)
+	}
+}
+
+func TestMigration0030_OpenCoverInsuranceSchema(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.11.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion != 30 {
+		t.Fatalf("expected version 30, got %d", res.CurrentVersion)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='shipment_insurance_intimations'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected shipment_insurance_intimations table to exist, count=%d err=%v", count, err)
+	}
+	var idxCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='idx_sii_overdue'`).Scan(&idxCount); err != nil || idxCount != 1 {
+		t.Fatalf("expected idx_sii_overdue index to exist, count=%d err=%v", idxCount, err)
+	}
+
+	// Verify FK, CHECK, UNIQUE(shipment_id), and ON DELETE CASCADE constraints.
+	if _, err := db.ExecContext(ctx, `INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-INS', 'Ins Supplier', 'DE', 'ins@sup.de', 1)`); err != nil {
+		t.Fatalf("seed supplier failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		VALUES ('SHP-INS', 'SUP-INS', 'INV-INS-1', '2026-12-11', 'Parts', 1000, 'USD', 'FOB', 'SEA', 'STANDARD', 'in-transit')
+	`); err != nil {
+		t.Fatalf("seed shipment failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, decision)
+		VALUES ('SII-BAD', 'SHP-INS', 'FOB', 'INVALID_DECISION')
+	`); err == nil {
+		t.Fatalf("expected invalid decision CHECK constraint to fail")
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, decision)
+		VALUES ('SII-1', 'SHP-INS', 'FOB', 'APPLY')
+	`); err != nil {
+		t.Fatalf("insert shipment_insurance_intimations failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, decision)
+		VALUES ('SII-DUP', 'SHP-INS', 'FOB', 'PENDING')
+	`); err == nil {
+		t.Fatalf("expected duplicate shipment_id UNIQUE constraint to fail")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM shipments WHERE id = 'SHP-INS'`); err != nil {
+		t.Fatalf("delete shipment failed: %v", err)
+	}
+	var remaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM shipment_insurance_intimations WHERE id = 'SII-1'`).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("expected ON DELETE CASCADE to remove SII-1, remaining=%d err=%v", remaining, err)
 	}
 }
