@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -22,6 +22,10 @@ import {
   Plus,
   Search,
   Settings2,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   Ship,
   Trash2,
   Truck,
@@ -63,10 +67,15 @@ import { CsvImportDialog } from '@/components/master/CsvImportDialog';
 import { QuickOptionDialog } from '@/components/master/QuickOptionDialog';
 import { ShipmentLifecycleStepper } from '@/components/shipment/ShipmentLifecycleStepper';
 import { ContainerMovementDialog } from '@/components/shipment/ContainerMovementDialog';
+import { ShipmentInsuranceDialog } from '@/components/shipment/ShipmentInsuranceDialog';
 import { WarehouseDwellMonitor } from '@/components/shipment/WarehouseDwellMonitor';
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import {
+  insuranceService,
+  type ShipmentInsuranceStatusSummary,
+} from '@/services/insurance-service';
 import {
   optionsService,
   supplierService,
@@ -82,6 +91,55 @@ import {
 } from '@/services/shipment-invoice-service';
 
 const CONTAINER_SIZE_OPTIONS = ['20FT', '40FT', '40FT_HC', '45FT', 'LCL', 'AIR'] as const;
+const SELLER_INSURANCE_INCOTERMS = new Set(['CIF', 'CIP', 'DAP', 'DPU', 'DDP']);
+
+function getInsuranceActionMeta(
+  sh: Shipment,
+  summary?: ShipmentInsuranceStatusSummary,
+): { icon: React.ReactNode; title: string } {
+  const status = summary?.derivedStatus ?? 'PENDING_DECISION';
+  const isBuyerScope = summary
+    ? summary.isBuyerScope
+    : !SELLER_INSURANCE_INCOTERMS.has((sh.incoterm || '').trim().toUpperCase());
+
+  if (status === 'OVERDUE_POLICY') {
+    const days = summary?.daysSinceEmailSent ?? 7;
+    return {
+      icon: <ShieldAlert className="h-4 w-4 text-destructive animate-pulse" />,
+      title: `Insurance Policy Overdue (${days}d) — Click to enter Policy No.`,
+    };
+  }
+  if (status === 'POLICY_RECEIVED') {
+    return {
+      icon: <ShieldCheck className="h-4 w-4 text-emerald-600" />,
+      title: summary?.policyNumber
+        ? `Insurance Policy Received (${summary.policyNumber})`
+        : 'Insurance Policy Received',
+    };
+  }
+  if (status === 'APPLY_DRAFT' || status === 'EMAIL_SENT_AWAITING_POLICY') {
+    return {
+      icon: <Shield className="h-4 w-4 text-blue-600" />,
+      title:
+        status === 'EMAIL_SENT_AWAITING_POLICY'
+          ? `Intimation Email Sent (${summary?.daysSinceEmailSent ?? 0}d ago) — Awaiting Policy No.`
+          : 'Open Cover Insurance Draft',
+    };
+  }
+  if (status === 'NOT_REQUIRED' || !isBuyerScope) {
+    return {
+      icon: <ShieldOff className="h-4 w-4 text-muted-foreground" />,
+      title:
+        status === 'NOT_REQUIRED'
+          ? 'Insurance Not Required'
+          : `Seller Scope (${sh.incoterm || 'CIF'}) — Insurance Included by Seller`,
+    };
+  }
+  return {
+    icon: <Shield className="h-4 w-4 text-amber-600" />,
+    title: 'Buyer Scope — Open Cover Insurance Intimation Pending',
+  };
+}
 
 interface ContainerFormRow {
   id?: string;
@@ -260,9 +318,18 @@ export function ShipmentsPage() {
   const canUnfreeze = hasPermission('role.write') || hasPermission('data.write');
 
   const { itemsPerPage: pageSize } = useModuleSettings('shipment');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const insuranceFilter = searchParams.get('insuranceFilter') === 'overdue' ? 'overdue' : '';
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
   const [totalCount, setTotalCount] = React.useState(0);
   const [page, setPage] = React.useState(1);
+  const [insuranceStatuses, setInsuranceStatuses] = React.useState<
+    Record<string, ShipmentInsuranceStatusSummary>
+  >({});
+  const [overdueInsuranceCount, setOverdueInsuranceCount] = React.useState(0);
+  const [insuranceDialogShipmentId, setInsuranceDialogShipmentId] = React.useState<string | null>(
+    null,
+  );
 
   React.useEffect(() => {
     setPage(1);
@@ -361,31 +428,100 @@ export function ShipmentsPage() {
     }
   }, []);
 
+  const setOverdueFilter = React.useCallback(
+    (active: boolean) => {
+      const next = new URLSearchParams(searchParams);
+      if (active) {
+        next.set('insuranceFilter', 'overdue');
+      } else {
+        next.delete('insuranceFilter');
+      }
+      setSearchParams(next);
+      setPage(1);
+      if (active) {
+        setMainTab('pipeline');
+      }
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const loadInsuranceMeta = React.useCallback(async (rows: Shipment[]) => {
+    try {
+      const ids = rows.map((r) => r.id).filter(Boolean);
+      const [overdueCount, statusMap] = await Promise.all([
+        typeof insuranceService.getOverdueCount === 'function'
+          ? insuranceService.getOverdueCount('').catch(() => 0)
+          : Promise.resolve(0),
+        ids.length > 0 && typeof insuranceService.listStatusesForShipments === 'function'
+          ? insuranceService.listStatusesForShipments(ids).catch(() => ({}))
+          : Promise.resolve({}),
+      ]);
+      setOverdueInsuranceCount(overdueCount ?? 0);
+      setInsuranceStatuses(statusMap ?? {});
+    } catch {
+      // ignore insurance metadata failures so shipments table stays available
+    }
+  }, []);
+
   const loadShipments = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await shipmentService.list({
-        search: debouncedSearch,
-        supplierId: '',
-        status: statusFilter === 'all' ? '' : statusFilter,
-        frozenOnly: false,
-        sortBy: 'invoiceDate',
-        sortDir: 'desc',
-        page,
-        pageSize,
-      });
-      setShipments(res.items ?? []);
-      setTotalCount(res.totalCount);
+      if (insuranceFilter === 'overdue' && typeof insuranceService.listOverdue === 'function') {
+        const overdueAlerts = await insuranceService.listOverdue('');
+        const uniqueIds = Array.from(
+          new Set((overdueAlerts ?? []).map((a) => a.shipmentId).filter(Boolean)),
+        );
+        const resolved = (
+          await Promise.all(
+            uniqueIds.map((id) =>
+              typeof shipmentService.getById === 'function'
+                ? shipmentService.getById(id).catch(() => null)
+                : Promise.resolve(null),
+            ),
+          )
+        ).filter((s): s is Shipment => Boolean(s));
+        const q = debouncedSearch.trim().toLowerCase();
+        const filtered = resolved.filter((s) => {
+          if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+          if (!q) return true;
+          return (
+            (s.id ?? '').toLowerCase().includes(q) ||
+            (s.invoiceNumber ?? '').toLowerCase().includes(q) ||
+            (s.supplierName ?? '').toLowerCase().includes(q) ||
+            (s.blAwbNumber ?? '').toLowerCase().includes(q) ||
+            (s.vesselName ?? '').toLowerCase().includes(q)
+          );
+        });
+        setShipments(filtered);
+        setTotalCount(filtered.length);
+      } else {
+        const res = await shipmentService.list({
+          search: debouncedSearch,
+          supplierId: '',
+          status: statusFilter === 'all' ? '' : statusFilter,
+          frozenOnly: false,
+          sortBy: 'invoiceDate',
+          sortDir: 'desc',
+          page,
+          pageSize,
+        });
+        setShipments(res.items ?? []);
+        setTotalCount(res.totalCount);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, statusFilter, page, pageSize]);
+  }, [debouncedSearch, statusFilter, page, pageSize, insuranceFilter]);
 
   React.useEffect(() => {
     void loadShipments();
   }, [loadShipments]);
+
+  React.useEffect(() => {
+    void loadInsuranceMeta(shipments);
+  }, [shipments, loadInsuranceMeta]);
 
   React.useEffect(() => {
     void loadLookups();
@@ -814,10 +950,20 @@ export function ShipmentsPage() {
         header: () => <div className="text-right">Actions</div>,
         cell: ({ row }) => {
           const sh = row.original;
+          const insMeta = getInsuranceActionMeta(sh, insuranceStatuses[sh.id]);
           return (
             <div className="flex justify-end gap-1">
               <Button size="sm" variant="ghost" aria-label={`Inspect ${sh.id}`} onClick={() => void handleInspect(sh)}>
                 <Eye className="h-4 w-4" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                title={insMeta.title}
+                aria-label={`Insurance intimation for ${sh.id}`}
+                onClick={() => setInsuranceDialogShipmentId(sh.id)}
+              >
+                {insMeta.icon}
               </Button>
               <Button
                 size="sm"
@@ -887,7 +1033,7 @@ export function ShipmentsPage() {
         },
       },
     ],
-    [canWrite, canDelete, canUnfreeze],
+    [canWrite, canDelete, canUnfreeze, insuranceStatuses],
   );
 
   const table = useReactTable({
@@ -926,6 +1072,34 @@ export function ShipmentsPage() {
           )}
         </div>
       </div>
+
+      {(overdueInsuranceCount > 0 || insuranceFilter === 'overdue') && (
+        <div
+          role="region"
+          aria-label="Open Cover insurance overdue alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm"
+        >
+          <div className="flex items-center gap-2 text-destructive font-medium">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>
+              {overdueInsuranceCount > 0
+                ? `${overdueInsuranceCount} shipment(s) have Open Cover insurance Policy No. overdue (>7 days since intimation email).`
+                : 'Showing overdue Open Cover insurance shipments.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {insuranceFilter === 'overdue' ? (
+              <Button size="sm" variant="outline" onClick={() => setOverdueFilter(false)}>
+                Show All Shipments
+              </Button>
+            ) : (
+              <Button size="sm" variant="destructive" onClick={() => setOverdueFilter(true)}>
+                Show Overdue Only
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       <Tabs value={mainTab} onValueChange={(v) => setMainTab(v as typeof mainTab)}>
         <TabsList className="grid w-full sm:w-[480px] grid-cols-2">
@@ -1968,6 +2142,19 @@ export function ShipmentsPage() {
           void loadShipments();
           if (detail && detail.shipment.id === containerModalShipment?.id) {
             void shipmentService.getDetail(containerModalShipment.id).then(setDetail);
+          }
+        }}
+      />
+
+      <ShipmentInsuranceDialog
+        open={Boolean(insuranceDialogShipmentId)}
+        shipmentId={insuranceDialogShipmentId}
+        canWrite={canWrite}
+        onClose={() => setInsuranceDialogShipmentId(null)}
+        onSaved={() => {
+          void loadInsuranceMeta(shipments);
+          if (insuranceFilter === 'overdue') {
+            void loadShipments();
           }
         }}
       />
