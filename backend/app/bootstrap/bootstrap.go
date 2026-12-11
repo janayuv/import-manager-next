@@ -34,6 +34,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/gmail_agent"
 	"github.com/janayuv/import-manager-next/backend/services/google_drive"
 	"github.com/janayuv/import-manager-next/backend/services/health"
+	"github.com/janayuv/import-manager-next/backend/services/insurance"
 	"github.com/janayuv/import-manager-next/backend/services/invoice"
 	"github.com/janayuv/import-manager-next/backend/services/invoice_wizard"
 	"github.com/janayuv/import-manager-next/backend/services/item_master"
@@ -76,6 +77,7 @@ type Runtime struct {
 	BOEEntry           *boe_entry.Service
 	BOESummary         *boe_summary.Service
 	CBICRates          *cbic_rates.Service
+	Insurance          *insurance.Service
 	Expenses           *expenses.Service
 	ExpenseReports     *expense_reports.Service
 	Reports            *reports.Service
@@ -200,6 +202,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	recycleSvc := recycle_bin.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl)
 	dbAdminSvc := database_management.NewService(dbMgr.DB(), dbMgr, securitySvc, auditSvc, restoreCtrl, backupSvc, cfg.Paths.DatabasePath, dbKey, cfg.Paths.TempDir)
 	cbicRatesSvc := cbic_rates.NewService(dbMgr.DB(), securitySvc, auditSvc)
+	insuranceSvc := insurance.NewService(dbMgr.DB(), securitySvc, auditSvc, cbicRatesSvc)
 	workflowSvc := workflow.NewService(dbMgr.DB(), securitySvc, auditSvc, restoreCtrl, cfg.Paths.ExportsDir, cfg.Paths.LogsDir, cfg.AppVersion)
 	workflowRunner := workflow.NewInternalRunner(workflowSvc)
 	sched := scheduler.New(workflowRunner, backupSvc, restoreCtrl, 5*time.Minute)
@@ -251,6 +254,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		BOEEntry:           boeEntrySvc,
 		BOESummary:         boeSummarySvc,
 		CBICRates:          cbicRatesSvc,
+		Insurance:          insuranceSvc,
 		Expenses:           expSvc,
 		ExpenseReports:     expRepSvc,
 		Reports:            repSvc,
@@ -442,6 +446,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.CBICRates != nil {
 		r.CBICRates.SetDB(newDB)
+	}
+	if r.Insurance != nil {
+		r.Insurance.SetDB(newDB)
 	}
 	if r.Expenses != nil {
 		r.Expenses.SetDB(newDB)

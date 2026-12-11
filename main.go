@@ -95,6 +95,7 @@ func run() int {
 		application.NewService(rt.BOEEntry),
 		application.NewService(rt.BOESummary),
 		application.NewService(rt.CBICRates),
+		application.NewService(rt.Insurance),
 		application.NewService(rt.Expenses),
 		application.NewService(rt.ExpenseReports),
 		application.NewService(rt.Reports),

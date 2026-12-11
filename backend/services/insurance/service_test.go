@@ -1,4 +1,4 @@
-package insurance
+package insurance_test
 
 import (
 	"database/sql"
@@ -10,9 +10,10 @@ import (
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/cbic_rates"
+	"github.com/janayuv/import-manager-next/backend/services/insurance"
 )
 
-func setupInsuranceTestEnv(t *testing.T, fixedToday string) (*bootstrap.Runtime, *Service, *cbic_rates.Service) {
+func setupInsuranceTestEnv(t *testing.T, fixedToday string) (*bootstrap.Runtime, *insurance.Service, *cbic_rates.Service) {
 	t.Helper()
 	t.Setenv("IMPORT_MANAGER_DB_KEY", "insurance-test-key-0123456789abcdef")
 	t.Setenv("IMPORT_MANAGER_KEYRING_FILE", filepath.Join(t.TempDir(), "keyring.json"))
@@ -29,15 +30,15 @@ func setupInsuranceTestEnv(t *testing.T, fixedToday string) (*bootstrap.Runtime,
 	}
 
 	cbicSvc := cbic_rates.NewService(rt.DB.DB(), rt.Security, rt.Audit)
-	svc := NewService(rt.DB.DB(), rt.Security, rt.Audit, cbicSvc)
+	svc := insurance.NewService(rt.DB.DB(), rt.Security, rt.Audit, cbicSvc)
 
 	parsedToday, err := time.Parse("2006-01-02", fixedToday)
 	if err != nil {
 		t.Fatalf("parse fixedToday: %v", err)
 	}
-	svc.nowFunc = func() time.Time {
+	svc.SetNowFuncForTest(func() time.Time {
 		return parsedToday.Add(10 * time.Hour)
-	}
+	})
 
 	// Clear pre-seeded CBIC rates so tests control exact verified rates deterministically.
 	if _, err := rt.DB.DB().Exec(`DELETE FROM cbic_exchange_rates`); err != nil {

@@ -350,6 +350,30 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM exception_cases WHERE UPPER(status) IN ('OPEN','IN_PROGRESS') AND UPPER(sla_status) = 'BREACHED'`).Scan(&kpis.SLABreachCount)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM workflow_incidents WHERE deleted_at IS NULL AND UPPER(status) IN ('OPEN','INVESTIGATING')`).Scan(&kpis.OpenIncidentCount)
 
+	// Open Cover Marine Insurance overdue policy count
+	reminderDays := 7
+	var insCfgRaw string
+	if err := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = 'open_cover_insurance_config'`).Scan(&insCfgRaw); err == nil {
+		var insCfg struct {
+			PolicyReminderDays int `json:"policyReminderDays"`
+		}
+		if json.Unmarshal([]byte(insCfgRaw), &insCfg) == nil && insCfg.PolicyReminderDays >= 1 {
+			reminderDays = insCfg.PolicyReminderDays
+		}
+	}
+	if err := s.db.QueryRow(`
+		SELECT COUNT(*)
+		FROM shipment_insurance_intimations sii
+		JOIN shipments s ON s.id = sii.shipment_id AND s.deleted_at IS NULL
+		WHERE sii.decision = 'APPLY'
+		  AND TRIM(COALESCE(sii.email_sent_at, '')) != ''
+		  AND TRIM(COALESCE(sii.policy_number, '')) = ''
+		  AND CAST(julianday(?) - julianday(substr(sii.email_sent_at, 1, 10)) AS INTEGER) >= ?`,
+		today, reminderDays,
+	).Scan(&kpis.OverdueInsurancePolicyCount); err != nil {
+		return models.DashboardOverview{}, err
+	}
+
 	// Health score formula matching legacy clamp [0, 100]
 	rawHealth := 100.0 -
 		math.Min(float64(kpis.OpenExceptionCount)*0.4, 25.0) -
@@ -578,6 +602,12 @@ func buildAlerts(kpis models.DashboardKPIs) []models.DashboardAlertItem {
 		alerts = append(alerts, models.DashboardAlertItem{
 			Kind: "SLA_BREACH", Severity: "critical",
 			Title: "Workflow exceptions past SLA deadline", Count: kpis.SLABreachCount, NavigationTarget: "/admin/operations-center",
+		})
+	}
+	if kpis.OverdueInsurancePolicyCount > 0 {
+		alerts = append(alerts, models.DashboardAlertItem{
+			Kind: "INSURANCE_POLICY_OVERDUE", Severity: "critical",
+			Title: "Open Cover Insurance Policy No. Overdue (>7 days)", Count: kpis.OverdueInsurancePolicyCount, NavigationTarget: "/shipments?insuranceFilter=overdue",
 		})
 	}
 	if kpis.BackupHealthStatus == "CRITICAL" {

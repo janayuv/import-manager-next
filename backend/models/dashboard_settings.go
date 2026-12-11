@@ -25,10 +25,11 @@ type DashboardKPIs struct {
 	TotalCustomsDutyINR     float64 `json:"totalCustomsDutyInr"`
 	TotalBasicExpensesINR   float64 `json:"totalBasicExpensesInr"`
 	TotalGrossExpensesINR   float64 `json:"totalGrossExpensesInr"`
-	OpenExceptionCount      int     `json:"openExceptionCount"`
-	SLABreachCount          int     `json:"slaBreachCount"`
-	OpenIncidentCount       int     `json:"openIncidentCount"`
-	WorkflowHealthScore     float64 `json:"workflowHealthScore"`
+	OpenExceptionCount          int     `json:"openExceptionCount"`
+	SLABreachCount              int     `json:"slaBreachCount"`
+	OpenIncidentCount           int     `json:"openIncidentCount"`
+	OverdueInsurancePolicyCount int     `json:"overdueInsurancePolicyCount"`
+	WorkflowHealthScore         float64 `json:"workflowHealthScore"`
 	BackupHealthStatus      string  `json:"backupHealthStatus,omitempty"`
 	LastBackupHoursAgo      float64 `json:"lastBackupHoursAgo,omitempty"`
 }

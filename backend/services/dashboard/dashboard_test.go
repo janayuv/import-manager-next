@@ -4,6 +4,7 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/models"
@@ -131,5 +132,56 @@ func TestRealDashboardKPIsFYFilteringCacheAndSettings(t *testing.T) {
 	bad.LineTotalDecimals = 3
 	if _, err := rt.Settings.SaveProfile(bad); err == nil {
 		t.Fatalf("expected validation error for lineTotalDecimals=3")
+	}
+}
+
+func TestDashboardOverdueInsuranceAlert(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Bosch GmbH", Country: "Germany", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	sh, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-INS-1", InvoiceDate: time.Now().UTC().Format("2006-01-02"),
+		GoodsCategory: "Machinery", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "FOB",
+		Status: "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create shipment failed: %v", err)
+	}
+
+	tenDaysAgo := time.Now().UTC().AddDate(0, 0, -10).Format("2006-01-02")
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, is_buyer_scope, decision, email_sent_at, policy_number)
+		VALUES ('sii-overdue-1', ?, 'FOB', 1, 'APPLY', ?, '')`,
+		sh.ID, tenDaysAgo,
+	); err != nil {
+		t.Fatalf("insert shipment_insurance_intimations failed: %v", err)
+	}
+
+	overview, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "all", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if overview.KPIs.OverdueInsurancePolicyCount != 1 {
+		t.Fatalf("expected OverdueInsurancePolicyCount == 1, got %d", overview.KPIs.OverdueInsurancePolicyCount)
+	}
+
+	var found *models.DashboardAlertItem
+	for i := range overview.Alerts {
+		if overview.Alerts[i].Kind == "INSURANCE_POLICY_OVERDUE" {
+			found = &overview.Alerts[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected INSURANCE_POLICY_OVERDUE alert in %+v", overview.Alerts)
+	}
+	if found.Severity != "critical" || found.Count != 1 || found.NavigationTarget != "/shipments?insuranceFilter=overdue" {
+		t.Fatalf("unexpected INSURANCE_POLICY_OVERDUE alert: %+v", *found)
+	}
+	if found.Title != "Open Cover Insurance Policy No. Overdue (>7 days)" {
+		t.Fatalf("unexpected alert title: %q", found.Title)
 	}
 }
