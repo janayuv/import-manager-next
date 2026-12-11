@@ -492,7 +492,13 @@ export function ShipmentsPage() {
             (s.vesselName ?? '').toLowerCase().includes(q)
           );
         });
-        setShipments(filtered);
+        const maxPage = Math.max(1, Math.ceil(filtered.length / pageSize));
+        const effectivePage = Math.min(page, maxPage);
+        if (effectivePage !== page) {
+          setPage(effectivePage);
+        }
+        const start = (effectivePage - 1) * pageSize;
+        setShipments(filtered.slice(start, start + pageSize));
         setTotalCount(filtered.length);
       } else {
         const res = await shipmentService.list({

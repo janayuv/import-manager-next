@@ -185,3 +185,37 @@ func TestDashboardOverdueInsuranceAlert(t *testing.T) {
 		t.Fatalf("unexpected alert title: %q", found.Title)
 	}
 }
+
+func TestDashboardOverdueInsuranceUsesLocalSevenDayBoundary(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Local TZ Sup", Country: "Japan", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	sh, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-INS-LOCAL-7D", InvoiceDate: time.Now().Format("2006-01-02"),
+		GoodsCategory: "Machinery", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "FOB",
+		Status: "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create shipment failed: %v", err)
+	}
+
+	sevenLocalDaysAgo := time.Now().AddDate(0, 0, -7).Format("2006-01-02")
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, is_buyer_scope, decision, email_sent_at, policy_number)
+		VALUES ('sii-overdue-local-7d', ?, 'FOB', 1, 'APPLY', ?, '')`,
+		sh.ID, sevenLocalDaysAgo,
+	); err != nil {
+		t.Fatalf("insert shipment_insurance_intimations failed: %v", err)
+	}
+
+	overview, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "all", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if overview.KPIs.OverdueInsurancePolicyCount != 1 {
+		t.Fatalf("expected OverdueInsurancePolicyCount == 1 at 7 local days, got %d", overview.KPIs.OverdueInsurancePolicyCount)
+	}
+}

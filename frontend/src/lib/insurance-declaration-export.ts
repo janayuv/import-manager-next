@@ -96,11 +96,19 @@ function buildMailtoUrl(to: string, cc: string, subject: string, body: string): 
   let best = buildWithBody(suffix.trimStart());
 
   while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
+    const rawMid = Math.floor((low + high) / 2);
+    let mid = rawMid;
+    if (mid > 0) {
+      const prevCode = body.charCodeAt(mid - 1);
+      if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+        mid -= 1;
+      }
+    }
     const candidate = buildWithBody(`${body.slice(0, mid).trimEnd()}${suffix}`);
     if (candidate.length <= MAX_MAILTO_URL_LENGTH) {
       best = candidate;
-      low = mid + 1;
+      // Advance past rawMid so [low, high] always shrinks even if mid was decremented to avoid splitting a surrogate pair.
+      low = rawMid + 1;
     } else {
       high = mid - 1;
     }

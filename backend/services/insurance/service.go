@@ -916,8 +916,8 @@ func (s *Service) RecordPolicyNumber(in models.RecordInsurancePolicyInput) (mode
 		}
 
 		rowID = prev.ID
-		dec := prev.Decision
-		if policyNo != "" && (dec == "" || dec == models.InsuranceDecisionPending) {
+		dec := strings.ToUpper(strings.TrimSpace(prev.Decision))
+		if policyNo != "" && (dec == "" || dec == models.InsuranceDecisionPending || dec == models.InsuranceDecisionNotRequired) {
 			dec = models.InsuranceDecisionApply
 		}
 		nextRemarks := prev.Remarks

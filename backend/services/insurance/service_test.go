@@ -648,3 +648,48 @@ func TestMarkEmailSentWithDeclarationAtomicAndSingleAudit(t *testing.T) {
 	}
 }
 
+func TestRecordPolicyNumberOnNotRequiredPromotesToApplyAndPolicyReceived(t *testing.T) {
+	const today = "2026-07-20"
+	rt, svc, _ := setupInsuranceTestEnv(t, today)
+	db := rt.DB.DB()
+
+	seedTestSupplierAndShipment(t, db, "sup-nr", "Seller Cover GmbH", "Germany",
+		"ship-nr-pol", "INV-NR-1", "2026-07-10", "Pumps", 1500, "USD", "CIF", "SEA", "BL-NR-1", "2026-07-11", 0)
+
+	savedNR, err := svc.SaveIntimation(models.SaveShipmentInsuranceInput{
+		ShipmentID:     "ship-nr-pol",
+		Decision:       models.InsuranceDecisionNotRequired,
+		DecisionReason: "Covered by seller CIF",
+	})
+	if err != nil {
+		t.Fatalf("SaveIntimation NOT_REQUIRED failed: %v", err)
+	}
+	if savedNR.Decision != models.InsuranceDecisionNotRequired || savedNR.DerivedStatus != models.InsuranceStatusNotRequired {
+		t.Fatalf("expected NOT_REQUIRED before policy entry, got decision=%q status=%q", savedNR.Decision, savedNR.DerivedStatus)
+	}
+
+	afterPolicy, err := svc.RecordPolicyNumber(models.RecordInsurancePolicyInput{
+		ShipmentID:   "ship-nr-pol",
+		PolicyNumber: "POL-CONTINGENCY-99",
+		PolicyDate:   today,
+		Remarks:      "Contingency policy issued",
+	})
+	if err != nil {
+		t.Fatalf("RecordPolicyNumber failed: %v", err)
+	}
+	if afterPolicy.Decision != models.InsuranceDecisionApply {
+		t.Fatalf("expected Decision=%q after recording policy number, got %q", models.InsuranceDecisionApply, afterPolicy.Decision)
+	}
+	if afterPolicy.DerivedStatus != models.InsuranceStatusPolicyReceived {
+		t.Fatalf("expected DerivedStatus=%q after recording policy number, got %q", models.InsuranceStatusPolicyReceived, afterPolicy.DerivedStatus)
+	}
+
+	reloaded, err := svc.GetForShipment("ship-nr-pol")
+	if err != nil {
+		t.Fatalf("GetForShipment failed: %v", err)
+	}
+	if reloaded.Decision != models.InsuranceDecisionApply || reloaded.DerivedStatus != models.InsuranceStatusPolicyReceived || reloaded.PolicyNumber != "POL-CONTINGENCY-99" {
+		t.Fatalf("expected persisted APPLY + POLICY_RECEIVED, got %+v", reloaded)
+	}
+}
+

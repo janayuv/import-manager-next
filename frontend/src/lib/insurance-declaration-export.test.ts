@@ -238,4 +238,79 @@ describe('insurance-declaration-export', () => {
     expect(longDraft.mailtoUrl.length).toBeLessThanOrEqual(1800);
     expect(longDraft.mailtoUrl).toContain(encodeURIComponent('see attached declaration Excel'));
   });
+
+  it('truncates long non-BMP (surrogate pair) email bodies without splitting UTF-16 pairs or throwing URIError', () => {
+    const detail: ShipmentInsuranceDetail = {
+      id: 'sii-emoji',
+      shipmentId: 'shp-emoji',
+      supplierName: 'Emoji Logistics',
+      invoiceNumber: 'INV-EMOJI-1',
+      invoiceDate: '2026-12-10',
+      incoterm: 'FOB',
+      isBuyerScope: true,
+      decision: 'APPLY',
+      decisionReason: '',
+      decidedBy: 'admin',
+      decidedAt: '2026-12-11T08:00:00Z',
+      descriptionOfGoods: '📦'.repeat(900),
+      packaging: 'Wooden Crates',
+      invoiceCurrency: 'USD',
+      invoiceValueFc: 1000,
+      cbicRateDate: '2026-12-11',
+      cbicExchangeRate: 85,
+      cbicNotificationNo: '98/2026-Cus',
+      liveCbicRate: 85,
+      liveCbicDate: '2026-12-11',
+      liveCbicNotificationNo: '98/2026-Cus',
+      cbicRateMissing: false,
+      invoiceValueInr: 85000,
+      invoiceValuePlus10Inr: 93500,
+      finalSumInsuredInr: 93500,
+      transitMode: 'SEA',
+      locationFrom: 'Germany',
+      locationTo: 'Chennai, India',
+      portOfLoading: 'DEHAM',
+      portOfDischarge: 'INMAA',
+      blAwbLrGrNo: 'MAEU123',
+      blAwbLrGrDate: '2026-12-11',
+      emailSentAt: '',
+      emailSentTo: '',
+      emailSubject: '',
+      policyNumber: '',
+      policyDate: '',
+      policyEnteredAt: '',
+      policyEnteredBy: '',
+      remarks: '',
+      derivedStatus: 'APPLY_DRAFT',
+      daysSinceEmailSent: 0,
+      isOverdue: false,
+      reminderDays: 7,
+      isFrozen: false,
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    const config: OpenCoverConfig = {
+      openCoverPolicyNumber: 'OC-2026-889900',
+      agentName: 'Ramesh Kumar',
+      agentEmail: 'marine.desk@insurer.example',
+      agentCc: 'ops@company.example',
+      defaultLocationTo: 'Chennai, India',
+      defaultPortOfDischarge: 'INMAA',
+      defaultPackaging: 'Wooden Crates',
+      policyReminderDays: 7,
+    };
+
+    for (const prefix of ['', 'A', 'AB']) {
+      const draft = buildInsuranceIntimationEmailDraft(
+        { ...detail, descriptionOfGoods: `${prefix}${'📦'.repeat(900)}` },
+        config,
+      );
+      expect(draft.mailtoUrl.length).toBeLessThanOrEqual(1800);
+      expect(draft.mailtoUrl).toContain(encodeURIComponent('see attached declaration Excel'));
+      const parsed = new URL(draft.mailtoUrl);
+      expect(parsed.protocol).toBe('mailto:');
+      expect(() => decodeURIComponent(draft.mailtoUrl)).not.toThrow();
+    }
+  });
 });

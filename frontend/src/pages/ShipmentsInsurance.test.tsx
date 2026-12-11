@@ -540,4 +540,108 @@ describe('Shipments Open Cover Insurance Intimation UI', () => {
       );
     });
   });
+
+  it('paginates overdue shipments by pageSize across pages when overdue filter is active', async () => {
+    const overdueShipments: Shipment[] = Array.from({ length: 12 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return {
+        ...MOCK_SHIPMENT_FOB,
+        id: `SHP-OVR-${num}`,
+        invoiceNumber: `INV-OVR-${num}`,
+      };
+    });
+
+    vi.mocked(insuranceService.listOverdue).mockResolvedValue(
+      overdueShipments.map((s) => ({
+        shipmentId: s.id,
+        supplierId: s.supplierId,
+        supplierName: s.supplierName ?? 'Korea Steel Co',
+        invoiceNumber: s.invoiceNumber,
+        invoiceDate: s.invoiceDate,
+        incoterm: s.incoterm,
+        emailSentAt: '2026-11-25',
+        emailSentTo: 'agent@insurer.com',
+        daysElapsed: 16,
+        reminderDays: 7,
+        finalSumInsuredInr: 940500,
+      })),
+    );
+    vi.mocked(shipmentService.getById).mockImplementation(async (id: string) => {
+      const found = overdueShipments.find((s) => s.id === id);
+      if (!found) throw new Error(`Not found: ${id}`);
+      return found;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/shipments?insuranceFilter=overdue']}>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('INV-OVR-01')).toBeInTheDocument();
+      expect(screen.getByText('INV-OVR-10')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('INV-OVR-11')).not.toBeInTheDocument();
+    expect(screen.queryByText('INV-OVR-12')).not.toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('INV-OVR-11')).toBeInTheDocument();
+      expect(screen.getByText('INV-OVR-12')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('INV-OVR-01')).not.toBeInTheDocument();
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
+  });
+
+  it('uses local calendar date rather than UTC date for default emailSentAt and missing CBIC rate date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 11, 0, 30, 0));
+    const toIsoSpy = vi
+      .spyOn(Date.prototype, 'toISOString')
+      .mockReturnValue('2026-12-10T19:00:00.000Z');
+
+    try {
+      const missingRateDetail = makeDetail({
+        shipmentId: 'SHP-1',
+        cbicRateDate: '',
+        cbicExchangeRate: 0,
+        liveCbicRate: 0,
+        liveCbicDate: '',
+        cbicRateMissing: true,
+        emailSentAt: '',
+      });
+      vi.mocked(insuranceService.getForShipment).mockResolvedValue(missingRateDetail);
+
+      render(
+        <MemoryRouter>
+          <AuthProvider>
+            <ShipmentsPage />
+          </AuthProvider>
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Insurance intimation for SHP-1' })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Insurance intimation for SHP-1' }));
+
+      await waitFor(() => {
+        expect(screen.getByLabelText(/CBIC Rate Date/i)).toBeInTheDocument();
+      });
+
+      expect(screen.getByLabelText(/CBIC Rate Date/i)).toHaveValue('2026-12-11');
+      expect(screen.getByLabelText(/Email Sent Date/i)).toHaveValue('2026-12-11');
+    } finally {
+      toIsoSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

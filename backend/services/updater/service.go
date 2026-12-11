@@ -682,23 +682,79 @@ func selectChecksumAsset(assets []GitHubAsset) *GitHubAsset {
 	return nil
 }
 
-// OpenURL opens an external HTTP/HTTPS URL in the user's default web browser.
-func (s *Service) OpenURL(rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
-		return fmt.Errorf("invalid URL scheme: %s", rawURL)
+// validateExternalURL validates an external URL before passing it to an OS handler.
+func validateExternalURL(rawURL string) (string, error) {
+	for i := 0; i < len(rawURL); i++ {
+		b := rawURL[i]
+		if b < 0x20 || b == 0x7f {
+			return "", fmt.Errorf("invalid URL: control characters are not allowed")
+		}
 	}
 
-	var cmd *exec.Cmd
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", fmt.Errorf("invalid URL: empty")
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL: %w", err)
+	}
+
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	switch scheme {
+	case "http", "https":
+		if parsed.Host == "" || parsed.Hostname() == "" {
+			return "", fmt.Errorf("invalid %s URL: host is required", scheme)
+		}
+		return trimmed, nil
+	case "mailto":
+		if parsed.Host != "" || parsed.User != nil || parsed.Path != "" {
+			return "", fmt.Errorf("invalid mailto URL: unexpected host or path")
+		}
+		if strings.TrimSpace(parsed.Opaque) == "" && strings.TrimSpace(parsed.RawQuery) == "" {
+			return "", fmt.Errorf("invalid mailto URL: recipient or query is required")
+		}
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("invalid URL scheme: %s", rawURL)
+	}
+}
+
+// OpenURL opens an external HTTP/HTTPS or mailto URL in the user's default handler.
+func (s *Service) OpenURL(rawURL string) error {
+	validated, err := validateExternalURL(rawURL)
+	if err != nil {
+		return err
+	}
+
+	var cmdName string
+	var cmdArgs []string
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", trimmed)
+		cmdName = "rundll32"
+		cmdArgs = []string{"url.dll,FileProtocolHandler", validated}
 	case "darwin":
-		cmd = exec.Command("open", trimmed)
+		cmdName = "open"
+		cmdArgs = []string{validated}
 	default:
-		cmd = exec.Command("xdg-open", trimmed)
+		cmdName = "xdg-open"
+		cmdArgs = []string{validated}
 	}
 
+	s.mu.Lock()
+	skipLaunch := s.skipLaunchInTest
+	launchHook := s.launchHook
+	s.mu.Unlock()
+
+	if launchHook != nil {
+		launchHook(cmdName, cmdArgs)
+	}
+	if skipLaunch {
+		return nil
+	}
+
+	cmd := exec.Command(cmdName, cmdArgs...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

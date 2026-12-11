@@ -361,6 +361,7 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 			reminderDays = insCfg.PolicyReminderDays
 		}
 	}
+	localToday := time.Now().Format("2006-01-02")
 	if err := s.db.QueryRow(`
 		SELECT COUNT(*)
 		FROM shipment_insurance_intimations sii
@@ -369,7 +370,7 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 		  AND TRIM(COALESCE(sii.email_sent_at, '')) != ''
 		  AND TRIM(COALESCE(sii.policy_number, '')) = ''
 		  AND CAST(julianday(?) - julianday(substr(sii.email_sent_at, 1, 10)) AS INTEGER) >= ?`,
-		today, reminderDays,
+		localToday, reminderDays,
 	).Scan(&kpis.OverdueInsurancePolicyCount); err != nil {
 		return models.DashboardOverview{}, err
 	}

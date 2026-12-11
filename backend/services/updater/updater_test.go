@@ -480,3 +480,62 @@ func TestApplyUpdate_ExeOnlyBusyGuardPreBackupWaitPIDAndQuit(t *testing.T) {
 		t.Fatalf("first ApplyUpdate failed: %v", err)
 	}
 }
+
+func TestOpenURL_AllowsHTTPAndMailtoAndRejectsUnsafeSchemes(t *testing.T) {
+	cfg := config.Config{
+		AppName:    "Import Manager",
+		AppVersion: "1.0.0",
+		Paths:      winpaths.AppPaths{DataDir: t.TempDir()},
+	}
+	svc := updater.NewService(cfg, nil, nil)
+	svc.SetSkipLaunchInTest(true)
+
+	var launchedArgs [][]string
+	svc.SetLaunchHookForTest(func(cmd string, args []string) {
+		launchedArgs = append(launchedArgs, append([]string{cmd}, args...))
+	})
+
+	allowed := []string{
+		"mailto:agent@insurer.example?cc=ops%40company.example&subject=Open%20Cover&body=Line1%0ALine2",
+		"mailto:?subject=No%20Recipient&body=Hello",
+		"https://github.com/janayuv/import-manager-next/releases",
+		"http://example.com/path?a=1",
+		"  https://example.com/trimmed  ",
+	}
+	for _, raw := range allowed {
+		if err := svc.OpenURL(raw); err != nil {
+			t.Fatalf("expected OpenURL(%q) to succeed, got %v", raw, err)
+		}
+	}
+	if len(launchedArgs) != len(allowed) {
+		t.Fatalf("expected %d launch hook calls, got %d", len(allowed), len(launchedArgs))
+	}
+
+	rejected := []string{
+		"",
+		"   ",
+		"file:///C:/Windows/System32/calc.exe",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"mailto:",
+		"mailto://evil.example/path",
+		"mailto://user@evil.example",
+		"mailto:/etc/passwd",
+		"https://",
+		"http://:8080",
+		"https://example.com\nhttps://evil.com",
+		"mailto:a@b.com\r\ncc:evil@x.com",
+		"mailto:a@b.com\x00",
+		"https://example.com\x7f",
+	}
+	prevCount := len(launchedArgs)
+	for _, raw := range rejected {
+		if err := svc.OpenURL(raw); err == nil {
+			t.Errorf("expected OpenURL(%q) to be rejected, but it succeeded", raw)
+		}
+	}
+	if len(launchedArgs) != prevCount {
+		t.Fatalf("rejected URLs must never invoke launcher (before=%d after=%d)", prevCount, len(launchedArgs))
+	}
+}
