@@ -1,6 +1,7 @@
 package insurance
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/pkg/finance/customs/valuation"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
@@ -523,40 +525,27 @@ func (s *Service) ListStatusesForShipments(shipmentIDs []string) (map[string]mod
 	return out, nil
 }
 
-// SaveIntimation upserts the manual insurance decision and 15-column declaration fields for a shipment.
-func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.ShipmentInsuranceDetail, error) {
-	sess, err := s.sec.RequirePermission(security.PermDataWrite)
-	if err != nil {
-		return models.ShipmentInsuranceDetail{}, err
-	}
-	if s.db == nil {
-		return models.ShipmentInsuranceDetail{}, errors.New("insurance service database is not initialized")
-	}
-
-	ctx, err := s.loadShipmentContext(in.ShipmentID)
-	if err != nil {
-		return models.ShipmentInsuranceDetail{}, err
-	}
-
+func (s *Service) upsertDeclarationTx(
+	tx *sql.Tx,
+	ctx shipmentContext,
+	prev *intimationRow,
+	in models.SaveShipmentInsuranceInput,
+	userID string,
+) (string, string, error) {
 	dec := strings.ToUpper(strings.TrimSpace(in.Decision))
 	switch dec {
 	case models.InsuranceDecisionPending, models.InsuranceDecisionApply, models.InsuranceDecisionNotRequired:
 	default:
-		return models.ShipmentInsuranceDetail{}, fmt.Errorf("invalid insurance decision %q", in.Decision)
+		return "", "", fmt.Errorf("invalid insurance decision %q", in.Decision)
 	}
 
 	if dec == models.InsuranceDecisionApply {
 		if in.CBICExchangeRate <= 0 {
-			return models.ShipmentInsuranceDetail{}, errors.New("cbicExchangeRate must be greater than 0 when decision is APPLY")
+			return "", "", errors.New("cbicExchangeRate must be greater than 0 when decision is APPLY")
 		}
 		if in.FinalSumInsuredINR <= 0 {
-			return models.ShipmentInsuranceDetail{}, errors.New("finalSumInsuredInr must be greater than 0 when decision is APPLY")
+			return "", "", errors.New("finalSumInsuredInr must be greater than 0 when decision is APPLY")
 		}
-	}
-
-	prev, err := s.loadIntimationRow(ctx.ShipmentID)
-	if err != nil {
-		return models.ShipmentInsuranceDetail{}, err
 	}
 
 	rowID := uuid.NewString()
@@ -575,7 +564,7 @@ func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.S
 		isBuyerInt = 1
 	}
 
-	_, err = s.db.Exec(`
+	_, err := tx.Exec(`
 		INSERT INTO shipment_insurance_intimations (
 			id, shipment_id, incoterm, is_buyer_scope, decision, decision_reason,
 			decided_by, decided_at, description_of_goods, packaging,
@@ -616,7 +605,7 @@ func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.S
 			remarks = excluded.remarks,
 			updated_at = excluded.updated_at`,
 		rowID, ctx.ShipmentID, ctx.Incoterm, isBuyerInt, dec, strings.TrimSpace(in.DecisionReason),
-		sess.UserID, nowUTC, strings.TrimSpace(in.DescriptionOfGoods), strings.TrimSpace(in.Packaging),
+		userID, nowUTC, strings.TrimSpace(in.DescriptionOfGoods), strings.TrimSpace(in.Packaging),
 		strings.ToUpper(strings.TrimSpace(ctx.InvoiceCurrency)), ctx.InvoiceValueFC,
 		strings.TrimSpace(in.CBICRateDate), in.CBICExchangeRate, strings.TrimSpace(in.CBICNotificationNo),
 		invoiceINR, invoicePlus10, in.FinalSumInsuredINR,
@@ -626,7 +615,38 @@ func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.S
 		strings.TrimSpace(in.Remarks), nowLocal, nowLocal,
 	)
 	if err != nil {
-		return models.ShipmentInsuranceDetail{}, fmt.Errorf("save insurance intimation: %w", err)
+		return "", "", fmt.Errorf("save insurance intimation: %w", err)
+	}
+	return rowID, action, nil
+}
+
+// SaveIntimation upserts the manual insurance decision and 15-column declaration fields for a shipment.
+func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.ShipmentInsuranceDetail, error) {
+	sess, err := s.sec.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return models.ShipmentInsuranceDetail{}, err
+	}
+	if s.db == nil {
+		return models.ShipmentInsuranceDetail{}, errors.New("insurance service database is not initialized")
+	}
+
+	ctx, err := s.loadShipmentContext(in.ShipmentID)
+	if err != nil {
+		return models.ShipmentInsuranceDetail{}, err
+	}
+
+	prev, err := s.loadIntimationRow(ctx.ShipmentID)
+	if err != nil {
+		return models.ShipmentInsuranceDetail{}, err
+	}
+
+	var rowID, action string
+	if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		var txErr error
+		rowID, action, txErr = s.upsertDeclarationTx(tx, ctx, prev, in, sess.UserID)
+		return txErr
+	}); err != nil {
+		return models.ShipmentInsuranceDetail{}, err
 	}
 
 	s.invalidateDashboardCache()
@@ -635,6 +655,29 @@ func (s *Service) SaveIntimation(in models.SaveShipmentInsuranceInput) (models.S
 		_ = s.audit.RecordTableAudit("shipment_insurance_intimations", rowID, action, sess.UserID, prev, after, nil)
 	}
 	return s.getForShipmentInternal(ctx.ShipmentID)
+}
+
+type prefillData struct {
+	Config      models.OpenCoverConfig
+	LiveRate    float64
+	LiveDate    string
+	LiveNotif   string
+	RateMissing bool
+}
+
+func (s *Service) preparePrefillData(ctx shipmentContext) (prefillData, error) {
+	cfg, err := s.getConfigInternal()
+	if err != nil {
+		return prefillData{}, err
+	}
+	liveRate, liveDate, liveNotif, missing := s.resolveTodayCBICRate(ctx.InvoiceCurrency, s.todayDate())
+	return prefillData{
+		Config:      cfg,
+		LiveRate:    liveRate,
+		LiveDate:    liveDate,
+		LiveNotif:   liveNotif,
+		RateMissing: missing,
+	}, nil
 }
 
 type prefillInsertParams struct {
@@ -647,15 +690,9 @@ type prefillInsertParams struct {
 	Remarks         string
 }
 
-func (s *Service) insertPrefilledIntimation(ctx shipmentContext, p prefillInsertParams) (string, error) {
-	cfg, err := s.getConfigInternal()
-	if err != nil {
-		return "", err
-	}
-	today := s.todayDate()
-	liveRate, liveDate, liveNotif, _ := s.resolveTodayCBICRate(ctx.InvoiceCurrency, today)
-	desc, pkg, locFrom, locTo, pod, mode, blNo, blDate := buildPrefilledDefaults(ctx, cfg)
-	invoiceINR := round2(ctx.InvoiceValueFC * liveRate)
+func (s *Service) insertPrefilledIntimationTx(tx *sql.Tx, ctx shipmentContext, prefill prefillData, p prefillInsertParams) (string, error) {
+	desc, pkg, locFrom, locTo, pod, mode, blNo, blDate := buildPrefilledDefaults(ctx, prefill.Config)
+	invoiceINR := round2(ctx.InvoiceValueFC * prefill.LiveRate)
 	plus10 := round2(invoiceINR * 1.10)
 	isBuyerInt := 0
 	if ctx.IsBuyerScope {
@@ -666,7 +703,7 @@ func (s *Service) insertPrefilledIntimation(ctx shipmentContext, p prefillInsert
 	nowUTC := s.now().UTC().Format(time.RFC3339)
 	nowLocal := s.now().Format("2006-01-02 15:04:05")
 
-	if _, err := s.db.Exec(`
+	if _, err := tx.Exec(`
 		INSERT INTO shipment_insurance_intimations (
 			id, shipment_id, incoterm, is_buyer_scope, decision, decided_by, decided_at,
 			description_of_goods, packaging, invoice_currency, invoice_value_fc,
@@ -683,7 +720,7 @@ func (s *Service) insertPrefilledIntimation(ctx shipmentContext, p prefillInsert
 		)`,
 		rowID, ctx.ShipmentID, ctx.Incoterm, isBuyerInt, p.Decision, p.UserID, nowUTC,
 		desc, pkg, strings.ToUpper(strings.TrimSpace(ctx.InvoiceCurrency)), ctx.InvoiceValueFC,
-		liveDate, liveRate, liveNotif, invoiceINR, plus10, plus10,
+		prefill.LiveDate, prefill.LiveRate, prefill.LiveNotif, invoiceINR, plus10, plus10,
 		mode, locFrom, locTo, pod, blNo, blDate,
 		p.PolicyNumber, p.PolicyDate, p.PolicyEnteredAt, p.PolicyEnteredBy,
 		p.Remarks, nowLocal, nowLocal,
@@ -724,49 +761,84 @@ func (s *Service) MarkEmailSent(in models.MarkInsuranceEmailSentInput) (models.S
 		return models.ShipmentInsuranceDetail{}, err
 	}
 
-	if in.Declaration != nil {
-		decl := *in.Declaration
-		decl.ShipmentID = ctx.ShipmentID
-		decl.Decision = models.InsuranceDecisionApply
-		if _, err := s.SaveIntimation(decl); err != nil {
-			return models.ShipmentInsuranceDetail{}, err
-		}
-	} else if prev == nil {
-		if _, err := s.insertPrefilledIntimation(ctx, prefillInsertParams{
-			Decision: models.InsuranceDecisionApply,
-			UserID:   sess.UserID,
-		}); err != nil {
-			return models.ShipmentInsuranceDetail{}, fmt.Errorf("create intimation for email dispatch: %w", err)
+	var prefill prefillData
+	if in.Declaration == nil {
+		if prev == nil {
+			prefill, err = s.preparePrefillData(ctx)
+			if err != nil {
+				return models.ShipmentInsuranceDetail{}, err
+			}
+			if prefill.RateMissing || prefill.LiveRate <= 0 {
+				return models.ShipmentInsuranceDetail{}, errors.New("cbicExchangeRate must be greater than 0 when decision is APPLY (today's CBIC rate is missing; pass declaration with rate)")
+			}
+			plus10 := round2(round2(ctx.InvoiceValueFC*prefill.LiveRate) * 1.10)
+			if plus10 <= 0 {
+				return models.ShipmentInsuranceDetail{}, errors.New("finalSumInsuredInr must be greater than 0 when decision is APPLY")
+			}
+		} else {
+			if prev.CBICExchangeRate <= 0 {
+				return models.ShipmentInsuranceDetail{}, errors.New("cbicExchangeRate must be greater than 0 when decision is APPLY")
+			}
+			if prev.FinalSumInsuredINR <= 0 {
+				return models.ShipmentInsuranceDetail{}, errors.New("finalSumInsuredInr must be greater than 0 when decision is APPLY")
+			}
 		}
 	}
 
+	var rowID, action string
 	nowUTC := s.now().UTC().Format(time.RFC3339)
 	nowLocal := s.now().Format("2006-01-02 15:04:05")
-	if _, err := s.db.Exec(`
-		UPDATE shipment_insurance_intimations
-		SET decision = ?,
-		    decided_by = CASE WHEN TRIM(decided_by) = '' THEN ? ELSE decided_by END,
-		    decided_at = CASE WHEN TRIM(decided_at) = '' THEN ? ELSE decided_at END,
-		    email_sent_at = ?,
-		    email_sent_to = ?,
-		    email_subject = ?,
-		    updated_at = ?
-		WHERE shipment_id = ?`,
-		models.InsuranceDecisionApply, sess.UserID, nowUTC,
-		sentAt, strings.TrimSpace(in.EmailSentTo), strings.TrimSpace(in.EmailSubject),
-		nowLocal, ctx.ShipmentID,
-	); err != nil {
-		return models.ShipmentInsuranceDetail{}, fmt.Errorf("mark insurance email sent: %w", err)
+
+	if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if in.Declaration != nil {
+			decl := *in.Declaration
+			decl.ShipmentID = ctx.ShipmentID
+			decl.Decision = models.InsuranceDecisionApply
+			var txErr error
+			rowID, action, txErr = s.upsertDeclarationTx(tx, ctx, prev, decl, sess.UserID)
+			if txErr != nil {
+				return txErr
+			}
+		} else if prev == nil {
+			var txErr error
+			rowID, txErr = s.insertPrefilledIntimationTx(tx, ctx, prefill, prefillInsertParams{
+				Decision: models.InsuranceDecisionApply,
+				UserID:   sess.UserID,
+			})
+			if txErr != nil {
+				return fmt.Errorf("create intimation for email dispatch: %w", txErr)
+			}
+			action = "CREATE"
+		} else {
+			rowID = prev.ID
+			action = "UPDATE"
+		}
+
+		if _, err := tx.Exec(`
+			UPDATE shipment_insurance_intimations
+			SET decision = ?,
+			    decided_by = CASE WHEN TRIM(decided_by) = '' THEN ? ELSE decided_by END,
+			    decided_at = CASE WHEN TRIM(decided_at) = '' THEN ? ELSE decided_at END,
+			    email_sent_at = ?,
+			    email_sent_to = ?,
+			    email_subject = ?,
+			    updated_at = ?
+			WHERE shipment_id = ?`,
+			models.InsuranceDecisionApply, sess.UserID, nowUTC,
+			sentAt, strings.TrimSpace(in.EmailSentTo), strings.TrimSpace(in.EmailSubject),
+			nowLocal, ctx.ShipmentID,
+		); err != nil {
+			return fmt.Errorf("mark insurance email sent: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return models.ShipmentInsuranceDetail{}, err
 	}
 
 	s.invalidateDashboardCache()
 	after, _ := s.loadIntimationRow(ctx.ShipmentID)
 	if s.audit != nil && after != nil {
-		action := "UPDATE"
-		if prev == nil {
-			action = "CREATE"
-		}
-		_ = s.audit.RecordTableAudit("shipment_insurance_intimations", after.ID, action, sess.UserID, prev, after, nil)
+		_ = s.audit.RecordTableAudit("shipment_insurance_intimations", rowID, action, sess.UserID, prev, after, nil)
 	}
 	return s.getForShipmentInternal(ctx.ShipmentID)
 }
@@ -796,6 +868,14 @@ func (s *Service) RecordPolicyNumber(in models.RecordInsurancePolicyInput) (mode
 		return models.ShipmentInsuranceDetail{}, err
 	}
 
+	var prefill prefillData
+	if prev == nil {
+		prefill, err = s.preparePrefillData(ctx)
+		if err != nil {
+			return models.ShipmentInsuranceDetail{}, err
+		}
+	}
+
 	nowUTC := s.now().UTC().Format(time.RFC3339)
 	nowLocal := s.now().Format("2006-01-02 15:04:05")
 	policyDate := strings.TrimSpace(in.PolicyDate)
@@ -812,25 +892,29 @@ func (s *Service) RecordPolicyNumber(in models.RecordInsurancePolicyInput) (mode
 
 	var rowID string
 	action := "UPDATE"
-	if prev == nil {
-		action = "CREATE"
-		dec := models.InsuranceDecisionApply
-		if policyNo == "" {
-			dec = models.InsuranceDecisionPending
+	if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if prev == nil {
+			action = "CREATE"
+			dec := models.InsuranceDecisionApply
+			if policyNo == "" {
+				dec = models.InsuranceDecisionPending
+			}
+			var txErr error
+			rowID, txErr = s.insertPrefilledIntimationTx(tx, ctx, prefill, prefillInsertParams{
+				Decision:        dec,
+				UserID:          sess.UserID,
+				PolicyNumber:    policyNo,
+				PolicyDate:      policyDate,
+				PolicyEnteredAt: enteredAt,
+				PolicyEnteredBy: enteredBy,
+				Remarks:         remarks,
+			})
+			if txErr != nil {
+				return fmt.Errorf("insert policy receipt: %w", txErr)
+			}
+			return nil
 		}
-		rowID, err = s.insertPrefilledIntimation(ctx, prefillInsertParams{
-			Decision:        dec,
-			UserID:          sess.UserID,
-			PolicyNumber:    policyNo,
-			PolicyDate:      policyDate,
-			PolicyEnteredAt: enteredAt,
-			PolicyEnteredBy: enteredBy,
-			Remarks:         remarks,
-		})
-		if err != nil {
-			return models.ShipmentInsuranceDetail{}, fmt.Errorf("insert policy receipt: %w", err)
-		}
-	} else {
+
 		rowID = prev.ID
 		dec := prev.Decision
 		if policyNo != "" && (dec == "" || dec == models.InsuranceDecisionPending) {
@@ -840,7 +924,7 @@ func (s *Service) RecordPolicyNumber(in models.RecordInsurancePolicyInput) (mode
 		if remarks != "" {
 			nextRemarks = remarks
 		}
-		if _, err := s.db.Exec(`
+		if _, err := tx.Exec(`
 			UPDATE shipment_insurance_intimations
 			SET decision = ?,
 			    policy_number = ?,
@@ -852,8 +936,11 @@ func (s *Service) RecordPolicyNumber(in models.RecordInsurancePolicyInput) (mode
 			WHERE shipment_id = ?`,
 			dec, policyNo, policyDate, enteredAt, enteredBy, nextRemarks, nowLocal, ctx.ShipmentID,
 		); err != nil {
-			return models.ShipmentInsuranceDetail{}, fmt.Errorf("update policy receipt: %w", err)
+			return fmt.Errorf("update policy receipt: %w", err)
 		}
+		return nil
+	}); err != nil {
+		return models.ShipmentInsuranceDetail{}, err
 	}
 
 	s.invalidateDashboardCache()

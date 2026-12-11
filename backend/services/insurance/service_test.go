@@ -508,3 +508,142 @@ func TestConfigAndBatchStatuses(t *testing.T) {
 		t.Fatalf("unexpected b4 summary: %+v", summaries["ship-b4"])
 	}
 }
+
+func TestMarkEmailSentWithoutDeclarationRejectsMissingRateOrZeroSum(t *testing.T) {
+	const today = "2026-07-20"
+	rt, svc, cbicSvc := setupInsuranceTestEnv(t, today)
+	db := rt.DB.DB()
+
+	if _, err := cbicSvc.Create(models.CBICExchangeRateInput{
+		CurrencyCode:       "USD",
+		ExchangeRate:       84.50,
+		EffectiveFrom:      "2026-07-01",
+		NotificationNumber: "Notif-55/2026",
+		VerificationStatus: "Verified",
+	}); err != nil {
+		t.Fatalf("create USD rate: %v", err)
+	}
+
+	seedTestSupplierAndShipment(t, db, "sup-m1", "Sup M1", "France",
+		"ship-eur-no-rate", "INV-M1", "2026-07-10", "Valves", 1000, "EUR", "FOB", "SEA", "", "", 0)
+	seedTestSupplierAndShipment(t, db, "sup-m2", "Sup M2", "USA",
+		"ship-prev-zero", "INV-M2", "2026-07-10", "Pumps", 1000, "USD", "FOB", "SEA", "", "", 0)
+	seedTestSupplierAndShipment(t, db, "sup-m3", "Sup M3", "USA",
+		"ship-usd-ok", "INV-M3", "2026-07-10", "Sensors", 1000, "USD", "FOB", "AIR", "", "", 0)
+
+	// 1. prev == nil, Declaration == nil, EUR rate missing -> must error and NOT insert a row.
+	if _, err := svc.MarkEmailSent(models.MarkInsuranceEmailSentInput{
+		ShipmentID:   "ship-eur-no-rate",
+		EmailSentTo:  "agent@example.com",
+		EmailSubject: "Missing EUR rate",
+	}); err == nil {
+		t.Fatalf("expected MarkEmailSent without Declaration to fail when CBIC rate is missing")
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM shipment_insurance_intimations WHERE shipment_id = 'ship-eur-no-rate'`).Scan(&count); err != nil {
+		t.Fatalf("count eur row: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 rows for ship-eur-no-rate after rejected MarkEmailSent, got %d", count)
+	}
+
+	// 2. prev != nil with NOT_REQUIRED and 0 rate/sum, Declaration == nil -> must error and preserve NOT_REQUIRED.
+	if _, err := svc.SaveIntimation(models.SaveShipmentInsuranceInput{
+		ShipmentID: "ship-prev-zero",
+		Decision:   models.InsuranceDecisionNotRequired,
+	}); err != nil {
+		t.Fatalf("save NOT_REQUIRED: %v", err)
+	}
+	if _, err := svc.MarkEmailSent(models.MarkInsuranceEmailSentInput{
+		ShipmentID:   "ship-prev-zero",
+		EmailSentTo:  "agent@example.com",
+		EmailSubject: "Should fail",
+	}); err == nil {
+		t.Fatalf("expected MarkEmailSent without Declaration to fail when existing row has 0 rate/sum")
+	}
+	reloaded, err := svc.GetForShipment("ship-prev-zero")
+	if err != nil {
+		t.Fatalf("reload ship-prev-zero: %v", err)
+	}
+	if reloaded.Decision != models.InsuranceDecisionNotRequired || reloaded.EmailSentAt != "" {
+		t.Fatalf("expected ship-prev-zero to remain NOT_REQUIRED with empty emailSentAt, got decision=%q emailSentAt=%q", reloaded.Decision, reloaded.EmailSentAt)
+	}
+
+	// 3. prev == nil, Declaration == nil, verified USD rate present -> succeeds with populated rate and sum insured.
+	okRes, err := svc.MarkEmailSent(models.MarkInsuranceEmailSentInput{
+		ShipmentID:   "ship-usd-ok",
+		EmailSentTo:  "agent@example.com",
+		EmailSubject: "Valid USD",
+	})
+	if err != nil {
+		t.Fatalf("MarkEmailSent with valid live rate failed: %v", err)
+	}
+	if okRes.Decision != models.InsuranceDecisionApply || okRes.CBICExchangeRate != 84.50 || okRes.FinalSumInsuredINR <= 0 || okRes.EmailSentAt != today {
+		t.Fatalf("unexpected MarkEmailSent result: %+v", okRes)
+	}
+}
+
+func TestMarkEmailSentWithDeclarationAtomicAndSingleAudit(t *testing.T) {
+	const today = "2026-07-20"
+	rt, svc, _ := setupInsuranceTestEnv(t, today)
+	db := rt.DB.DB()
+
+	seedTestSupplierAndShipment(t, db, "sup-aud", "Sup Aud", "USA",
+		"ship-atomic", "INV-AUD", "2026-07-10", "Bearings", 1000, "USD", "FOB", "AIR", "AWB-1", "2026-07-11", 0)
+
+	// Invalid emailSentAt with Declaration != nil must fail without committing declaration.
+	if _, err := svc.MarkEmailSent(models.MarkInsuranceEmailSentInput{
+		ShipmentID:   "ship-atomic",
+		EmailSentAt:  "invalid-date",
+		EmailSentTo:  "agent@example.com",
+		EmailSubject: "Bad date",
+		Declaration: &models.SaveShipmentInsuranceInput{
+			DescriptionOfGoods: "Bearings",
+			CBICExchangeRate:   84.50,
+			FinalSumInsuredINR: 92950,
+		},
+	}); err == nil {
+		t.Fatalf("expected error on invalid emailSentAt")
+	}
+	var rowCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM shipment_insurance_intimations WHERE shipment_id = 'ship-atomic'`).Scan(&rowCount); err != nil {
+		t.Fatalf("count ship-atomic rows: %v", err)
+	}
+	if rowCount != 0 {
+		t.Fatalf("expected 0 rows after failed MarkEmailSent, got %d", rowCount)
+	}
+
+	// Valid MarkEmailSent on fresh shipment with Declaration != nil -> single CREATE audit entry.
+	res, err := svc.MarkEmailSent(models.MarkInsuranceEmailSentInput{
+		ShipmentID:   "ship-atomic",
+		EmailSentAt:  today,
+		EmailSentTo:  "agent@example.com",
+		EmailSubject: "Atomic Declaration",
+		Declaration: &models.SaveShipmentInsuranceInput{
+			DescriptionOfGoods: "Bearings",
+			CBICRateDate:       today,
+			CBICExchangeRate:   84.50,
+			FinalSumInsuredINR: 92950,
+		},
+	})
+	if err != nil {
+		t.Fatalf("MarkEmailSent with declaration failed: %v", err)
+	}
+	if res.DerivedStatus != models.InsuranceStatusEmailSentAwaitingPolicy || res.EmailSentAt != today {
+		t.Fatalf("unexpected MarkEmailSent detail: %+v", res)
+	}
+
+	var auditCount int
+	var action string
+	if err := db.QueryRow(`
+		SELECT COUNT(*), COALESCE(MIN(action), '')
+		FROM audit_logs
+		WHERE table_name = 'shipment_insurance_intimations' AND row_id = ?`, res.ID,
+	).Scan(&auditCount, &action); err != nil {
+		t.Fatalf("query audit_logs: %v", err)
+	}
+	if auditCount != 1 || action != "CREATE" {
+		t.Fatalf("expected exactly 1 CREATE audit entry for row %s, got count=%d action=%q", res.ID, auditCount, action)
+	}
+}
+
