@@ -115,6 +115,7 @@ export function SettingsPage() {
   const [insuranceConfig, setInsuranceConfig] =
     React.useState<OpenCoverConfig>(DEFAULT_OPEN_COVER_CONFIG);
   const [loadingInsurance, setLoadingInsurance] = React.useState(true);
+  const [insuranceLoadError, setInsuranceLoadError] = React.useState<string | null>(null);
   const [savingInsurance, setSavingInsurance] = React.useState(false);
 
   const [appVersion, setAppVersion] = React.useState('1.0.0');
@@ -196,30 +197,38 @@ export function SettingsPage() {
       .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
   }, [syncTheme]);
 
+  const loadInsuranceConfig = React.useCallback(async (isMounted?: () => boolean) => {
+    setLoadingInsurance(true);
+    setInsuranceLoadError(null);
+    try {
+      const cfg = await insuranceService.getConfig();
+      if (isMounted && !isMounted()) return;
+      if (cfg) {
+        setInsuranceConfig(normalizeOpenCoverConfig(cfg));
+      }
+    } catch (err) {
+      if (isMounted && !isMounted()) return;
+      const message = err instanceof Error ? err.message : String(err);
+      const displayError = message || 'Failed to load Open Cover insurance settings';
+      setInsuranceLoadError(displayError);
+      toast.error(displayError);
+    } finally {
+      if (!isMounted || isMounted()) {
+        setLoadingInsurance(false);
+      }
+    }
+  }, []);
+
   React.useEffect(() => {
     let active = true;
-    void insuranceService
-      .getConfig()
-      .then((cfg) => {
-        if (active && cfg) {
-          setInsuranceConfig(normalizeOpenCoverConfig(cfg));
-        }
-      })
-      .catch(() => {
-        // Optional service in isolated unit tests without insurance mocks.
-      })
-      .finally(() => {
-        if (active) {
-          setLoadingInsurance(false);
-        }
-      });
+    void loadInsuranceConfig(() => active);
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadInsuranceConfig]);
 
   const handleSaveInsurance = async () => {
-    if (!canWrite) return;
+    if (!canWrite || loadingInsurance || insuranceLoadError) return;
     setSavingInsurance(true);
     try {
       const payload = normalizeOpenCoverConfig(insuranceConfig);
@@ -294,6 +303,8 @@ export function SettingsPage() {
     dateFormat: profile.dateFormat,
     fieldCases: {},
   };
+  const insuranceInputsDisabled =
+    !canWrite || loadingInsurance || Boolean(insuranceLoadError);
 
   return (
     <div className="space-y-6">
@@ -661,7 +672,7 @@ export function SettingsPage() {
           {canWrite && (
             <Button
               size="sm"
-              disabled={savingInsurance || loadingInsurance}
+              disabled={savingInsurance || loadingInsurance || Boolean(insuranceLoadError)}
               onClick={() => void handleSaveInsurance()}
               className="shrink-0"
             >
@@ -670,13 +681,36 @@ export function SettingsPage() {
             </Button>
           )}
         </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <CardContent className="space-y-4">
+          {insuranceLoadError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>Failed to load Open Cover insurance settings: {insuranceLoadError}</span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingInsurance}
+                onClick={() => void loadInsuranceConfig()}
+                className="h-7 gap-1.5 text-xs"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingInsurance ? 'animate-spin' : ''}`} />
+                Retry
+              </Button>
+            </div>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
             <Label htmlFor="open-cover-policy-no">Open Cover Policy No.</Label>
             <Input
               id="open-cover-policy-no"
               value={insuranceConfig.openCoverPolicyNumber}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="e.g. OC-2026-001"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, openCoverPolicyNumber: e.target.value })
@@ -688,7 +722,7 @@ export function SettingsPage() {
             <Input
               id="insurance-agent-name"
               value={insuranceConfig.agentName}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="e.g. Marine Insurance Broker"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, agentName: e.target.value })
@@ -701,7 +735,7 @@ export function SettingsPage() {
               id="insurance-agent-email"
               type="email"
               value={insuranceConfig.agentEmail}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="agent@insurer.com"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, agentEmail: e.target.value })
@@ -713,7 +747,7 @@ export function SettingsPage() {
             <Input
               id="insurance-agent-cc"
               value={insuranceConfig.agentCc}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="ops@company.com, finance@company.com"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, agentCc: e.target.value })
@@ -725,7 +759,7 @@ export function SettingsPage() {
             <Input
               id="insurance-default-packaging"
               value={insuranceConfig.defaultPackaging}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="e.g. Standard Export Packing"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, defaultPackaging: e.target.value })
@@ -737,7 +771,7 @@ export function SettingsPage() {
             <Input
               id="insurance-default-location-to"
               value={insuranceConfig.defaultLocationTo}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="e.g. Chennai Plant"
               onChange={(e) =>
                 setInsuranceConfig({ ...insuranceConfig, defaultLocationTo: e.target.value })
@@ -749,7 +783,7 @@ export function SettingsPage() {
             <Input
               id="insurance-default-pod"
               value={insuranceConfig.defaultPortOfDischarge}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               placeholder="e.g. Chennai Sea Port"
               onChange={(e) =>
                 setInsuranceConfig({
@@ -766,7 +800,7 @@ export function SettingsPage() {
               type="number"
               min={1}
               value={insuranceConfig.policyReminderDays || ''}
-              disabled={!canWrite}
+              disabled={insuranceInputsDisabled}
               onChange={(e) => {
                 const val = e.target.value;
                 const parsed = val === '' ? 0 : Number.parseInt(val, 10);
@@ -784,6 +818,7 @@ export function SettingsPage() {
                 }
               }}
             />
+          </div>
           </div>
         </CardContent>
       </Card>

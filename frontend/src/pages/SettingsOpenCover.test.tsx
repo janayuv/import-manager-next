@@ -209,4 +209,41 @@ describe('SettingsPage — Open Cover Insurance Policy & Agent card', () => {
       screen.queryByRole('button', { name: /Save Insurance Settings/i }),
     ).not.toBeInTheDocument();
   });
+
+  it('shows error banner, blocks inputs/save when getConfig fails, and recovers on Retry', async () => {
+    vi.mocked(insuranceService.getConfig)
+      .mockRejectedValueOnce(new Error('database connection failed'))
+      .mockResolvedValueOnce({
+        ...defaultOpenCoverConfig,
+        openCoverPolicyNumber: 'OC-RETRY-001',
+        agentName: 'Recovered Broker',
+      });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SettingsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/database connection failed/i),
+    );
+
+    expect(screen.getByLabelText(/Open Cover Policy No\./i)).toBeDisabled();
+    expect(screen.getByLabelText(/Agent Name/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Policy Reminder Days/i)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Save Insurance Settings/i })).toBeDisabled();
+    expect(insuranceService.saveConfig).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Open Cover Policy No\./i)).toHaveValue('OC-RETRY-001'),
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Open Cover Policy No\./i)).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Save Insurance Settings/i })).toBeEnabled();
+  });
 });

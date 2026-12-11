@@ -42,6 +42,22 @@ vi.mock('@/services/dashboard-settings-service', () => ({
   applyThemeProfile: vi.fn(),
 }));
 
+vi.mock('@/services/insurance-service', () => ({
+  insuranceService: {
+    getConfig: vi.fn().mockResolvedValue({
+      openCoverPolicyNumber: '',
+      agentName: '',
+      agentEmail: '',
+      agentCc: '',
+      defaultLocationTo: '',
+      defaultPortOfDischarge: '',
+      defaultPackaging: '',
+      policyReminderDays: 7,
+    }),
+    saveConfig: vi.fn(),
+  },
+}));
+
 describe('Stage 8: Real-Data Dashboard & Settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
