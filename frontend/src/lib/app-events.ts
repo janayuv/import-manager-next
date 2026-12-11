@@ -2,7 +2,8 @@ export type AppActionEvent =
   | { type: 'open-command-palette' }
   | { type: 'open-shortcuts' }
   | { type: 'open-updates' }
-  | { type: 'security-policy-updated' };
+  | { type: 'security-policy-updated' }
+  | { type: 'insurance-updated' };
 
 const EVENT_NAME = 'im:app-action';
 

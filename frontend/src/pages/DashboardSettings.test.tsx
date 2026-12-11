@@ -72,6 +72,7 @@ describe('Stage 8: Real-Data Dashboard & Settings', () => {
         openExceptionCount: 1,
         slaBreachCount: 0,
         openIncidentCount: 0,
+        overdueInsurancePolicyCount: 0,
         workflowHealthScore: 99.6,
       },
       monthlyTrends: [
@@ -190,6 +191,7 @@ describe('Stage 8: Real-Data Dashboard & Settings', () => {
         openExceptionCount: 0,
         slaBreachCount: 0,
         openIncidentCount: 0,
+        overdueInsurancePolicyCount: 0,
         workflowHealthScore: 100,
       },
       monthlyTrends: [],

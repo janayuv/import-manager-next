@@ -109,6 +109,7 @@ function makeOverview(overrides: Partial<DashboardOverview> = {}): DashboardOver
       openExceptionCount: 1,
       slaBreachCount: 1,
       openIncidentCount: 0,
+      overdueInsurancePolicyCount: 0,
       workflowHealthScore: 95.5,
     },
     monthlyTrends: [
