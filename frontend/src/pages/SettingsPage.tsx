@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Settings2,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -34,6 +35,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { CreateCompanyModal } from '@/components/company/CreateCompanyModal';
 import { CompanyProfileModal } from '@/components/company/CompanyProfileModal';
 import { OpenRouterAISettingsCard } from '@/components/settings/OpenRouterAISettingsCard';
+import { emitAppAction } from '@/lib/app-events';
+import { insuranceService, type OpenCoverConfig } from '@/services/insurance-service';
 import {
   applyThemeProfile,
   settingsService,
@@ -66,6 +69,36 @@ const MODULE_LABELS: Record<string, string> = {
   partPeriodAnalysis: 'Part Period Analysis',
 };
 
+const DEFAULT_OPEN_COVER_CONFIG: OpenCoverConfig = {
+  openCoverPolicyNumber: '',
+  agentName: '',
+  agentEmail: '',
+  agentCc: '',
+  defaultLocationTo: '',
+  defaultPortOfDischarge: '',
+  defaultPackaging: '',
+  policyReminderDays: 7,
+};
+
+function normalizeOpenCoverConfig(cfg?: Partial<OpenCoverConfig> | null): OpenCoverConfig {
+  const reminderDays =
+    typeof cfg?.policyReminderDays === 'number' &&
+    Number.isFinite(cfg.policyReminderDays) &&
+    cfg.policyReminderDays >= 1
+      ? Math.floor(cfg.policyReminderDays)
+      : 7;
+  return {
+    openCoverPolicyNumber: cfg?.openCoverPolicyNumber ?? '',
+    agentName: cfg?.agentName ?? '',
+    agentEmail: cfg?.agentEmail ?? '',
+    agentCc: cfg?.agentCc ?? '',
+    defaultLocationTo: cfg?.defaultLocationTo ?? '',
+    defaultPortOfDischarge: cfg?.defaultPortOfDischarge ?? '',
+    defaultPackaging: cfg?.defaultPackaging ?? '',
+    policyReminderDays: reminderDays,
+  };
+}
+
 export function SettingsPage() {
   const { hasPermission } = useAuth();
   const themeCtx = useOptionalTheme();
@@ -78,6 +111,11 @@ export function SettingsPage() {
   const [profile, setProfile] = React.useState<AppSettingsProfile | null>(null);
   const [selectedModule, setSelectedModule] = React.useState('shipment');
   const [saving, setSaving] = React.useState(false);
+
+  const [insuranceConfig, setInsuranceConfig] =
+    React.useState<OpenCoverConfig>(DEFAULT_OPEN_COVER_CONFIG);
+  const [loadingInsurance, setLoadingInsurance] = React.useState(true);
+  const [savingInsurance, setSavingInsurance] = React.useState(false);
 
   const [appVersion, setAppVersion] = React.useState('1.0.0');
   const [checkingUpdate, setCheckingUpdate] = React.useState(false);
@@ -157,6 +195,44 @@ export function SettingsPage() {
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
   }, [syncTheme]);
+
+  React.useEffect(() => {
+    let active = true;
+    void insuranceService
+      .getConfig()
+      .then((cfg) => {
+        if (active && cfg) {
+          setInsuranceConfig(normalizeOpenCoverConfig(cfg));
+        }
+      })
+      .catch(() => {
+        // Optional service in isolated unit tests without insurance mocks.
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingInsurance(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveInsurance = async () => {
+    if (!canWrite) return;
+    setSavingInsurance(true);
+    try {
+      const payload = normalizeOpenCoverConfig(insuranceConfig);
+      const saved = await insuranceService.saveConfig(payload);
+      setInsuranceConfig(normalizeOpenCoverConfig(saved));
+      emitAppAction({ type: 'insurance-updated' });
+      toast.success('Open Cover insurance settings saved');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingInsurance(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!profile) return;
@@ -567,6 +643,147 @@ export function SettingsPage() {
                 </Badge>
               )}
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              Open Cover Insurance Policy &amp; Agent
+            </CardTitle>
+            <CardDescription>
+              Global Open Cover marine policy number, agent contact defaults, transit defaults, and overdue policy reminder threshold.
+            </CardDescription>
+          </div>
+          {canWrite && (
+            <Button
+              size="sm"
+              disabled={savingInsurance || loadingInsurance}
+              onClick={() => void handleSaveInsurance()}
+              className="shrink-0"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingInsurance ? 'Saving...' : 'Save Insurance Settings'}
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="space-y-1">
+            <Label htmlFor="open-cover-policy-no">Open Cover Policy No.</Label>
+            <Input
+              id="open-cover-policy-no"
+              value={insuranceConfig.openCoverPolicyNumber}
+              disabled={!canWrite}
+              placeholder="e.g. OC-2026-001"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, openCoverPolicyNumber: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-agent-name">Agent Name</Label>
+            <Input
+              id="insurance-agent-name"
+              value={insuranceConfig.agentName}
+              disabled={!canWrite}
+              placeholder="e.g. Marine Insurance Broker"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, agentName: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-agent-email">Agent Email</Label>
+            <Input
+              id="insurance-agent-email"
+              type="email"
+              value={insuranceConfig.agentEmail}
+              disabled={!canWrite}
+              placeholder="agent@insurer.com"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, agentEmail: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-agent-cc">Agent CC</Label>
+            <Input
+              id="insurance-agent-cc"
+              value={insuranceConfig.agentCc}
+              disabled={!canWrite}
+              placeholder="ops@company.com, finance@company.com"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, agentCc: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-default-packaging">Default Packaging</Label>
+            <Input
+              id="insurance-default-packaging"
+              value={insuranceConfig.defaultPackaging}
+              disabled={!canWrite}
+              placeholder="e.g. Standard Export Packing"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, defaultPackaging: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-default-location-to">Default Location To</Label>
+            <Input
+              id="insurance-default-location-to"
+              value={insuranceConfig.defaultLocationTo}
+              disabled={!canWrite}
+              placeholder="e.g. Chennai Plant"
+              onChange={(e) =>
+                setInsuranceConfig({ ...insuranceConfig, defaultLocationTo: e.target.value })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-default-pod">Default Port of Discharge</Label>
+            <Input
+              id="insurance-default-pod"
+              value={insuranceConfig.defaultPortOfDischarge}
+              disabled={!canWrite}
+              placeholder="e.g. Chennai Sea Port"
+              onChange={(e) =>
+                setInsuranceConfig({
+                  ...insuranceConfig,
+                  defaultPortOfDischarge: e.target.value,
+                })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="insurance-policy-reminder-days">Policy Reminder Days</Label>
+            <Input
+              id="insurance-policy-reminder-days"
+              type="number"
+              min={1}
+              value={insuranceConfig.policyReminderDays || ''}
+              disabled={!canWrite}
+              onChange={(e) => {
+                const val = e.target.value;
+                const parsed = val === '' ? 0 : Number.parseInt(val, 10);
+                setInsuranceConfig({
+                  ...insuranceConfig,
+                  policyReminderDays: Number.isNaN(parsed) ? 7 : parsed,
+                });
+              }}
+              onBlur={() => {
+                if (
+                  !Number.isFinite(insuranceConfig.policyReminderDays) ||
+                  insuranceConfig.policyReminderDays < 1
+                ) {
+                  setInsuranceConfig({ ...insuranceConfig, policyReminderDays: 7 });
+                }
+              }}
+            />
           </div>
         </CardContent>
       </Card>
