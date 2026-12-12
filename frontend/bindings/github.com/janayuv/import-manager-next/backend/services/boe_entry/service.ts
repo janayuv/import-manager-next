@@ -61,7 +61,8 @@ export function ParseOverrideCSV(csvContent: string, currentItems: models$0.BOEC
 }
 
 /**
- * PreviewCalculation computes duties on demand without persisting to DB.
+ * PreviewCalculation computes duties on demand without persisting to DB. When explicit RoDTEP
+ * scrip entries are present, it also returns live, edit-safe per-scrip balance checks.
  */
 export function PreviewCalculation(params: models$0.BOECalcParams): $CancellablePromise<models$0.BOECalculationResult> {
     return $Call.ByID(4098929856, params).then(($result: any) => {

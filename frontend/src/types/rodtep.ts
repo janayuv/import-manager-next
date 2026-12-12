@@ -69,6 +69,9 @@ export interface RoDTEPAllocation {
   releasedAmountPaise: number;
   outstandingPaise: number;
   status: RoDTEPAllocStatus;
+  /** MANUAL_DRAWER (allocation drawer) or BOE_CALCULATION (BOE Duty Calculation scrip-part entries) */
+  source?: 'MANUAL_DRAWER' | 'BOE_CALCULATION' | string;
+  calcId?: string;
   operatorUserId: string;
   operatorName: string;
   remarks?: string;
@@ -230,4 +233,7 @@ export interface BOEEvalContext {
   eligibleUnpaidBcdInr: number;
   availableScrips: RoDTEPScrip[];
   activeAllocations: RoDTEPAllocation[];
+  /** True when the BOE Duty Calculation Engine owns this BOE's scrip debits; the drawer is read-only. */
+  managedByCalculation?: boolean;
+  calculationId?: string;
 }

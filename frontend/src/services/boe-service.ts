@@ -15,11 +15,14 @@ import type {
   BOEDetailInput,
   BOEOverrideImportResult,
   BOEReconciliationDiff,
+  BOERoDTEPDebitEntry,
+  BOERoDTEPScripCheck,
   CSVImportResult,
   IncotermRule,
   ParsedBOEDocument,
   ParsedBOEInvoiceSection,
   ParsedBOEItem,
+  ParsedBOELicenceDebit,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -35,11 +38,14 @@ export type {
   BOEDetailInput,
   BOEOverrideImportResult,
   BOEReconciliationDiff,
+  BOERoDTEPDebitEntry,
+  BOERoDTEPScripCheck,
   CSVImportResult,
   IncotermRule,
   ParsedBOEDocument,
   ParsedBOEInvoiceSection,
   ParsedBOEItem,
+  ParsedBOELicenceDebit,
 };
 
 const BoeBindings = wrapServiceBindings(RawBoeBindings);

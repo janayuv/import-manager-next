@@ -54,6 +54,7 @@ import { useSearchParams } from 'react-router-dom';
 import { QuickOptionDialog } from '@/components/master/QuickOptionDialog';
 import { LinkedBoeSelector } from '@/components/boe/LinkedBoeSelector';
 import { UploadBoeDialog } from '@/components/boe/UploadBoeDialog';
+import { RoDTEPScripDebitCard } from '@/components/boe/RoDTEPScripDebitCard';
 import { optionsService, type LookupOption } from '@/services/master-service';
 import { cbicRatesService } from '@/services/cbic-rates-service';
 import {
@@ -531,7 +532,7 @@ export function BOEEntryPage() {
                 ICEGATE PDF
               </Button>
               <Button
-                disabled={saving || result.hasBlockingBcdOverride || dutyPaidMismatch}
+                disabled={saving || result.hasBlockingBcdOverride || Boolean(result.hasBlockingRodtepOverrun) || dutyPaidMismatch}
                 onClick={() => void handleSave()}
               >
                 <Save className="h-4 w-4" />
@@ -1074,49 +1075,8 @@ export function BOEEntryPage() {
                 )}
               </div>
 
-              {/* RoDTEP Scrip Debit Section */}
-              <div className="rounded-lg border border-border/40 bg-muted/10 p-3">
-                <div className="grid gap-3 md:grid-cols-3">
-                  <div className="space-y-1">
-                    <Label htmlFor="rodtepScrip" className="text-xs font-semibold">
-                      ICEGATE RoDTEP E-Scrip Balance (INR)
-                    </Label>
-                    <Input
-                      id="rodtepScrip"
-                      type="number"
-                      step="1"
-                      className="h-8 text-xs"
-                      placeholder="0"
-                      value={params.rodtepScripBalance || 0}
-                      onChange={(e) =>
-                        void recompute({
-                          ...params,
-                          rodtepScripBalance: Number.parseFloat(e.target.value) || 0,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="col-span-2 flex items-center text-xs text-muted-foreground">
-                    {result && (result.rodtepScripUtilized ?? 0) > 0 ? (
-                      <div className="space-y-0.5">
-                        <div className="font-semibold text-emerald-500">
-                          RoDTEP E-Scrip Debited: INR {(result.rodtepScripUtilized ?? 0).toLocaleString()} against
-                          BCD Liability (Cash BCD: INR {(result.bcdCashTotal ?? result.bcdTotal).toLocaleString()}).
-                        </div>
-                        <div className="text-[11px]">
-                          SWS (INR {result.swsTotal.toLocaleString()}) and IGST (INR{' '}
-                          {result.igstTotal.toLocaleString()}) are payable in cash via duty challan.
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-[11px]">
-                        Transferable RoDTEP electronic duty-credit scrips debit Basic Customs Duty (BCD) on
-                        ICEGATE. SWS and IGST must be paid in cash.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+              {/* RoDTEP Electronic Scrip Debit Details (scrip ↔ part, F. LICENCE DETAILS CODE RD) */}
+              <RoDTEPScripDebitCard params={params} result={result} onChange={(next) => void recompute(next)} />
 
               {/* CEPA Preferential Eligibility Details (if any CEPA line exists) */}
               {params.lineItems?.some((it) => it.calculationMethod === 'CEPA') && (
@@ -1189,6 +1149,14 @@ export function BOEEntryPage() {
             <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               Save blocked: One or more line items have BOE BCD rate higher than Item Master Actual BCD rate.
+            </div>
+          )}
+
+          {result?.hasBlockingRodtepOverrun && (
+            <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              Save blocked: RoDTEP scrip debits exceed a part&apos;s Gross BCD, reference an unknown part, or exceed a
+              scrip&apos;s available balance. See RoDTEP Electronic Scrip Debit Details.
             </div>
           )}
 
@@ -1473,8 +1441,8 @@ export function BOEEntryPage() {
                         <TableCell className="font-mono text-xs">
                           {ln.bcdValue.toFixed(1)} / {ln.swsValue.toFixed(1)} / {ln.igstValue.toFixed(1)}
                           {(ln.rodtepUtilized ?? 0) > 0 && (
-                            <div className="text-[10px] text-emerald-400">
-                              Scrip: -{ln.rodtepUtilized.toFixed(1)}
+                            <div className={`text-[10px] ${ln.rodtepDebitDiscrepancy ? 'text-destructive' : 'text-emerald-400'}`}>
+                              Scrip: -{ln.rodtepUtilized.toFixed(2)}
                             </div>
                           )}
                         </TableCell>

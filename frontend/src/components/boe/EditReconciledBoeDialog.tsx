@@ -417,18 +417,41 @@ export function EditReconciledBoeDialog({
                 </div>
               ) : null}
 
-              {/* RoDTEP Balance */}
-              <div className="space-y-1.5">
-                <Label htmlFor="rodtep">RoDTEP e-Scrip Balance (INR)</Label>
-                <Input
-                  id="rodtep"
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={rodtepBalance}
-                  onChange={(e) => setRodtepBalance(parseFloat(e.target.value) || 0)}
-                />
-              </div>
+              {/* RoDTEP: scrip-part entries are edited only in the full calculator */}
+              {(detail.params.rodtepEntries?.length ?? 0) > 0 ? (
+                <div className="space-y-1.5" data-testid="edit-rodtep-scrip-summary">
+                  <Label>RoDTEP Scrip Debits</Label>
+                  <div className="rounded-md border border-emerald-500/30 bg-emerald-500/5 px-2 py-1.5 text-xs">
+                    <div className="font-mono font-medium">
+                      ₹
+                      {(detail.params.rodtepEntries ?? [])
+                        .reduce((sum, e) => sum + (e.debitAmountInr || 0), 0)
+                        .toLocaleString('en-IN', { minimumFractionDigits: 2 })}{' '}
+                      across {new Set((detail.params.rodtepEntries ?? []).map((e) => e.scripNumber)).size} scrip(s) /{' '}
+                      {new Set((detail.params.rodtepEntries ?? []).map((e) => e.partNumber)).size} part(s)
+                    </div>
+                    <button
+                      type="button"
+                      className="mt-0.5 text-[11px] text-primary underline-offset-2 hover:underline"
+                      onClick={handleOpenInCalculator}
+                    >
+                      Edit scrip-part debits in the full calculator
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label htmlFor="rodtep">RoDTEP e-Scrip Balance (INR)</Label>
+                  <Input
+                    id="rodtep"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={rodtepBalance}
+                    onChange={(e) => setRodtepBalance(parseFloat(e.target.value) || 0)}
+                  />
+                </div>
+              )}
 
               {/* Interest */}
               <div className="space-y-1.5">

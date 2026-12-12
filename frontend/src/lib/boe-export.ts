@@ -95,6 +95,33 @@ export async function exportBOEExcel(
     { param: 'Reconciliation Status', value: params.status },
   ]);
 
+  const rodtepEntries = params.rodtepEntries ?? [];
+  if (rodtepEntries.length > 0) {
+    const rodtepSheet = wb.addWorksheet('RoDTEP Scrips');
+    rodtepSheet.columns = [
+      { header: 'Scrip No. (LIC NO)', key: 'scripNumber', width: 20 },
+      { header: 'Port', key: 'scripPortCode', width: 10 },
+      { header: 'Lic Date', key: 'licDate', width: 12 },
+      { header: 'Part No', key: 'partNumber', width: 18 },
+      { header: 'Debit Value (INR)', key: 'debitValueInr', width: 18 },
+      { header: 'Debited Duty (INR)', key: 'debitAmountInr', width: 18 },
+    ];
+    rodtepSheet.addRows(
+      rodtepEntries.map((e) => ({
+        scripNumber: e.scripNumber,
+        scripPortCode: e.scripPortCode ?? '',
+        licDate: e.licDate ?? '',
+        partNumber: e.partNumber,
+        debitValueInr: e.debitValueInr ?? 0,
+        debitAmountInr: e.debitAmountInr,
+      })),
+    );
+    rodtepSheet.addRow({
+      scripNumber: 'TOTAL',
+      debitAmountInr: Math.round(rodtepEntries.reduce((sum, e) => sum + (e.debitAmountInr || 0), 0) * 100) / 100,
+    });
+  }
+
   const buffer = await wb.xlsx.writeBuffer();
   const safeInv = (params.invoiceNumber || params.shipmentId || 'calc').replace(/[^a-zA-Z0-9_-]/g, '_');
   const today = new Date().toISOString().slice(0, 10);
@@ -163,6 +190,23 @@ export async function exportBOEPdf(params: BOECalcParams, result: BOECalculation
     14,
     finalY + 10,
   );
+
+  const rodtepEntries = params.rodtepEntries ?? [];
+  if (rodtepEntries.length > 0) {
+    autoTable(doc, {
+      startY: finalY + 16,
+      head: [['RoDTEP Scrip No.', 'Port', 'Lic Date', 'Part No', 'Debit Value (INR)', 'Debited Duty (INR)']],
+      body: rodtepEntries.map((e) => [
+        e.scripNumber,
+        e.scripPortCode || '-',
+        e.licDate || '-',
+        e.partNumber,
+        (e.debitValueInr ?? 0).toFixed(2),
+        e.debitAmountInr.toFixed(2),
+      ]),
+      styles: { fontSize: 8 },
+    });
+  }
 
   const safeInv = (params.invoiceNumber || params.shipmentId || 'calc').replace(/[^a-zA-Z0-9_-]/g, '_');
   const today = new Date().toISOString().slice(0, 10);

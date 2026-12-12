@@ -37,6 +37,13 @@ import {
 } from '@/components/ui/table';
 import { prepareDocumentForAI } from '@/lib/document-ai';
 import {
+  applyRodtepMethodToLines,
+  mapLicenceDebitsToEntries,
+  totalRodtepDebit,
+} from '@/lib/boe-rodtep';
+import { rodtepService } from '@/services/rodtep-service';
+import type { RoDTEPScrip } from '@/types/rodtep';
+import {
   boeEntryService,
   boeService,
   type BOECalcParams,
@@ -176,9 +183,13 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
   const [selectedInvoiceIdx, setSelectedInvoiceIdx] = React.useState(0);
   const [syncRegistry, setSyncRegistry] = React.useState(true);
   const [saveAttachment, setSaveAttachment] = React.useState(true);
+  const [scrips, setScrips] = React.useState<RoDTEPScrip[]>([]);
+  const [availableByScripId, setAvailableByScripId] = React.useState<Map<string, number> | undefined>(undefined);
 
   React.useEffect(() => {
     if (!open) {
+      setScrips([]);
+      setAvailableByScripId(undefined);
       setParsing(false);
       setApplying(false);
       setFileName('');
@@ -201,6 +212,82 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
 
   const matchedCount = itemMatches.filter((m) => m.parsedItem !== null).length;
   const isMultiInvoiceBoe = (parsedDoc?.invoices?.length ?? 0) > 1;
+
+  // RoDTEP scrip debits from F. LICENCE DETAILS (CODE RD), matched to the RoDTEP Scrips master.
+  const hasLicenceDebits = (parsedDoc?.rodtepDebits?.length ?? 0) > 0;
+  React.useEffect(() => {
+    if (!open || !hasLicenceDebits) return;
+    let cancelled = false;
+    rodtepService
+      .listScrips('ALL', 'ALL', '')
+      .then((list) => {
+        if (!cancelled) setScrips(list);
+      })
+      .catch(() => {
+        if (!cancelled) setScrips([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, hasLicenceDebits]);
+
+  const licenceItemMatches = React.useMemo(
+    () =>
+      itemMatches
+        .filter((m) => m.parsedItem)
+        .map((m) => ({
+          invoiceSrNo: m.parsedItem!.invoiceSrNo || selectedInvoice?.invoiceSrNo || 0,
+          itemSrNo: m.parsedItem!.itemSrNo,
+          lineItem: m.calcItem,
+        })),
+    [itemMatches, selectedInvoice],
+  );
+  const licenceInvoiceSrNo = isMultiInvoiceBoe ? (selectedInvoice?.invoiceSrNo ?? null) : null;
+  const baseLicenceMapping = React.useMemo(
+    () =>
+      mapLicenceDebitsToEntries({
+        debits: parsedDoc?.rodtepDebits ?? [],
+        invoiceSrNo: licenceInvoiceSrNo,
+        itemMatches: licenceItemMatches,
+        scrips,
+      }),
+    [parsedDoc, licenceInvoiceSrNo, licenceItemMatches, scrips],
+  );
+
+  // Edit-safe balances: ask the server, so re-uploading a saved BOE counts its own existing holds.
+  React.useEffect(() => {
+    if (!open || baseLicenceMapping.entries.length === 0 || !params.boeId) {
+      setAvailableByScripId(undefined);
+      return;
+    }
+    let cancelled = false;
+    boeEntryService
+      .previewCalculation({ ...params, rodtepEntries: baseLicenceMapping.entries })
+      .then((res) => {
+        if (cancelled) return;
+        setAvailableByScripId(new Map((res.rodtepScripChecks ?? []).map((c) => [c.scripId, c.availableInr])));
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableByScripId(undefined);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, baseLicenceMapping, params]);
+
+  const licenceMapping = React.useMemo(
+    () =>
+      availableByScripId
+        ? mapLicenceDebitsToEntries({
+            debits: parsedDoc?.rodtepDebits ?? [],
+            invoiceSrNo: licenceInvoiceSrNo,
+            itemMatches: licenceItemMatches,
+            scrips,
+            availableByScripId,
+          })
+        : baseLicenceMapping,
+    [availableByScripId, baseLicenceMapping, parsedDoc, licenceInvoiceSrNo, licenceItemMatches, scrips],
+  );
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -323,6 +410,23 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
       }
     }
 
+    if (licenceMapping.rows.length > 0) {
+      next.rodtepEntries = licenceMapping.entries;
+      next.rodtepScripBalance = totalRodtepDebit(licenceMapping.entries);
+      next.lineItems = applyRodtepMethodToLines(next.lineItems, licenceMapping.entries);
+      if (licenceMapping.missingScrips.length > 0 || licenceMapping.unmatchedItems.length > 0) {
+        toast.warning(
+          `RoDTEP: ${licenceMapping.rows.length - licenceMapping.entries.length} licence row(s) omitted` +
+            (licenceMapping.missingScrips.length > 0
+              ? ` — not in RoDTEP Scrips master: ${licenceMapping.missingScrips.join(', ')}`
+              : '') +
+            (licenceMapping.unmatchedItems.length > 0
+              ? ` — unmatched BOE items: ${licenceMapping.unmatchedItems.join(', ')}`
+              : ''),
+        );
+      }
+    }
+
     if (syncRegistry && parsedDoc.beNumber && parsedDoc.beDate) {
       const effectiveDutyPaid =
         parsedDoc.dutyPaid > 0 && parsedDoc.totalAmountInr > parsedDoc.dutyPaid
@@ -391,7 +495,7 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
             Upload BOE PDF &amp; Update Calculation
           </DialogTitle>
           <DialogDescription>
-            Upload an Indian Customs ICEGATE Bill of Entry PDF (or scanned image) to extract exchange rate, freight, misc charges, insurance, CEPA/COO, and Part III item duty rates.
+            Upload an Indian Customs ICEGATE Bill of Entry PDF (or scanned image) to extract exchange rate, freight, misc charges, insurance, CEPA/COO, Part III item duty rates, and F. LICENCE DETAILS RoDTEP scrip debits.
           </DialogDescription>
         </DialogHeader>
 
@@ -661,6 +765,89 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
                 </div>
               </div>
 
+              {/* Extracted RoDTEP Scrip Debits (F. LICENCE DETAILS) */}
+              {licenceMapping.rows.length > 0 && (
+                <div className="space-y-2" data-testid="extracted-rodtep-debits">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold">
+                      Extracted RoDTEP Scrip Debits ({licenceMapping.rows.length} debit row
+                      {licenceMapping.rows.length === 1 ? '' : 's'} across {licenceMapping.scripCount} scrip
+                      {licenceMapping.scripCount === 1 ? '' : 's'}) · ₹
+                      {totalRodtepDebit(licenceMapping.entries).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </div>
+                    {licenceMapping.hasBlockingIssues ? (
+                      <Badge variant="destructive">Needs attention</Badge>
+                    ) : (
+                      <Badge variant="success">All scrips matched</Badge>
+                    )}
+                  </div>
+                  {licenceMapping.missingScrips.length > 0 && (
+                    <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-[11px] text-destructive" role="alert">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Not in RoDTEP Scrips master: {licenceMapping.missingScrips.join(', ')}. Register them in RoDTEP
+                        Scrips first; these rows are omitted and Apply &amp; Save is disabled.
+                      </span>
+                    </div>
+                  )}
+                  <div className="max-h-64 overflow-y-auto rounded-md border border-border/60">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="text-xs">Inv/Item</TableHead>
+                          <TableHead className="text-xs">LIC NO</TableHead>
+                          <TableHead className="text-xs">Lic Date</TableHead>
+                          <TableHead className="text-xs">Port</TableHead>
+                          <TableHead className="text-xs">Part</TableHead>
+                          <TableHead className="text-right text-xs">Debit Duty (INR)</TableHead>
+                          <TableHead className="text-xs">Master</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {licenceMapping.rows.map((r) => (
+                          <TableRow key={`${r.debit.invoiceSrNo}-${r.debit.itemSrNo}-${r.debit.licSrNo}-${r.debit.licNo}`}>
+                            <TableCell className="text-xs font-mono">
+                              {r.debit.invoiceSrNo}/{r.debit.itemSrNo}
+                            </TableCell>
+                            <TableCell className="text-xs font-mono">{r.debit.licNo}</TableCell>
+                            <TableCell className="text-xs">{r.debit.licDate}</TableCell>
+                            <TableCell className="text-xs">{r.debit.portCode}</TableCell>
+                            <TableCell className="text-xs font-mono">{r.lineItem?.partNumber ?? '—'}</TableCell>
+                            <TableCell className="text-right text-xs font-mono">
+                              {r.debit.debitDutyInr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {r.status === 'ok' && (
+                                <Badge variant="success" className="text-[10px]">
+                                  Avail ₹
+                                  {(availableByScripId?.get(r.scrip!.id) ?? r.scrip!.netAvailableInr).toLocaleString('en-IN')}
+                                </Badge>
+                              )}
+                              {r.status === 'not_in_master' && (
+                                <Badge variant="destructive" className="text-[10px]">Not in RoDTEP Master</Badge>
+                              )}
+                              {r.status === 'unmatched_item' && (
+                                <Badge variant="warning" className="text-[10px]">BOE item not matched</Badge>
+                              )}
+                              {r.status === 'inactive' && (
+                                <Badge variant="destructive" className="text-[10px]">{r.scrip?.status}</Badge>
+                              )}
+                              {r.status === 'insufficient' && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  Avail ₹
+                                  {(availableByScripId?.get(r.scrip!.id) ?? r.scrip!.netAvailableInr).toLocaleString('en-IN')} &lt; ₹
+                                  {r.required.toLocaleString('en-IN')}
+                                </Badge>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
               {/* Registry & Attachment Options */}
               <div className="flex flex-wrap gap-6 rounded-md border border-border/50 bg-muted/20 p-3 text-xs">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -704,7 +891,12 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
               </Button>
               <Button
                 type="button"
-                disabled={applying}
+                disabled={applying || licenceMapping.hasBlockingIssues}
+                title={
+                  licenceMapping.hasBlockingIssues
+                    ? 'Resolve RoDTEP scrip issues (unregistered scrip, unmatched item or insufficient balance) or use Apply to Calculator to review'
+                    : undefined
+                }
                 onClick={() => void handleConfirm(true)}
               >
                 {applying ? 'Applying & Saving...' : 'Apply & Save Calculation'}

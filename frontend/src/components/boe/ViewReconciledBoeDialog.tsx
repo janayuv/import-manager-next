@@ -420,6 +420,45 @@ export function ViewReconciledBoeDialog({
               </div>
             </div>
 
+            {/* RoDTEP Electronic Scrip Debits (scrip ↔ part) */}
+            {(detail.params.rodtepEntries?.length ?? 0) > 0 && (
+              <div className="space-y-2" data-testid="view-rodtep-scrip-debits">
+                <h3 className="text-sm font-semibold">
+                  RoDTEP Electronic Scrip Debits ({detail.params.rodtepEntries!.length})
+                </h3>
+                <div className="rounded-md border overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Scrip No.</TableHead>
+                        <TableHead>Port</TableHead>
+                        <TableHead>Lic Date</TableHead>
+                        <TableHead>Part No.</TableHead>
+                        <TableHead className="text-right">Debit Value (INR)</TableHead>
+                        <TableHead className="text-right">Debited Duty (INR)</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detail.params.rodtepEntries!.map((e, idx) => (
+                        <TableRow key={e.id || idx} className="text-xs">
+                          <TableCell className="font-mono font-medium">{e.scripNumber}</TableCell>
+                          <TableCell>{e.scripPortCode || '—'}</TableCell>
+                          <TableCell>{e.licDate || '—'}</TableCell>
+                          <TableCell className="font-mono">{e.partNumber}</TableCell>
+                          <TableCell className="text-right font-mono">
+                            {(e.debitValueInr ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </TableCell>
+                          <TableCell className="text-right font-mono font-semibold text-emerald-600">
+                            {e.debitAmountInr.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            )}
+
             {/* Duty Liability Summary Totals */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs rounded-lg border p-3 bg-muted/10">
               <div>

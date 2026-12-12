@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Award, CheckCircle2, Clock, FileCheck, RefreshCw, XCircle } from 'lucide-react';
+import { Award, CheckCircle2, Clock, FileCheck, Lock, RefreshCw, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -121,6 +121,7 @@ export function RoDTEPAllocationDrawer({
   const totalAllocRequestedINR = totalAllocRequestedPaise / 100.0;
 
   // Validation
+  const managedByCalculation = Boolean(evalCtx?.managedByCalculation);
   const eligibleUnpaidPaise = evalCtx?.eligibleUnpaidBcdPaise || 0;
   const eligibleUnpaidINR = evalCtx?.eligibleUnpaidBcdInr || 0;
   const isOverBOECap = totalAllocRequestedPaise > eligibleUnpaidPaise;
@@ -401,6 +402,20 @@ export function RoDTEPAllocationDrawer({
               </div>
             )}
 
+            {managedByCalculation && (
+              <div
+                className="flex items-center gap-3 p-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 text-sm"
+                data-testid="rodtep-drawer-calc-managed"
+              >
+                <Lock className="h-5 w-5 flex-shrink-0 text-emerald-600" />
+                <div>
+                  <span className="font-semibold">RoDTEP scrip debits for this BOE are managed by the BOE Duty Calculation Engine.</span>{' '}
+                  Allocations and ledger history below are read-only; edit the scrip-part debit rows in the BOE calculation
+                  {evalCtx?.calculationId ? ` (${evalCtx.calculationId})` : ''} instead.
+                </div>
+              </div>
+            )}
+
             {/* If zero unpaid BCD, show informational banner */}
             {eligibleUnpaidPaise === 0 && (
               <div className="flex items-center gap-3 p-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200">
@@ -412,7 +427,7 @@ export function RoDTEPAllocationDrawer({
             )}
 
             {/* 2. Manual Scrip Drawdown Section (Only if Eligible Unpaid BCD > 0) */}
-            {eligibleUnpaidPaise > 0 && (
+            {eligibleUnpaidPaise > 0 && !managedByCalculation && (
               <Card>
                 <CardHeader className="p-4 pb-2">
                   <div className="flex items-center justify-between">
@@ -627,10 +642,14 @@ export function RoDTEPAllocationDrawer({
                       </TableHeader>
                       <TableBody>
                         {(evalCtx.activeAllocations ?? []).map((alloc) => {
+                          const calcOwned = alloc.source === 'BOE_CALCULATION';
                           const canConfirm =
-                            alloc.status === 'ALLOCATED' ||
-                            alloc.status === 'PARTIALLY_CONFIRMED';
+                            !calcOwned &&
+                            !managedByCalculation &&
+                            (alloc.status === 'ALLOCATED' || alloc.status === 'PARTIALLY_CONFIRMED');
                           const canClose =
+                            !calcOwned &&
+                            !managedByCalculation &&
                             (alloc.status === 'ALLOCATED' ||
                               alloc.status === 'PARTIALLY_CONFIRMED') &&
                             alloc.outstandingPaise > 0;
@@ -639,6 +658,11 @@ export function RoDTEPAllocationDrawer({
                             <TableRow key={alloc.id}>
                               <TableCell className="font-mono font-medium">
                                 {alloc.allocationRef}
+                                {calcOwned && (
+                                  <Badge variant="outline" className="ml-1 text-[9px] px-1 py-0 border-emerald-500/50 text-emerald-600">
+                                    BOE Calc
+                                  </Badge>
+                                )}
                               </TableCell>
                               <TableCell className="font-mono">
                                 {alloc.scripNumber}

@@ -51,7 +51,7 @@ export function GetCurrentVersion(): $CancellablePromise<string> {
 }
 
 /**
- * OpenURL opens an external HTTP/HTTPS URL in the user's default web browser.
+ * OpenURL opens an external HTTP/HTTPS or mailto URL in the user's default handler.
  */
 export function OpenURL(rawURL: string): $CancellablePromise<void> {
     return $Call.ByID(811810926, rawURL);
