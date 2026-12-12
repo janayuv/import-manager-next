@@ -17,6 +17,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/boe"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
@@ -2299,6 +2300,9 @@ func (s *Service) SaveStepBOEFirstCopy(req models.SaveWizardBOEFirstCopyRequest)
 			return boeErr
 		}
 		linkedBOEID = boeID
+		if sErr := calcsync.SyncBOETx(tx, boeID, rodtepOperator(sess), "BOE first copy saved"); sErr != nil {
+			return sErr
+		}
 
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
 			return tErr
@@ -2318,6 +2322,11 @@ func (s *Service) SaveStepBOEFirstCopy(req models.SaveWizardBOEFirstCopyRequest)
 		})
 	}
 	return s.GetWizardState(sh.ID)
+}
+
+// rodtepOperator maps the wizard session to the RoDTEP sync operator.
+func rodtepOperator(sess security.SessionInfo) calcsync.Operator {
+	return calcsync.Operator{UserID: sess.UserID, Name: sess.Username}
 }
 
 // UnlinkBOE clears the 1:1 BOE reference on shipments.boe_id and active boe_calculations.boe_id
@@ -2359,6 +2368,10 @@ func (s *Service) UnlinkBOE(shipmentID string) (models.ShipmentWizardState, erro
 		}
 		if _, uErr := tx.Exec(`UPDATE boe_calculations SET boe_id = NULL WHERE shipment_id = ? AND deleted_at IS NULL`, sh.ID); uErr != nil {
 			return fmt.Errorf("clear boe_calculations.boe_id: %w", uErr)
+		}
+		// Release / reverse RoDTEP holds that the calculation's scrip entries placed on the BOE.
+		if sErr := calcsync.SyncBOETx(tx, prevBOEID, rodtepOperator(sess), "BOE unlinked from shipment"); sErr != nil {
+			return sErr
 		}
 		if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
 			return tErr
@@ -2466,6 +2479,9 @@ func (s *Service) SaveStepDutyPayment(req models.SaveWizardDutyPaymentRequest) (
 				return cErr
 			}
 		}
+		if sErr := calcsync.SyncBOETx(tx, targetBOEID, rodtepOperator(sess), "customs duty payment recorded"); sErr != nil {
+			return sErr
+		}
 		if err := clearActivityPinTx(tx, persisted, models.WizardActivityCustomsDutyPayment, sess.UserID, now); err != nil {
 			return err
 		}
@@ -2561,6 +2577,9 @@ func (s *Service) SaveStepBOEFinalCopy(req models.SaveWizardBOEFinalCopyRequest)
 			return boeErr
 		}
 		linkedBOEID = boeID
+		if sErr := calcsync.SyncBOETx(tx, boeID, rodtepOperator(sess), "BOE final copy / OOC saved"); sErr != nil {
+			return sErr
+		}
 
 		if err := clearActivityPinTx(tx, persisted, models.WizardActivityBOEFinalCopy, sess.UserID, now); err != nil {
 			return err

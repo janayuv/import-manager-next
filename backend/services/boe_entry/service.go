@@ -16,6 +16,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
@@ -113,12 +114,46 @@ func (s *Service) ParseBOEDocument(rawText string, imageDataURLs []string) (mode
 	return parsed, nil
 }
 
-// PreviewCalculation computes duties on demand without persisting to DB.
+// PreviewCalculation computes duties on demand without persisting to DB. When explicit RoDTEP
+// scrip entries are present, it also returns live, edit-safe per-scrip balance checks.
 func (s *Service) PreviewCalculation(params models.BOECalcParams) (models.BOECalculationResult, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
 		return models.BOECalculationResult{}, err
 	}
-	return CalculateDuties(params)
+	res, err := CalculateDuties(params)
+	if err != nil {
+		return models.BOECalculationResult{}, err
+	}
+	if s.db != nil && len(params.RoDTEPEntries) > 0 {
+		if err := s.applyScripChecks(&res, params); err != nil {
+			return models.BOECalculationResult{}, err
+		}
+	}
+	return res, nil
+}
+
+// applyScripChecks validates RoDTEP entries against the RoDTEP Scrips master and live, edit-safe balances.
+// When a saved calculation is being unlinked or switched to another BOE, the balance it already holds on
+// its previous BOE counts as available, because the save releases it in the same transaction.
+func (s *Service) applyScripChecks(res *models.BOECalculationResult, params models.BOECalcParams) error {
+	boeID := strings.TrimSpace(params.BOEID)
+	heldBOEID := boeID
+	if calcID := strings.TrimSpace(params.ID); calcID != "" {
+		var prevBOEID string
+		if err := s.db.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE id = ?`, calcID).Scan(&prevBOEID); err == nil && prevBOEID != "" {
+			heldBOEID = prevBOEID
+		}
+	}
+	checks, blocking, err := calcsync.CheckEntriesWithHeld(s.db, boeID, heldBOEID, params.RoDTEPEntries)
+	if err != nil {
+		return fmt.Errorf("validate RoDTEP scrips: %w", err)
+	}
+	res.RoDTEPScripChecks = checks
+	if len(blocking) > 0 {
+		res.HasBlockingRoDTEPOverrun = true
+		res.RoDTEPValidationErrors = append(res.RoDTEPValidationErrors, blocking...)
+	}
+	return nil
 }
 
 // LoadShipmentContext loads shipment info, saved BOE calculation if present, or invoice lines + Item Master rates.
@@ -668,6 +703,16 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, errors.New("save blocked: one or more line items have boeBcdRate > actualBcdRate")
 	}
 
+	// Blocker 1b: explicit RoDTEP scrip-part entries (per-part Gross BCD cap, master scrip, live balance)
+	if len(params.RoDTEPEntries) > 0 {
+		if err := s.applyScripChecks(&result, params); err != nil {
+			return models.BOECalculationSummary{}, err
+		}
+	}
+	if result.HasBlockingRoDTEPOverrun {
+		return models.BOECalculationSummary{}, fmt.Errorf("save blocked: %s", strings.Join(result.RoDTEPValidationErrors, "; "))
+	}
+
 	// Blocker 2: Linked BOE dutyPaid reconciliation check & 1:1 guard
 	boeID := strings.TrimSpace(params.BOEID)
 	var dutyPaid float64
@@ -751,6 +796,12 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		if qErr := tx.QueryRow(`SELECT COUNT(*) FROM boe_calculations WHERE id = ?`, calcID).Scan(&exists); qErr != nil {
 			return qErr
 		}
+		var prevBOEID string
+		if exists > 0 {
+			if qErr := tx.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE id = ?`, calcID).Scan(&prevBOEID); qErr != nil {
+				return qErr
+			}
+		}
 		if exists > 0 {
 			if _, uErr := tx.Exec(`
 				UPDATE boe_calculations
@@ -810,6 +861,20 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		curSt := strings.ToLower(strings.TrimSpace(sh.Status))
 		if curSt != "delivered" && curSt != "ready-dly" && curSt != "cancelled" && curSt != "closed" && curSt != "completed" {
 			if _, sErr := tx.Exec(`UPDATE shipments SET status = 'customs-clearance', updated_at = ? WHERE id = ? AND deleted_at IS NULL`, shipNowUTC, sh.ID); sErr != nil {
+				return sErr
+			}
+		}
+
+		// RoDTEP ledger sync: release/reverse holds on a BOE this calculation no longer points at,
+		// then reconcile the linked BOE with the saved scrip-part entries.
+		op := calcsync.Operator{UserID: sess.UserID, Name: sess.Username}
+		if prevBOEID != "" && prevBOEID != boeID {
+			if sErr := calcsync.SyncBOETx(tx, prevBOEID, op, "calculation re-linked to another BOE"); sErr != nil {
+				return sErr
+			}
+		}
+		if boeID != "" {
+			if sErr := calcsync.SyncBOETx(tx, boeID, op, "calculation saved"); sErr != nil {
 				return sErr
 			}
 		}

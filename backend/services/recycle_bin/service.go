@@ -14,6 +14,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
 
@@ -702,6 +703,11 @@ func (s *Service) RestoreDeletedRecords(tableName string, recordIDs []string) (m
 			n, _ := res.RowsAffected()
 			restored += int(n)
 		}
+		for _, id := range cleanIDs {
+			if sErr := syncRoDTEPAfterRestoreTx(tx, meta.Name, id, sess); sErr != nil {
+				return sErr
+			}
+		}
 		return s.audit.RecordTableAuditTx(tx, meta.Name, strings.Join(cleanIDs, ","), "RESTORE", sess.UserID, nil, map[string]any{"restored": restored}, nil)
 	})
 	if err != nil {
@@ -715,6 +721,26 @@ func (s *Service) RestoreDeletedRecords(tableName string, recordIDs []string) (m
 		SkippedCount:   len(cleanIDs) - restored,
 		Message:        fmt.Sprintf("Restored %d record(s) from %s.", restored, meta.Name),
 	}, nil
+}
+
+// syncRoDTEPAfterRestoreTx re-applies RoDTEP scrip reservations/debits when a BOE calculation (or its BOE)
+// comes back from the Recycle Bin. The restore fails cleanly if the scrip balance is no longer available.
+func syncRoDTEPAfterRestoreTx(tx *sql.Tx, tableName, recordID string, sess security.SessionInfo) error {
+	op := calcsync.Operator{UserID: sess.UserID, Name: sess.Username}
+	switch tableName {
+	case "boe_calculations":
+		var boeID string
+		if err := tx.QueryRow(`SELECT COALESCE(boe_id, '') FROM boe_calculations WHERE CAST(id AS TEXT) = ?`, recordID).Scan(&boeID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		return calcsync.SyncBOETx(tx, boeID, op, "calculation restored from Recycle Bin")
+	case "boe_details":
+		return calcsync.SyncBOETx(tx, recordID, op, "BOE restored from Recycle Bin")
+	}
+	return nil
 }
 
 // RestoreWithParents atomically restores soft-deleted ancestor records top-down before restoring target records.
@@ -785,6 +811,11 @@ func (s *Service) RestoreWithParents(tableName string, recordIDs []string) (mode
 			if n > 0 {
 				restoredByTable[step.TableName] += int(n)
 				totalRestored += int(n)
+			}
+		}
+		for _, step := range plan {
+			if sErr := syncRoDTEPAfterRestoreTx(tx, step.TableName, step.RecordID, sess); sErr != nil {
+				return sErr
 			}
 		}
 		return s.audit.RecordTableAuditTx(tx, meta.Name, strings.Join(cleanIDs, ","), "CASCADE_RESTORE", sess.UserID, nil, map[string]any{

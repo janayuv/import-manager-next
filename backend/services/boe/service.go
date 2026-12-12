@@ -14,9 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/janayuv/import-manager-next/backend/database/integrity"
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
@@ -216,19 +218,25 @@ func (s *Service) Update(id string, in models.BOEDetailInput) (models.BOEDetail,
 		in.OOCDate = before.OOCDate
 	}
 
-	_, err = s.db.Exec(`
-		UPDATE boe_details SET
-			be_number = ?, be_date = ?, location = ?,
-			total_assessment_value = ?, duty_amount = ?,
-			payment_date = ?, duty_paid = ?, challan_number = ?,
-			ref_id = ?, transaction_id = ?,
-			boe_stage = ?, first_copy_date = ?, final_copy_date = ?, ooc_date = ?
-		WHERE id = ? AND deleted_at IS NULL`,
-		in.BENumber, in.BEDate, in.Location, in.TotalAssessmentValue, in.DutyAmount,
-		nullStr(in.PaymentDate), in.DutyPaid, nullStr(in.ChallanNumber), nullStr(in.RefID), nullStr(in.TransactionID),
-		in.BOEStage, in.FirstCopyDate, in.FinalCopyDate, in.OOCDate,
-		cleanID,
-	)
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if _, uErr := tx.Exec(`
+			UPDATE boe_details SET
+				be_number = ?, be_date = ?, location = ?,
+				total_assessment_value = ?, duty_amount = ?,
+				payment_date = ?, duty_paid = ?, challan_number = ?,
+				ref_id = ?, transaction_id = ?,
+				boe_stage = ?, first_copy_date = ?, final_copy_date = ?, ooc_date = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			in.BENumber, in.BEDate, in.Location, in.TotalAssessmentValue, in.DutyAmount,
+			nullStr(in.PaymentDate), in.DutyPaid, nullStr(in.ChallanNumber), nullStr(in.RefID), nullStr(in.TransactionID),
+			in.BOEStage, in.FirstCopyDate, in.FinalCopyDate, in.OOCDate,
+			cleanID,
+		); uErr != nil {
+			return uErr
+		}
+		// Promote calculation-owned RoDTEP reservations to confirmed debits on FINAL_COPY / OOC / challan.
+		return calcsync.SyncBOETx(tx, cleanID, calcsync.Operator{UserID: sess.UserID, Name: sess.Username}, "BOE registry updated")
+	})
 	if err != nil {
 		return models.BOEDetail{}, fmt.Errorf("update BOE %s: %w", id, err)
 	}

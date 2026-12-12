@@ -513,7 +513,7 @@ func (r *RoDTEPRepository) GetAllocationByID(id string) (models.RoDTEPAllocation
 		       a.boe_id, a.boe_number, a.boe_date, a.boe_port_code,
 		       a.allocated_amount_paise, a.confirmed_amount_paise, a.released_amount_paise,
 		       a.status, a.operator_user_id, a.operator_name, COALESCE(a.remarks, ''),
-		       a.created_at, a.updated_at
+		       a.created_at, a.updated_at, COALESCE(a.source, 'MANUAL_DRAWER'), COALESCE(a.calc_id, '')
 		FROM rodtep_allocations a
 		JOIN rodtep_scrips s ON a.scrip_id = s.id
 		WHERE a.id = ?`, id)
@@ -524,7 +524,7 @@ func (r *RoDTEPRepository) GetAllocationByID(id string) (models.RoDTEPAllocation
 		&a.BOEID, &a.BOENumber, &a.BOEDate, &a.BOEPortCode,
 		&a.AllocatedAmountPaise, &a.ConfirmedAmountPaise, &a.ReleasedAmountPaise,
 		&a.Status, &a.OperatorUserID, &a.OperatorName, &a.Remarks,
-		&a.CreatedAt, &a.UpdatedAt,
+		&a.CreatedAt, &a.UpdatedAt, &a.Source, &a.CalcID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.RoDTEPAllocation{}, fmt.Errorf("allocation %q not found", id)
@@ -544,7 +544,7 @@ func (r *RoDTEPRepository) ListAllocationsByBOE(boeID string) ([]models.RoDTEPAl
 		       a.boe_id, a.boe_number, a.boe_date, a.boe_port_code,
 		       a.allocated_amount_paise, a.confirmed_amount_paise, a.released_amount_paise,
 		       a.status, a.operator_user_id, a.operator_name, COALESCE(a.remarks, ''),
-		       a.created_at, a.updated_at
+		       a.created_at, a.updated_at, COALESCE(a.source, 'MANUAL_DRAWER'), COALESCE(a.calc_id, '')
 		FROM rodtep_allocations a
 		JOIN rodtep_scrips s ON a.scrip_id = s.id
 		WHERE a.boe_id = ?
@@ -562,7 +562,7 @@ func (r *RoDTEPRepository) ListAllocationsByBOE(boeID string) ([]models.RoDTEPAl
 			&a.BOEID, &a.BOENumber, &a.BOEDate, &a.BOEPortCode,
 			&a.AllocatedAmountPaise, &a.ConfirmedAmountPaise, &a.ReleasedAmountPaise,
 			&a.Status, &a.OperatorUserID, &a.OperatorName, &a.Remarks,
-			&a.CreatedAt, &a.UpdatedAt,
+			&a.CreatedAt, &a.UpdatedAt, &a.Source, &a.CalcID,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan allocation: %w", err)
@@ -580,7 +580,7 @@ func (r *RoDTEPRepository) ListAllocationsByScrip(scripID string) ([]models.RoDT
 		       a.boe_id, a.boe_number, a.boe_date, a.boe_port_code,
 		       a.allocated_amount_paise, a.confirmed_amount_paise, a.released_amount_paise,
 		       a.status, a.operator_user_id, a.operator_name, COALESCE(a.remarks, ''),
-		       a.created_at, a.updated_at
+		       a.created_at, a.updated_at, COALESCE(a.source, 'MANUAL_DRAWER'), COALESCE(a.calc_id, '')
 		FROM rodtep_allocations a
 		JOIN rodtep_scrips s ON a.scrip_id = s.id
 		WHERE a.scrip_id = ?
@@ -598,7 +598,7 @@ func (r *RoDTEPRepository) ListAllocationsByScrip(scripID string) ([]models.RoDT
 			&a.BOEID, &a.BOENumber, &a.BOEDate, &a.BOEPortCode,
 			&a.AllocatedAmountPaise, &a.ConfirmedAmountPaise, &a.ReleasedAmountPaise,
 			&a.Status, &a.OperatorUserID, &a.OperatorName, &a.Remarks,
-			&a.CreatedAt, &a.UpdatedAt,
+			&a.CreatedAt, &a.UpdatedAt, &a.Source, &a.CalcID,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan allocation: %w", err)

@@ -1,6 +1,7 @@
 package boe_summary
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
 
@@ -220,8 +223,8 @@ func (s *Service) Delete(calcID string) error {
 		return errors.New("calculation ID cannot be empty")
 	}
 
-	var shipmentID, status string
-	err = s.db.QueryRow(`SELECT shipment_id, status FROM boe_calculations WHERE id = ? AND deleted_at IS NULL`, cleanID).Scan(&shipmentID, &status)
+	var shipmentID, status, linkedBOEID string
+	err = s.db.QueryRow(`SELECT shipment_id, status, COALESCE(boe_id, '') FROM boe_calculations WHERE id = ? AND deleted_at IS NULL`, cleanID).Scan(&shipmentID, &status, &linkedBOEID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("BOE calculation %q not found", cleanID)
 	}
@@ -230,13 +233,19 @@ func (s *Service) Delete(calcID string) error {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := s.db.Exec(`UPDATE boe_calculations SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL`, now, sess.UserID, cleanID)
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		res, uErr := tx.Exec(`UPDATE boe_calculations SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL`, now, sess.UserID, cleanID)
+		if uErr != nil {
+			return fmt.Errorf("soft delete BOE calculation: %w", uErr)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("BOE calculation %q not found", cleanID)
+		}
+		// Release reservations / reverse confirmed debits owned by this calculation's scrip entries.
+		return calcsync.SyncBOETx(tx, linkedBOEID, calcsync.Operator{UserID: sess.UserID, Name: sess.Username}, "calculation deleted")
+	})
 	if err != nil {
-		return fmt.Errorf("soft delete BOE calculation: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("BOE calculation %q not found", cleanID)
+		return err
 	}
 
 	// If no other active calculation exists on this shipment and shipment is customs-clearance, revert to docu-received

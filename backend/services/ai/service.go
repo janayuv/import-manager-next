@@ -1602,15 +1602,20 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 		"\"tradeAgreement\":string,\"certificateOfOriginNo\":string,\"certificateOfOriginDate\":\"YYYY-MM-DD\"," +
 		"\"items\":[{\"invoiceSrNo\":number,\"itemSrNo\":number,\"cth\":string,\"description\":string,\"partNumber\":string,\"quantity\":number,\"unit\":string,\"unitPrice\":number," +
 		"\"assessableValueInr\":number,\"bcdRate\":number,\"swsRate\":number,\"igstRate\":number,\"bcdAmountInr\":number,\"swsAmountInr\":number,\"igstAmountInr\":number,\"totalDutyInr\":number," +
-		"\"notificationNo\":string,\"notificationSrNo\":string,\"calculationMethod\":\"Standard\"|\"CEPA\"}]}]}. " +
-		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown. When challan payment is present and 19.TOT. AMOUNT includes interest, set dutyPaid to 19.TOT. AMOUNT."
+		"\"notificationNo\":string,\"notificationSrNo\":string,\"calculationMethod\":\"Standard\"|\"CEPA\"|\"Rodtep\"}]}]," +
+		"\"rodtepDebits\":[{\"invoiceSrNo\":number,\"itemSrNo\":number,\"licSrNo\":number,\"licNo\":string,\"licDate\":\"YYYY-MM-DD\",\"schemeCode\":string,\"portCode\":string," +
+		"\"debitValueInr\":number,\"quantity\":number,\"unit\":string,\"debitDutyInr\":number}]}. " +
+		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown. When challan payment is present and 19.TOT. AMOUNT includes interest, set dutyPaid to 19.TOT. AMOUNT. " +
+		"Copy every row of the F. LICENCE DETAILS table (columns 1.INVSNO 2.ITMSNO 3.LIC SLNO 4.LIC NO 5.LIC DATE 6.CODE 7.PORT 8.DEBIT VALUE 9.QTY 10.UQC 11.DEBIT DUTY) into rodtepDebits exactly, keeping 2-decimal DEBIT DUTY values and the full LIC NO; " +
+		"one scrip (LIC NO) may appear on several items and one item may have several scrips. Set calculationMethod \"Rodtep\" for items with CODE RD debits unless the item is CEPA."
 
-	userPrompt := "Extract complete BOE header, challan, per-invoice valuation (freight, misc charges, insurance, exchange rate), and Part III item duties from this Bill of Entry."
+	userPrompt := "Extract complete BOE header, challan, per-invoice valuation (freight, misc charges, insurance, exchange rate), Part III item duties, and F. LICENCE DETAILS RoDTEP scrip debits from this Bill of Entry."
 	if sanitizedText != "" {
 		userPrompt = fmt.Sprintf("Bill of Entry text:\n%s", sanitizedText)
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
+	// 8192 tokens: F. LICENCE DETAILS can add dozens of scrip-debit rows to the JSON.
+	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 8192)
 	if err != nil {
 		return models.ParsedBOEDocument{}, err
 	}
@@ -1641,6 +1646,26 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 				parsed.Invoices[i].Items[j].CalculationMethod = "Standard"
 			}
 		}
+	}
+	cleanDebits := parsed.RoDTEPDebits[:0]
+	redactedDebits := 0
+	for _, d := range parsed.RoDTEPDebits {
+		d.LicNo = strings.ToUpper(strings.TrimSpace(d.LicNo))
+		d.SchemeCode = strings.ToUpper(strings.TrimSpace(d.SchemeCode))
+		d.PortCode = strings.ToUpper(strings.TrimSpace(d.PortCode))
+		if strings.Contains(d.LicNo, "REDACTED") {
+			redactedDebits++
+			continue
+		}
+		if d.LicNo == "" || d.DebitDutyINR < 0 {
+			continue
+		}
+		cleanDebits = append(cleanDebits, d)
+	}
+	parsed.RoDTEPDebits = cleanDebits
+	if redactedDebits > 0 {
+		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf(
+			"%d RoDTEP licence row(s) were dropped because scrip numbers were masked by the AI privacy redaction setting; enter those scrip debits manually.", redactedDebits))
 	}
 
 	if rawCache, mErr := json.Marshal(parsed); mErr == nil {

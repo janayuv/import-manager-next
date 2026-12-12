@@ -15,6 +15,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/rodtep/calcsync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 )
 
@@ -299,7 +300,27 @@ func (s *Service) GetBOEEvalContext(boeID string) (models.BOEEvalContext, error)
 	if hasCalc {
 		ctxRes.CalculationResult = &calcResult
 	}
+	managed, calcID, err := calcsync.IsCalculationManaged(s.db, cleanBOEID)
+	if err != nil {
+		return models.BOEEvalContext{}, fmt.Errorf("check calculation ownership: %w", err)
+	}
+	ctxRes.ManagedByCalculation = managed
+	ctxRes.CalculationID = calcID
 	return ctxRes, nil
+}
+
+// errCalcManaged is returned when the allocation drawer tries to mutate calculation-owned RoDTEP rows.
+func errCalcManaged(boeRef string) error {
+	return fmt.Errorf("RoDTEP scrip debits for BOE %s are managed by the BOE Duty Calculation Engine; edit the scrip debit rows in the BOE calculation instead", boeRef)
+}
+
+// allocationSource returns the ownership source and BOE id of an allocation.
+func (s *Service) allocationSource(allocationID string) (source, boeID string, err error) {
+	err = s.db.QueryRow(`SELECT COALESCE(source, 'MANUAL_DRAWER'), boe_id FROM rodtep_allocations WHERE id = ?`, allocationID).Scan(&source, &boeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return source, boeID, err
 }
 
 // -------------------------------------------------------------------------
@@ -320,6 +341,11 @@ func (s *Service) AllocateScrips(boeID string, items []models.RoDTEPAllocationIt
 	}
 	if len(items) == 0 {
 		return nil, errors.New("at least one scrip allocation item is required")
+	}
+	if managed, _, mErr := calcsync.IsCalculationManaged(s.db, cleanBOEID); mErr != nil {
+		return nil, mErr
+	} else if managed {
+		return nil, errCalcManaged(cleanBOEID)
 	}
 
 	// Calculate total requested allocation
@@ -504,6 +530,11 @@ func (s *Service) ConfirmActualDebit(input models.RoDTEPAllocationConfirmInput) 
 	docRef := strings.TrimSpace(input.SupportingDocRef)
 	if icegateRef == "" && docRef == "" {
 		return models.RoDTEPDebitLedger{}, errors.New("either ICEGATE transaction reference or supporting document reference is required")
+	}
+	if src, boeRef, sErr := s.allocationSource(allocID); sErr != nil {
+		return models.RoDTEPDebitLedger{}, sErr
+	} else if src == calcsync.SourceBOECalculation {
+		return models.RoDTEPDebitLedger{}, errCalcManaged(boeRef)
 	}
 
 	var createdLedger models.RoDTEPDebitLedger
@@ -693,6 +724,11 @@ func (s *Service) CloseAllocation(allocationID string, reason string) error {
 	if cleanAllocID == "" {
 		return errors.New("allocationId is required")
 	}
+	if src, boeRef, sErr := s.allocationSource(cleanAllocID); sErr != nil {
+		return sErr
+	} else if src == calcsync.SourceBOECalculation {
+		return errCalcManaged(boeRef)
+	}
 
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
 		var scripID, boeID, boeNumber, status string
@@ -805,6 +841,14 @@ func (s *Service) ReverseDebit(input models.RoDTEPReversalInput) (models.RoDTEPD
 	revDate := strings.TrimSpace(input.ReversalDate)
 	if len(revDate) != 10 {
 		revDate = time.Now().Format("2006-01-02")
+	}
+	var origAllocID, origBOEID string
+	if qErr := s.db.QueryRow(`SELECT COALESCE(allocation_id, ''), boe_id FROM rodtep_debit_ledger WHERE id = ?`, origTxID).Scan(&origAllocID, &origBOEID); qErr == nil && origAllocID != "" {
+		if src, _, sErr := s.allocationSource(origAllocID); sErr != nil {
+			return models.RoDTEPDebitLedger{}, sErr
+		} else if src == calcsync.SourceBOECalculation {
+			return models.RoDTEPDebitLedger{}, errCalcManaged(origBOEID)
+		}
 	}
 
 	var createdReversal models.RoDTEPDebitLedger

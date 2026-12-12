@@ -76,6 +76,36 @@ type BOECalculationItemInput struct {
 	BOEIGSTRate       float64 `json:"boeIgstRate"`
 }
 
+// BOERoDTEPDebitEntry records one RoDTEP e-scrip debit against one BOE part number,
+// mirroring an ICEGATE BOE "F. LICENCE DETAILS" row with CODE = RD.
+// One scrip may debit several parts and one part may be debited by several scrips.
+type BOERoDTEPDebitEntry struct {
+	ID             string  `json:"id"`
+	ScripID        string  `json:"scripId"`
+	ScripNumber    string  `json:"scripNumber"`
+	ScripPortCode  string  `json:"scripPortCode,omitempty"`
+	LicDate        string  `json:"licDate,omitempty"`
+	ItemID         string  `json:"itemId"`
+	PartNumber     string  `json:"partNumber"`
+	DebitValueINR  float64 `json:"debitValueInr,omitempty"` // 8.DEBIT VALUE
+	DebitAmountINR float64 `json:"debitAmountInr"`          // 11.DEBIT DUTY
+	Remarks        string  `json:"remarks,omitempty"`
+}
+
+// BOERoDTEPScripCheck reports live, edit-safe balance validation for one scrip used in a BOE calculation.
+type BOERoDTEPScripCheck struct {
+	ScripID          string  `json:"scripId"`
+	ScripNumber      string  `json:"scripNumber"`
+	ScripPortCode    string  `json:"scripPortCode,omitempty"`
+	Status           string  `json:"status,omitempty"`
+	ExpiryDate       string  `json:"expiryDate,omitempty"`
+	DebitedINR       float64 `json:"debitedInr"`       // total debited by this calculation
+	AvailableINR     float64 `json:"availableInr"`     // edit-safe available (includes this BOE's own holds)
+	HeldByThisBOEINR float64 `json:"heldByThisBoeInr"` // already reserved/confirmed for this BOE
+	Blocking         bool    `json:"blocking"`
+	Message          string  `json:"message,omitempty"`
+}
+
 // BOECalcParams holds header parameters and line items for duty computation & persistence.
 type BOECalcParams struct {
 	ID                      string                    `json:"id,omitempty"`
@@ -99,7 +129,8 @@ type BOECalcParams struct {
 	InsuranceMode           string                    `json:"insuranceMode"`        // "deemed_1.125", "actual", or "included"
 	ActualInsurance         float64                   `json:"actualInsurance"`      // INR (actual policy)
 	InsuranceRate           float64                   `json:"insuranceRate"`        // % (statutory 1.125 deemed or custom)
-	RoDTEPScripBalance      float64                   `json:"rodtepScripBalance"`   // Available e-scrip in INR
+	RoDTEPScripBalance      float64                   `json:"rodtepScripBalance"`   // Available e-scrip in INR (legacy aggregate)
+	RoDTEPEntries           []BOERoDTEPDebitEntry     `json:"rodtepEntries,omitempty"`
 	CertificateOfOriginNo   string                    `json:"certificateOfOriginNo,omitempty"`
 	CertificateOfOriginDate string                    `json:"certificateOfOriginDate,omitempty"`
 	TradeAgreement          string                    `json:"tradeAgreement,omitempty"`
@@ -141,6 +172,8 @@ type BOECalcLineResult struct {
 	TotalLineDuty     float64 `json:"totalLineDuty"`     // Gross assessed line duty
 	TotalLineCashDuty float64 `json:"totalLineCashDuty"` // Net cash duty payable
 	BCDDiscrepancy    bool    `json:"bcdDiscrepancy"`
+	// RoDTEPDebitDiscrepancy is true when explicit scrip debits on this part exceed its Gross BCD.
+	RoDTEPDebitDiscrepancy bool `json:"rodtepDebitDiscrepancy,omitempty"`
 }
 
 // BOECalculationResult holds complete calculated totals and validation status flags.
@@ -171,6 +204,12 @@ type BOECalculationResult struct {
 	IncotermRule           IncotermRule        `json:"incotermRule"`
 	PayloadBytes           int                 `json:"payloadBytes"`
 	PayloadWarning         bool                `json:"payloadWarning"`
+	// HasBlockingRoDTEPOverrun blocks save when a part's scrip debits exceed its Gross BCD,
+	// a debit references an unknown part, or a scrip lacks live balance.
+	HasBlockingRoDTEPOverrun bool                  `json:"hasBlockingRodtepOverrun,omitempty"`
+	RoDTEPValidationErrors   []string              `json:"rodtepValidationErrors,omitempty"`
+	RoDTEPValidationWarnings []string              `json:"rodtepValidationWarnings,omitempty"`
+	RoDTEPScripChecks        []BOERoDTEPScripCheck `json:"rodtepScripChecks,omitempty"`
 }
 
 // BOECalculationContext preloads invoice lines and any existing saved calculation for a shipment.
@@ -183,18 +222,18 @@ type BOECalculationContext struct {
 
 // BOECalculationSummary summarizes a saved row in boe_calculations joined with boe_details.
 type BOECalculationSummary struct {
-	ID              string  `json:"id"`
-	ShipmentID      string  `json:"shipmentId"`
-	BOEID           string  `json:"boeId"`
-	BENumber        string  `json:"beNumber"`
-	BEDate          string  `json:"beDate"`
-	SupplierName    string  `json:"supplierName"`
-	InvoiceNumber   string  `json:"invoiceNumber"`
-	Status          string  `json:"status"`
+	ID               string  `json:"id"`
+	ShipmentID       string  `json:"shipmentId"`
+	BOEID            string  `json:"boeId"`
+	BENumber         string  `json:"beNumber"`
+	BEDate           string  `json:"beDate"`
+	SupplierName     string  `json:"supplierName"`
+	InvoiceNumber    string  `json:"invoiceNumber"`
+	Status           string  `json:"status"`
 	CustomsDutyTotal float64 `json:"customsDutyTotal"`
-	DutyPaid        float64 `json:"dutyPaid"`
-	AssessableTotal float64 `json:"assessableTotal"`
-	CreatedAt       string  `json:"createdAt"`
+	DutyPaid         float64 `json:"dutyPaid"`
+	AssessableTotal  float64 `json:"assessableTotal"`
+	CreatedAt        string  `json:"createdAt"`
 }
 
 // BOEOverrideImportResult holds applied item overrides plus skipped row warnings.
@@ -260,7 +299,7 @@ type ParsedBOEItem struct {
 	TotalDutyINR       float64 `json:"totalDutyInr"`
 	NotificationNo     string  `json:"notificationNo"`
 	NotificationSrNo   string  `json:"notificationSrNo"`
-	CalculationMethod  string  `json:"calculationMethod"` // Standard or CEPA
+	CalculationMethod  string  `json:"calculationMethod"` // Standard, CEPA or Rodtep
 }
 
 // ParsedBOEInvoiceSection represents one commercial invoice valuation & duty section inside an ICEGATE BOE.
@@ -283,6 +322,21 @@ type ParsedBOEInvoiceSection struct {
 	Items                   []ParsedBOEItem `json:"items"`
 }
 
+// ParsedBOELicenceDebit is one row of ICEGATE BOE "F. LICENCE DETAILS".
+type ParsedBOELicenceDebit struct {
+	InvoiceSrNo   int     `json:"invoiceSrNo"`
+	ItemSrNo      int     `json:"itemSrNo"`
+	LicSrNo       int     `json:"licSrNo"`
+	LicNo         string  `json:"licNo"`
+	LicDate       string  `json:"licDate"`
+	SchemeCode    string  `json:"schemeCode"` // e.g. "RD" (RoDTEP)
+	PortCode      string  `json:"portCode"`   // e.g. "INMAA4"
+	DebitValueINR float64 `json:"debitValueInr"`
+	Quantity      float64 `json:"quantity"`
+	Unit          string  `json:"unit"`
+	DebitDutyINR  float64 `json:"debitDutyInr"`
+}
+
 // ParsedBOEDocument represents the structured output of parsing an uploaded BOE PDF or image.
 type ParsedBOEDocument struct {
 	BeNumber             string                    `json:"beNumber"`
@@ -303,9 +357,8 @@ type ParsedBOEDocument struct {
 	DutyPaid             float64                   `json:"dutyPaid"`
 	ExchangeRates        map[string]float64        `json:"exchangeRates"`
 	Invoices             []ParsedBOEInvoiceSection `json:"invoices"`
+	RoDTEPDebits         []ParsedBOELicenceDebit   `json:"rodtepDebits,omitempty"`
 	Source               string                    `json:"source"` // "icegate_deterministic" | "ai_fallback"
 	ModelUsed            string                    `json:"modelUsed,omitempty"`
 	Warnings             []string                  `json:"warnings,omitempty"`
 }
-
-

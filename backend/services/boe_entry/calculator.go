@@ -357,8 +357,23 @@ func CalculateDuties(params models.BOECalcParams) (models.BOECalculationResult, 
 		})
 	}
 
+	var dutyEntries []duty.DutyRoDTEPEntry
+	if len(params.RoDTEPEntries) > 0 {
+		dutyEntries = make([]duty.DutyRoDTEPEntry, 0, len(params.RoDTEPEntries))
+		for _, e := range params.RoDTEPEntries {
+			dutyEntries = append(dutyEntries, duty.DutyRoDTEPEntry{
+				ScripID:        e.ScripID,
+				ScripNumber:    e.ScripNumber,
+				ItemID:         e.ItemID,
+				PartNumber:     e.PartNumber,
+				DebitAmountINR: e.DebitAmountINR,
+			})
+		}
+	}
+
 	dutyRes, err := duty.ComputeDuties(duty.DutyCalcParams{
 		LineItems:          dutyInputs,
+		RoDTEPEntries:      dutyEntries,
 		RoDTEPScripBalance: params.RoDTEPScripBalance,
 		Interest:           params.Interest,
 		RoundOffAdjustment: params.RoundOffAdjustment,
@@ -367,6 +382,9 @@ func CalculateDuties(params models.BOECalcParams) (models.BOECalculationResult, 
 		return models.BOECalculationResult{}, err
 	}
 	res.HasBlockingBCDOverride = dutyRes.HasBlockingBCDOverride
+	res.HasBlockingRoDTEPOverrun = dutyRes.HasBlockingRoDTEPOverrun
+	res.RoDTEPValidationErrors = dutyRes.RoDTEPValidationErrors
+	res.RoDTEPValidationWarnings = dutyRes.RoDTEPValidationWarnings
 
 	for i, tmp := range tempLines {
 		dl := dutyRes.Items[i]
@@ -401,6 +419,8 @@ func CalculateDuties(params models.BOECalcParams) (models.BOECalculationResult, 
 			TotalLineDuty:     dl.TotalLineDuty,
 			TotalLineCashDuty: dl.TotalLineCashDuty,
 			BCDDiscrepancy:    dl.BCDDiscrepancy,
+
+			RoDTEPDebitDiscrepancy: dl.RoDTEPDebitDiscrepancy,
 		})
 	}
 

@@ -117,6 +117,8 @@ type RoDTEPAllocation struct {
 	ReleasedAmountPaise  int64   `json:"releasedAmountPaise"`
 	OutstandingPaise     int64   `json:"outstandingPaise"` // allocated - confirmed - released
 	Status               string  `json:"status"`           // ALLOCATED, PARTIALLY_CONFIRMED, CONFIRMED, CANCELLED, CLOSED
+	Source               string  `json:"source,omitempty"` // MANUAL_DRAWER or BOE_CALCULATION
+	CalcID               string  `json:"calcId,omitempty"` // boe_calculations.id when Source = BOE_CALCULATION
 	OperatorUserID       string  `json:"operatorUserId"`
 	OperatorName         string  `json:"operatorName"`
 	Remarks              string  `json:"remarks"`
@@ -280,4 +282,8 @@ type BOEEvalContext struct {
 	EligibleUnpaidBCDINR  float64              `json:"eligibleUnpaidBcdInr"`
 	AvailableScrips       []RoDTEPScrip        `json:"availableScrips"`
 	ActiveAllocations     []RoDTEPAllocation   `json:"activeAllocations"`
+	// ManagedByCalculation is true when RoDTEP debits for this BOE are owned by the BOE Duty
+	// Calculation Engine (scrip-part entries); the allocation drawer is then read-only.
+	ManagedByCalculation bool   `json:"managedByCalculation,omitempty"`
+	CalculationID        string `json:"calculationId,omitempty"`
 }

@@ -38,6 +38,11 @@ var (
 	reTrailingPartCode = regexp.MustCompile(`(?:^|[-_\s(/])([A-Z0-9]{5,18})\)?\s*$`)
 	reAnyPartCode      = regexp.MustCompile(`\b([A-Z0-9][A-Z0-9_-]{4,18})\b`)
 	reHasDigit         = regexp.MustCompile(`[0-9]`)
+	// F. LICENCE DETAILS row: 1.INVSNO 2.ITMSNO 3.LIC SLNO 4.LIC NO 5.LIC DATE 6.CODE 7.PORT
+	// 8.DEBIT VALUE [9.QTY] [10.UQC] 11.DEBIT DUTY (QTY/UQC are often blank for RoDTEP scrips).
+	reLicenceRow    = regexp.MustCompile(`^\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+([A-Z0-9][A-Z0-9/-]{5,23})\s+(\d{1,2}[-/](?:[A-Z]{3}|\d{1,2})[-/]\d{2,4}|\d{4}-\d{2}-\d{2})\s+([A-Z]{2,6})\s+(IN[A-Z0-9]{4})\s+([0-9][0-9,]*(?:\.\d+)?)(?:\s+([0-9][0-9,]*(?:\.\d+)?))?(?:\s+([A-Z]{2,5}))?\s+([0-9][0-9,]*(?:\.\d+)?)\s*$`)
+	reSectionLetter = regexp.MustCompile(`^[A-Z]\.\s+[A-Z]`)
+	rePartBanner    = regexp.MustCompile(`(?i)^PART\s*-\s*([IVX]+)\b`)
 )
 
 var monthMap = map[string]string{
@@ -180,6 +185,9 @@ func ParseICEGATEBOEText(rawText string) models.ParsedBOEDocument {
 
 	// 7. Part IV COO details & trade agreement
 	parsePartIVCOO(lines, invMap)
+
+	// 8. F. LICENCE DETAILS (RoDTEP / duty-credit scrip debits per invoice item)
+	parseLicenceDetails(lines, &doc, invMap)
 
 	// Assign exchange rates onto each invoice section and finalize ordered slice
 	srNos := make([]int, 0, len(invMap))
@@ -615,6 +623,85 @@ func parsePartIIIItems(
 	}
 
 	_ = invMap
+}
+
+// parseLicenceDetails extracts every row of the ICEGATE "F. LICENCE DETAILS" table, continuing across
+// page breaks (page chrome and repeated column headers are skipped) until the next section letter,
+// a different PART, or the declaration. Items with CODE = RD debits are marked "Rodtep" unless CEPA.
+func parseLicenceDetails(lines []string, doc *models.ParsedBOEDocument, invMap map[int]*models.ParsedBOEInvoiceSection) {
+	inSection := false
+	currentPart := ""
+	sectionPart := ""
+	for _, raw := range lines {
+		trim := strings.TrimSpace(raw)
+		if trim == "" {
+			continue
+		}
+		upper := strings.ToUpper(trim)
+		if m := rePartBanner.FindStringSubmatch(upper); len(m) == 2 {
+			currentPart = m[1]
+		}
+
+		if strings.Contains(upper, "LICENCE DETAILS") || strings.Contains(upper, "LICENSE DETAILS") ||
+			(strings.Contains(upper, "INVSNO") && strings.Contains(upper, "LIC NO")) {
+			if !inSection {
+				sectionPart = currentPart
+			}
+			inSection = true
+			continue
+		}
+		if !inSection {
+			continue
+		}
+
+		// End of section: next lettered section, a different PART, or the declaration.
+		if rePartBanner.MatchString(upper) {
+			if currentPart != sectionPart {
+				inSection = false
+			}
+			continue // same PART banner repeated on a new page
+		}
+		if strings.HasPrefix(upper, "DECLARATION") || reSectionLetter.MatchString(upper) {
+			inSection = false
+			continue
+		}
+		if isBOEPageChrome(upper) || strings.Contains(upper, "VERIFY USING") ||
+			strings.Contains(upper, "DEBIT DUTY") || strings.Contains(upper, "LIC SLNO") {
+			continue
+		}
+
+		m := reLicenceRow.FindStringSubmatch(upper)
+		if len(m) != 12 {
+			continue
+		}
+		invSr, _ := strconv.Atoi(m[1])
+		itemSr, _ := strconv.Atoi(m[2])
+		licSr, _ := strconv.Atoi(m[3])
+		debit := models.ParsedBOELicenceDebit{
+			InvoiceSrNo:   invSr,
+			ItemSrNo:      itemSr,
+			LicSrNo:       licSr,
+			LicNo:         m[4],
+			LicDate:       normalizeBOEDate(m[5]),
+			SchemeCode:    m[6],
+			PortCode:      m[7],
+			DebitValueINR: parseCleanFloat(m[8]),
+			Quantity:      parseCleanFloat(m[9]),
+			Unit:          m[10],
+			DebitDutyINR:  parseCleanFloat(m[11]),
+		}
+		doc.RoDTEPDebits = append(doc.RoDTEPDebits, debit)
+
+		if debit.SchemeCode == "RD" {
+			if sec, ok := invMap[invSr]; ok {
+				for i := range sec.Items {
+					if sec.Items[i].ItemSrNo == itemSr && sec.Items[i].CalculationMethod != "CEPA" {
+						sec.Items[i].CalculationMethod = "Rodtep"
+					}
+				}
+			}
+		}
+	}
 }
 
 func isBOEPageChrome(upper string) bool {
