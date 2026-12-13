@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to **Import Manager** are documented in this file.
+
+## [2.13.0] - 2026-12-13
+
+### Security & Data Protection
+- **Encryption Key Safety (`GetOrCreateDatabaseKey`)**: Prevented new database key generation when an existing `import_manager.db` file is present on disk and the Windows Credential Manager entry is missing or empty (`ErrDatabaseKeyMissing`), surfacing clear recovery instructions (`IMPORT_MANAGER_DB_KEY`, Credential Manager restore, or `.imbk2` + `ImportIMKey` restore).
+- **Audit Log Secret Masking**: Strengthened `audit.Service` masking across write and query paths (`audit_logs` and `user_activity_audit_logs`) to redact nested arrays/JSON strings, context-sensitive `app_settings` / `users` rows, password hashes (`$argon2*`, `$2a$/$2b$/$2y$`), TOTP secrets (`otpauth://`, `totpSecret`, `recoveryCodes`), API keys, and OAuth/Bearer tokens; added matching client-side masking in **Audit Trail** and **User Activity** views (`maskAuditSnapshot`).
+- **Database Table Browser (`BrowseTable` & `UpdateTableCell`) Hardening**:
+  - Masked protected `app_settings` rows (`auth.*`, `hard_delete_pin`, and sensitive secret/token/hash keys) and `users.password_hash` as `[REDACTED]` in `BrowseTable`, and excluded those fields from `Search` `LIKE` predicates.
+  - Blocked server-side `UpdateTableCell` mutations on protected `app_settings` rows and `users`.
+  - Fixed `browseAllowlist` typo `"audit_log"` -> `"audit_logs"` with read-time JSON secret redaction applied and accurate Overview table counts.
+- **Dev CDP & Live-Audit Isolation**: Gated WebView2 remote debugging (`dev_windows_dev.go`) behind `!production` + explicit `IMPORT_MANAGER_CDP_PORT` bound strictly to `127.0.0.1`; disabled remote debugging in `-tags production` (`dev_windows_prod.go`).
+
+### Bug Fixes
+- **Dashboard `"Monthly Import & Customs Duty Trends"` Chart**: Rendered `<Area>` series as direct children of `<AreaChart>` (removing `<React.Fragment>` wrapper and enabling `isAnimationActive={false}`) so both area series and Y-axis domain ticks display reliably with live data.
+- **Shipment Wizard OOC / Delivery Date Overwrite Fix**: Keyed `StepBoeFinalCopyPanel` (`initialFinalCopySyncKey`) and `StepDeliveryWarehousePanel` (`prevDeliveryDateRef` / `prevWarehouseNameRef`) effect sync checks so unsaved user edits to OOC date, delivery date, or warehouse name are not overwritten on unrelated state updates.
+- **Database Console Lazy Google Drive Listing & Route Error Toasts**: Stopped calling `google_drive.ListBackups` automatically on Database page mount; now lists Drive backups only when Drive is configured/connected and the user opens **Backups & Drive** or clicks Refresh, displaying offline/API failures inline inside the Drive section (`role="alert"`) rather than a sticky toast. Dismissed active `error` toasts automatically upon route navigation (`RouteToastCleanup`).
+- **Cold-Import Export Test Timeout**: Lazy-loaded heavy `exceljs` imports so export modules and insurance declaration tests initialize without cold-import timeouts.
+
+### Formatting, Localization & Layout
+- **INR vs. Foreign Currency Grouping**: Restricted Indian lakh/crore (`en-IN`) grouping strictly to `INR`/`₹` across shared formatters and tables; formatted foreign currencies (`USD`, `EUR`, `KRW`, etc.) consistently with international (`en-US`) grouping.
+- **Compact Landed Cost & CEPA KPIs**: Used compact Cr/L formatting with full precision tooltips and non-truncating layouts on Landed Cost and CEPA Savings summary cards.
+- **IST Dates & Date-Only Timezone Safety**: Standardized timestamp display across Audit Trail, User Activity, Expenses, Expense Reports, and Shipments to `Asia/Kolkata` (IST) using the configured Date Display Format, while keeping date-only strings immune to UTC day-shift offsets.
+- **Layout & Accessibility Polish**:
+  - Replaced `Actions` header text-sniffing with an explicit `<TableHead stickyActions>` prop across all 26 row-action tables cleanly inside scrollable wrappers.
+  - Fixed sidebar footer `Updates` overflow, status bar `Shortcuts (?)` scrollbar clipping (`scrollbar-gutter: stable`), BOE Entry `CBIC Statutory`/`Sync CBIC` collision with `Freight (INR)`, Gmail Agent Review Queue tab spacing, Shipment Wizard 7-card `"Pending"` badge truncation, Transit Shipments 6th KPI & `Remarks` wrapping, Dashboard `"Top Suppliers"` angled X-axis label collision, and Activity Log / User Activity expandable JSON rows.
+- **Per-Module Pagination**: Added paginated views backed by **Settings -> Rows Per Page** (`useModuleSettings`) for **Expense Reports** (`expenseReports`) and **Operations Center** exception queues (`operationsCenter`).
+
+### Testing & Audit Tooling
+- Expanded `npm run audit:ui` across `1344x801`, `1366x768`, and `1920x1080` in both light and dark modes with crore/KRW/long-name realistic fixtures.
+- Added isolated read-only and copy-writable audit runner `scripts/live-audit.ps1` (`IMPORT_MANAGER_DATA_DIR`, `IMPORT_MANAGER_DISABLE_SCHEDULER`, `IMPORT_MANAGER_DISABLE_MOBILE_SYNC`, `IMPORT_MANAGER_READ_ONLY` allow-list guard, `-CdpPort`, `-AllowWrites`).
