@@ -41,6 +41,8 @@ export function ExpensePasteLinesDialog({
   setPasteText,
   onApplyPaste,
 }: PasteLinesDialogProps) {
+  const billFileId = React.useId();
+  const pasteTextareaId = React.useId();
   const [aiParsing, setAiParsing] = React.useState(false);
   const [aiNote, setAiNote] = React.useState<string | null>(null);
   const [imageDataUrls, setImageDataUrls] = React.useState<string[]>([]);
@@ -113,9 +115,11 @@ export function ExpensePasteLinesDialog({
         </DialogHeader>
         <div className="flex flex-wrap items-center gap-2">
           <input
+            id={billFileId}
             ref={billFileRef}
             type="file"
             accept=".pdf,image/png,image/jpeg,image/webp"
+            aria-label="Upload bill PDF or image"
             className="hidden"
             onChange={(e) => void handleBillFileChange(e)}
           />
@@ -148,7 +152,9 @@ export function ExpensePasteLinesDialog({
           )}
         </div>
         <Textarea
+          id={pasteTextareaId}
           rows={7}
+          aria-label="Expense lines text"
           className="font-mono text-xs"
           placeholder={"Customs Clearance\t15000\tBOE processing\nTransport Charges\t6250\tLocal cartage"}
           value={pasteText}
@@ -204,6 +210,7 @@ export function ExpenseBulkImportDialog({
   shipments,
   onCompleted,
 }: BulkExpenseImportDialogProps) {
+  const targetShipmentId = React.useId();
   return (
     <CsvImportDialog
       open={open}
@@ -226,7 +233,7 @@ export function ExpenseBulkImportDialog({
       onCompleted={onCompleted}
     >
       <div className="space-y-1.5 rounded-lg border border-border/80 bg-muted/40 p-3">
-        <Label className="text-xs font-semibold flex items-center justify-between">
+        <Label htmlFor={targetShipmentId} className="text-xs font-semibold flex items-center justify-between">
           <span>Target Shipment for Uploaded Expenses</span>
           {bulkShipmentId && bulkShipmentId !== '__MULTIPLE__' ? (
             <span className="text-[11px] font-normal text-muted-foreground">
@@ -241,7 +248,7 @@ export function ExpenseBulkImportDialog({
           )}
         </Label>
         <Select value={bulkShipmentId} onValueChange={setBulkShipmentId}>
-          <SelectTrigger className="w-full bg-background h-9 text-xs">
+          <SelectTrigger id={targetShipmentId} className="w-full bg-background h-9 text-xs">
             <SelectValue placeholder="Select target shipment or choose Multi-Shipment..." />
           </SelectTrigger>
           <SelectContent>

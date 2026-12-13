@@ -567,6 +567,7 @@ export function InvoicesPage() {
             <div className="relative w-64">
               <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
               <Input
+                aria-label="Search invoices"
                 className="pl-8"
                 placeholder="Search invoice, shipment, supplier..."
                 value={search}

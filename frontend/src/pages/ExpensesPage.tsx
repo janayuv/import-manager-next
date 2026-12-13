@@ -2779,6 +2779,7 @@ export function ExpensesPage() {
               <div className="relative w-72">
                 <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search expense invoices"
                   className="pl-8"
                   placeholder="Search provider, invoice no..."
                   value={search}
@@ -2789,7 +2790,7 @@ export function ExpensesPage() {
                 value={shipmentFilter || 'all'}
                 onValueChange={(v) => setShipmentFilter(v === 'all' ? '' : v)}
               >
-                <SelectTrigger className="w-64">
+                <SelectTrigger aria-label="Filter by shipment" className="w-64">
                   <SelectValue placeholder="All shipments" />
                 </SelectTrigger>
                 <SelectContent>

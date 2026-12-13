@@ -290,6 +290,7 @@ export function ReconciledBOEPage() {
           <div className="relative w-72">
             <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
             <Input
+              aria-label="Search reconciled BOEs"
               className="pl-8"
               placeholder="Search invoice, BE no, supplier..."
               value={search}

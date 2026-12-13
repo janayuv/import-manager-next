@@ -41,4 +41,18 @@ func TestLoadConfigRecoveryFlags(t *testing.T) {
 	if !cfgEnv.RecoveryMode {
 		t.Fatalf("expected RecoveryMode=true with IMPORT_MANAGER_RECOVERY=1")
 	}
+
+	if cfgEnv.DisableScheduler || cfgEnv.DisableMobileSync || cfgEnv.ReadOnlyGuard {
+		t.Fatalf("expected DisableScheduler=false, DisableMobileSync=false, and ReadOnlyGuard=false by default")
+	}
+	t.Setenv("IMPORT_MANAGER_DISABLE_SCHEDULER", "1")
+	t.Setenv("IMPORT_MANAGER_DISABLE_MOBILE_SYNC", "1")
+	t.Setenv("IMPORT_MANAGER_READ_ONLY", "1")
+	cfgDev, err := config.Load(nil, tmp)
+	if err != nil {
+		t.Fatalf("config.Load(dev flags) failed: %v", err)
+	}
+	if !cfgDev.DisableScheduler || !cfgDev.DisableMobileSync || !cfgDev.ReadOnlyGuard {
+		t.Fatalf("expected DisableScheduler=true, DisableMobileSync=true, and ReadOnlyGuard=true, got %+v", cfgDev)
+	}
 }

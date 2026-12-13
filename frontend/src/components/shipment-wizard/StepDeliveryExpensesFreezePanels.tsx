@@ -101,11 +101,13 @@ export function StepDeliveryWarehousePanel({
 
   const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
   const firstWhInit = state.containers.find((c) => c.warehouseName);
+  const serverDeliveryDate = state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || '';
+  const serverWarehouseName = firstWhInit?.warehouseName || '';
   const [dateOfDelivery, setDateOfDelivery] = React.useState(
-    () => state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || todayIso,
+    () => serverDeliveryDate || todayIso,
   );
   const [warehouseName, setWarehouseName] = React.useState(
-    () => firstWhInit?.warehouseName || 'Main CFS Warehouse',
+    () => serverWarehouseName || 'Main CFS Warehouse',
   );
   const [gateInDate, setGateInDate] = React.useState(() => firstWhInit?.gateInDate || todayIso);
   const [gateOutDate, setGateOutDate] = React.useState(() => firstWhInit?.gateOutDate || todayIso);
@@ -125,18 +127,21 @@ export function StepDeliveryWarehousePanel({
   const [saving, setSaving] = React.useState(false);
 
   const prevShipmentIdRef = React.useRef<string>(state.shipment.id);
+  const prevDeliveryDateRef = React.useRef<string>(serverDeliveryDate);
+  const prevWarehouseNameRef = React.useRef<string>(serverWarehouseName);
 
   React.useEffect(() => {
-    const firstWh = state.containers.find((c) => c.warehouseName);
     if (prevShipmentIdRef.current !== state.shipment.id) {
       prevShipmentIdRef.current = state.shipment.id;
+      prevDeliveryDateRef.current = serverDeliveryDate;
+      prevWarehouseNameRef.current = serverWarehouseName;
       setMode(hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER');
-      setDateOfDelivery(state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || todayIso);
-      setWarehouseName(firstWh?.warehouseName || 'Main CFS Warehouse');
-      setGateInDate(firstWh?.gateInDate || todayIso);
-      setGateOutDate(firstWh?.gateOutDate || todayIso);
-      setFreeDaysAllowed(firstWh ? String(firstWh.freeDaysAllowed ?? 7) : '7');
-      setStorageRatePerDay(firstWh ? String(firstWh.storageRatePerDay ?? 500) : '500');
+      setDateOfDelivery(serverDeliveryDate || todayIso);
+      setWarehouseName(serverWarehouseName || 'Main CFS Warehouse');
+      setGateInDate(firstWhInit?.gateInDate || todayIso);
+      setGateOutDate(firstWhInit?.gateOutDate || todayIso);
+      setFreeDaysAllowed(firstWhInit ? String(firstWhInit.freeDaysAllowed ?? 7) : '7');
+      setStorageRatePerDay(firstWhInit ? String(firstWhInit.storageRatePerDay ?? 500) : '500');
       setTransporterName('');
       setVehicleNumber('');
       setLrNumber('');
@@ -145,13 +150,27 @@ export function StepDeliveryWarehousePanel({
       return;
     }
 
-    if (state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate) {
-      setDateOfDelivery(state.shipment.dateOfDelivery || state.shipment.factoryDeliveryDate || '');
+    if (prevDeliveryDateRef.current !== serverDeliveryDate) {
+      prevDeliveryDateRef.current = serverDeliveryDate;
+      if (serverDeliveryDate) {
+        setDateOfDelivery(serverDeliveryDate);
+      }
     }
-    if (firstWh?.warehouseName) {
-      setWarehouseName(firstWh.warehouseName);
+    if (prevWarehouseNameRef.current !== serverWarehouseName) {
+      prevWarehouseNameRef.current = serverWarehouseName;
+      if (serverWarehouseName) {
+        setWarehouseName(serverWarehouseName);
+      }
     }
-  }, [state, hasInWarehouse, todayIso]);
+  }, [
+    state.shipment.id,
+    state.shipment.emptyReturnDate,
+    serverDeliveryDate,
+    serverWarehouseName,
+    firstWhInit,
+    hasInWarehouse,
+    todayIso,
+  ]);
 
   React.useEffect(() => {
     if (!hasInWarehouse) {

@@ -35,6 +35,7 @@ export function ManageServiceProvidersDialog({
   onSelect,
   selectedId,
 }: ManageServiceProvidersDialogProps) {
+  const baseId = React.useId();
   const [search, setSearch] = React.useState('');
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
@@ -185,11 +186,11 @@ export function ManageServiceProvidersDialog({
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="sp-manage-name" className="text-xs">
+              <Label htmlFor={`${baseId}-name`} className="text-xs">
                 Provider Name *
               </Label>
               <Input
-                id="sp-manage-name"
+                id={`${baseId}-name`}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. DHL Global Forwarding / Apollo Logistics"
@@ -197,11 +198,11 @@ export function ManageServiceProvidersDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="sp-manage-gstin" className="text-xs">
+              <Label htmlFor={`${baseId}-gstin`} className="text-xs">
                 GSTIN
               </Label>
               <Input
-                id="sp-manage-gstin"
+                id={`${baseId}-gstin`}
                 value={gstin}
                 onChange={(e) => setGstin(e.target.value)}
                 placeholder="15-digit GSTIN"
@@ -213,11 +214,11 @@ export function ManageServiceProvidersDialog({
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="space-y-1">
-              <Label htmlFor="sp-manage-state" className="text-xs">
+              <Label htmlFor={`${baseId}-state`} className="text-xs">
                 State
               </Label>
               <Input
-                id="sp-manage-state"
+                id={`${baseId}-state`}
                 value={state}
                 onChange={(e) => setState(e.target.value)}
                 placeholder="e.g. Maharashtra"
@@ -225,11 +226,11 @@ export function ManageServiceProvidersDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="sp-manage-contact" className="text-xs">
+              <Label htmlFor={`${baseId}-contact`} className="text-xs">
                 Contact Person
               </Label>
               <Input
-                id="sp-manage-contact"
+                id={`${baseId}-contact`}
                 value={contactPerson}
                 onChange={(e) => setContactPerson(e.target.value)}
                 placeholder="Contact name"
@@ -237,11 +238,11 @@ export function ManageServiceProvidersDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="sp-manage-phone" className="text-xs">
+              <Label htmlFor={`${baseId}-phone`} className="text-xs">
                 Phone
               </Label>
               <Input
-                id="sp-manage-phone"
+                id={`${baseId}-phone`}
                 value={contactPhone}
                 onChange={(e) => setContactPhone(e.target.value)}
                 placeholder="Phone number"
@@ -253,7 +254,8 @@ export function ManageServiceProvidersDialog({
           <div className="flex items-center justify-between pt-1">
             <div className="flex-1 mr-2">
               <Input
-                id="sp-manage-email"
+                id={`${baseId}-email`}
+                aria-label="Contact Email (optional)"
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
                 placeholder="Contact Email (optional)"
@@ -286,6 +288,7 @@ export function ManageServiceProvidersDialog({
             <div className="relative w-56">
               <Search className="absolute top-2 left-2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
+                aria-label="Filter service providers"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter providers..."

@@ -226,3 +226,10 @@ func (s *Scheduler) Stop() {
 		s.wg.Wait()
 	}
 }
+
+// IsRunning reports whether the background scheduler goroutine is currently active.
+func (s *Scheduler) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}

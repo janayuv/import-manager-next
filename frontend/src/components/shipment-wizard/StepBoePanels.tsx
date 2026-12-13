@@ -485,24 +485,27 @@ export function StepBoeFinalCopyPanel({
   onStateUpdated,
   onRefreshState,
 }: StepBoePanelProps) {
-  const [oocDate, setOocDate] = React.useState('');
+  const initialFinalCopySyncKey = [
+    state.shipment.id,
+    state.boe?.boeId ?? '',
+    state.boe?.oocDate ?? '',
+    state.shipment.customsOocDate ?? '',
+  ].join('|');
+  const initialOocDate =
+    state.boe?.oocDate || state.shipment.customsOocDate || state.boe?.finalCopyDate || '';
+
+  const [oocDate, setOocDate] = React.useState(initialOocDate);
   const [savingFinal, setSavingFinal] = React.useState(false);
 
   const [uploadingFinal, setUploadingFinal] = React.useState(false);
-  const prevFinalCopySyncKeyRef = React.useRef<string | null>(null);
+  const prevFinalCopySyncKeyRef = React.useRef<string>(initialFinalCopySyncKey);
 
   React.useEffect(() => {
-    const finalCopySyncKey = [
-      state.shipment.id,
-      state.boe?.boeId ?? '',
-      state.boe?.oocDate ?? '',
-      state.shipment.customsOocDate ?? '',
-    ].join('|');
-    if (prevFinalCopySyncKeyRef.current !== finalCopySyncKey) {
-      prevFinalCopySyncKeyRef.current = finalCopySyncKey;
-      setOocDate(state.boe?.oocDate || state.shipment.customsOocDate || state.boe?.finalCopyDate || '');
+    if (prevFinalCopySyncKeyRef.current !== initialFinalCopySyncKey) {
+      prevFinalCopySyncKeyRef.current = initialFinalCopySyncKey;
+      setOocDate(initialOocDate);
     }
-  }, [state]);
+  }, [initialFinalCopySyncKey, initialOocDate]);
 
   const linkedBoeId = state.boe?.boeId || state.shipment.boeId || '';
   const hasLinkedBoe = Boolean(linkedBoeId);

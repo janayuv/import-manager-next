@@ -297,6 +297,7 @@ export function LinkedBoeSelector({
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground pointer-events-none" />
             <Input
               ref={searchInputRef}
+              aria-label="Search BOE records"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search BE number, date (YYYY-MM-DD), duty INR, challan..."

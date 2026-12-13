@@ -445,9 +445,9 @@ export function CBICRatesPage() {
         <CardContent>
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-36">
-              <Label className="text-xs">Currency</Label>
+              <Label htmlFor="cbic-lookup-currency" className="text-xs">Currency</Label>
               <Select value={lookupCurrency} onValueChange={setLookupCurrency}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger id="cbic-lookup-currency" className="h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -460,8 +460,9 @@ export function CBICRatesPage() {
               </Select>
             </div>
             <div className="w-44">
-              <Label className="text-xs">Valuation Date</Label>
+              <Label htmlFor="cbic-lookup-date" className="text-xs">Valuation Date</Label>
               <Input
+                id="cbic-lookup-date"
                 type="date"
                 className="h-8 text-xs"
                 value={lookupDate}
@@ -492,7 +493,7 @@ export function CBICRatesPage() {
             <div className="flex items-center gap-2">
               <Filter className="h-4 w-4 text-muted-foreground" />
               <Select value={currencyFilter} onValueChange={setCurrencyFilter}>
-                <SelectTrigger className="h-8 w-36 text-xs">
+                <SelectTrigger aria-label="Filter by currency" className="h-8 w-36 text-xs">
                   <SelectValue placeholder="All Currencies" />
                 </SelectTrigger>
                 <SelectContent>
@@ -509,6 +510,7 @@ export function CBICRatesPage() {
             <div className="relative w-64">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <Input
+                aria-label="Search CBIC rates"
                 placeholder="Search notification, currency or source..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -585,6 +587,8 @@ export function CBICRatesPage() {
                         variant="ghost"
                         className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive"
                         onClick={() => setDeleteTarget(r)}
+                        aria-label={`Delete CBIC rate for ${r.currencyCode} (${r.effectiveFrom})`}
+                        title={`Delete ${r.currencyCode} (${r.effectiveFrom})`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -781,6 +785,7 @@ export function CBICRatesPage() {
                             size="sm"
                             className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive"
                             onClick={() => handleRemovePreviewRate(idx)}
+                            aria-label={`Remove preview row ${r.currencyCode || idx + 1}`}
                             title="Remove row"
                           >
                             <Trash2 className="h-3 w-3" />

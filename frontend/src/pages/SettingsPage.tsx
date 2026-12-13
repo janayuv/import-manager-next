@@ -545,12 +545,12 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <Label>Date Display Format</Label>
+              <Label htmlFor="settings-date-format">Date Display Format</Label>
               <Select
                 value={profile.dateFormat}
                 onValueChange={(v) => setProfile({ ...profile, dateFormat: v })}
               >
-                <SelectTrigger>
+                <SelectTrigger id="settings-date-format">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -562,12 +562,12 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <Label>Number Grouping</Label>
+              <Label htmlFor="settings-number-format">Number Grouping</Label>
               <Select
                 value={profile.numberFormat}
                 onValueChange={(v) => setProfile({ ...profile, numberFormat: v })}
               >
-                <SelectTrigger>
+                <SelectTrigger id="settings-number-format">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -600,9 +600,9 @@ export function SettingsPage() {
         <CardContent className="space-y-4">
           <div className="grid gap-4 md:grid-cols-3">
             <div className="space-y-1">
-              <Label>Module</Label>
+              <Label htmlFor="settings-module-select">Module</Label>
               <Select value={selectedModule} onValueChange={setSelectedModule}>
-                <SelectTrigger>
+                <SelectTrigger id="settings-module-select">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -616,8 +616,9 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <Label>Rows Per Page (5–200)</Label>
+              <Label htmlFor="settings-rows-per-page">Rows Per Page (5–200)</Label>
               <Input
+                id="settings-rows-per-page"
                 type="number"
                 min={5}
                 max={200}

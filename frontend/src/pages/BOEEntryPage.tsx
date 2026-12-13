@@ -557,7 +557,7 @@ export function BOEEntryPage() {
           <div className="grid gap-4 md:grid-cols-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <Label>Shipment *</Label>
+                <Label htmlFor="boe-entry-shipment">Shipment *</Label>
                 <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -569,7 +569,7 @@ export function BOEEntryPage() {
                 </label>
               </div>
               <Select value={selectedShipmentId} onValueChange={setSelectedShipmentId}>
-                <SelectTrigger>
+                <SelectTrigger id="boe-entry-shipment">
                   <SelectValue placeholder={shipments.length === 0 ? 'No pending shipments' : 'Choose shipment'} />
                 </SelectTrigger>
                 <SelectContent>
@@ -633,7 +633,11 @@ export function BOEEntryPage() {
               <div className="grid gap-4 md:grid-cols-6">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <Label htmlFor="exRate">Exchange Rate (INR per {params.invoiceCurrency})</Label>
+                    <Label htmlFor="exRate">
+                      {params.invoiceCurrency?.trim()
+                        ? `Exchange Rate (INR per ${params.invoiceCurrency.trim()})`
+                        : 'Exchange Rate (INR)'}
+                    </Label>
                     <div className="flex items-center gap-1">
                       {params.cbicNotificationNumber && (
                         <Badge
@@ -650,7 +654,9 @@ export function BOEEntryPage() {
                         size="sm"
                         className="h-5 px-1 text-[10px] text-muted-foreground hover:text-primary"
                         onClick={() => void syncCbicRate(linkedBoe?.beDate)}
-                        title={`Sync CBIC statutory exchange rate for ${params.invoiceCurrency} on BOE date (${linkedBoe?.beDate || 'today'})`}
+                        title={`Sync CBIC statutory exchange rate${
+                          params.invoiceCurrency?.trim() ? ` for ${params.invoiceCurrency.trim()}` : ''
+                        } on BOE date (${linkedBoe?.beDate || 'today'})`}
                       >
                         <RefreshCw className="h-3 w-3 mr-0.5" />
                         Sync CBIC
@@ -799,12 +805,12 @@ export function BOEEntryPage() {
               {/* Incoterm & Statutory Insurance Rules Bar */}
               <div className="grid gap-4 rounded-lg border border-border/40 bg-muted/20 p-3 md:grid-cols-4">
                 <div className="space-y-1">
-                  <Label className="text-xs font-semibold">Incoterm (Incoterms 2020)</Label>
+                  <Label htmlFor="boe-entry-incoterm" className="text-xs font-semibold">Incoterm (Incoterms 2020)</Label>
                   <Select
                     value={params.incoterm || 'CIF'}
                     onValueChange={(val) => void recompute({ ...params, incoterm: val })}
                   >
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger id="boe-entry-incoterm" className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -853,7 +859,7 @@ export function BOEEntryPage() {
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold">Insurance Basis (Rule 10(2))</Label>
+                    <Label htmlFor="boe-entry-insurance-basis" className="text-xs font-semibold">Insurance Basis (Rule 10(2))</Label>
                     <button
                       type="button"
                       onClick={() => setOptionEditor({ table: 'insurance_rates', title: 'Manage Insurance Rates' })}
@@ -882,7 +888,11 @@ export function BOEEntryPage() {
                       }
                     }}
                   >
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger
+                      id="boe-entry-insurance-basis"
+                      aria-label="Insurance Basis (Rule 10(2))"
+                      className="h-8 text-xs"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1096,12 +1106,12 @@ export function BOEEntryPage() {
                   </div>
                   <div className="grid gap-3 md:grid-cols-3">
                     <div className="space-y-1">
-                      <Label className="text-[11px]">Trade Agreement</Label>
+                      <Label htmlFor="boe-entry-trade-agreement" className="text-[11px]">Trade Agreement</Label>
                       <Select
                         value={params.tradeAgreement || TRADE_AGREEMENTS[0]}
                         onValueChange={(val) => void recompute({ ...params, tradeAgreement: val })}
                       >
-                        <SelectTrigger className="h-8 text-xs">
+                        <SelectTrigger id="boe-entry-trade-agreement" className="h-8 text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1392,7 +1402,7 @@ export function BOEEntryPage() {
                               void recompute({ ...params, lineItems: updated });
                             }}
                           >
-                            <SelectTrigger>
+                            <SelectTrigger aria-label={`Duty calculation method for ${ln.partNumber || `line ${originalIndex + 1}`}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1475,6 +1485,7 @@ export function BOEEntryPage() {
             ref={overrideFileInputRef}
             type="file"
             accept=".csv,.tsv,.txt"
+            aria-label="Upload BOE rate override CSV or TSV file"
             className="hidden"
             onChange={handleOverrideFileChange}
           />
@@ -1522,6 +1533,7 @@ export function BOEEntryPage() {
 
           <Textarea
             rows={8}
+            aria-label="BOE rate override CSV or tab-separated data"
             className="font-mono text-xs"
             placeholder={
               '56132711\tStandard\t15\t10\t18\n56277372\tStandard\t7.5\t10\t18\n\nOr with headers:\npartNo,calculationMethod,boeBcdRate,boeSwsRate,boeIgstRate\n56132711,Standard,15,10,18'

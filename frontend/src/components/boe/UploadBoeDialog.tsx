@@ -503,6 +503,7 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
           ref={fileInputRef}
           type="file"
           accept=".pdf,image/png,image/jpeg,image/webp"
+          aria-label="Upload BOE PDF or image file"
           className="hidden"
           onChange={(e) => void handleFileSelected(e)}
         />

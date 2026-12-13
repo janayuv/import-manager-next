@@ -118,7 +118,11 @@ export function SearchableCombobox({
           <ChevronsUpDown className="ml-2 h-3.5 w-3.5 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-[240px] p-0" align="start">
+      <PopoverContent
+        className="w-[var(--radix-popover-trigger-width)] min-w-[240px] p-0"
+        align="start"
+        aria-label={ariaLabel || placeholder}
+      >
         <div className="flex items-center border-b px-2.5 py-1.5">
           <Search className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <Input
@@ -127,6 +131,7 @@ export function SearchableCombobox({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
             className="h-7 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
           />
         </div>

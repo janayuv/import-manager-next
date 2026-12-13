@@ -200,18 +200,18 @@ export function ExpenseReportsPage() {
       </div>
 
       <Card>
-        <CardContent className="grid gap-3 pt-6 md:grid-cols-6">
+        <CardContent className="grid gap-3 pt-6 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
           <div className="space-y-1">
-            <Label>From Date</Label>
-            <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Label htmlFor="exp-rep-from-date">From Date</Label>
+            <Input id="exp-rep-from-date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label>To Date</Label>
-            <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <Label htmlFor="exp-rep-to-date">To Date</Label>
+            <Input id="exp-rep-to-date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <Label>Service Provider</Label>
+              <Label htmlFor="exp-rep-provider">Service Provider</Label>
               <button
                 type="button"
                 className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
@@ -225,7 +225,7 @@ export function ExpenseReportsPage() {
               value={serviceProviderId || 'all'}
               onValueChange={(v) => setServiceProviderId(v === 'all' ? '' : v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="exp-rep-provider">
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
@@ -240,7 +240,7 @@ export function ExpenseReportsPage() {
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <Label>Expense Type</Label>
+              <Label htmlFor="exp-rep-type">Expense Type</Label>
               <button
                 type="button"
                 className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
@@ -254,7 +254,7 @@ export function ExpenseReportsPage() {
               value={expenseTypeId || 'all'}
               onValueChange={(v) => setExpenseTypeId(v === 'all' ? '' : v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="exp-rep-type">
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
@@ -268,8 +268,9 @@ export function ExpenseReportsPage() {
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Min Basic (INR)</Label>
+            <Label htmlFor="exp-rep-min-basic">Min Basic (INR)</Label>
             <Input
+              id="exp-rep-min-basic"
               type="number"
               placeholder="0"
               value={minAmountInr}
@@ -277,8 +278,9 @@ export function ExpenseReportsPage() {
             />
           </div>
           <div className="space-y-1">
-            <Label>Max Basic (INR)</Label>
+            <Label htmlFor="exp-rep-max-basic">Max Basic (INR)</Label>
             <Input
+              id="exp-rep-max-basic"
               type="number"
               placeholder="Any"
               value={maxAmountInr}
@@ -286,12 +288,12 @@ export function ExpenseReportsPage() {
             />
           </div>
           <div className="space-y-1">
-            <Label>Paid by CHA</Label>
+            <Label htmlFor="exp-rep-paid-cha">Paid by CHA</Label>
             <Select
               value={paidByClearingAgentFilter}
               onValueChange={setPaidByClearingAgentFilter}
             >
-              <SelectTrigger>
+              <SelectTrigger id="exp-rep-paid-cha">
                 <SelectValue placeholder="All Payments" />
               </SelectTrigger>
               <SelectContent>
@@ -302,12 +304,12 @@ export function ExpenseReportsPage() {
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Clearing Agent (CHA)</Label>
+            <Label htmlFor="exp-rep-clearing-agent">Clearing Agent (CHA)</Label>
             <Select
               value={clearingAgentId || 'all'}
               onValueChange={(v) => setClearingAgentId(v === 'all' ? '' : v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="exp-rep-clearing-agent">
                 <SelectValue placeholder="All Clearing Agents" />
               </SelectTrigger>
               <SelectContent>
@@ -321,18 +323,20 @@ export function ExpenseReportsPage() {
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>CHA Reimburse Inv #</Label>
+            <Label htmlFor="exp-rep-cha-inv">CHA Reimburse Inv #</Label>
             <Input
+              id="exp-rep-cha-inv"
               placeholder="e.g. CHA-001"
               value={chaReimburseInvoiceNo}
               onChange={(e) => setChaReimburseInvoiceNo(e.target.value)}
             />
           </div>
           <div className="space-y-1">
-            <Label>Search</Label>
+            <Label htmlFor="exp-rep-search">Search</Label>
             <div className="relative">
               <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
               <Input
+                id="exp-rep-search"
                 className="pl-8"
                 placeholder="Invoice, remarks, CHA..."
                 value={search}

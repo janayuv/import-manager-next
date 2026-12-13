@@ -221,6 +221,9 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		"app", cfg.AppName,
 		"version", cfg.AppVersion,
 		"recoveryMode", cfg.RecoveryMode,
+		"disableScheduler", cfg.DisableScheduler,
+		"disableMobileSync", cfg.DisableMobileSync,
+		"readOnlyGuard", cfg.ReadOnlyGuard,
 		"cipherVersion", dbHealth.CipherVersion,
 		"journalMode", dbHealth.JournalMode,
 		"foreignKeysOn", dbHealth.ForeignKeysOn,
@@ -230,6 +233,10 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		"views", integRep.ViewCount,
 		"recoveredWrites", recoveredWrites,
 		"dataDir", cfg.Paths.DataDir,
+		"databasePath", cfg.Paths.DatabasePath,
+		"logsDir", cfg.Paths.LogsDir,
+		"backupsDir", cfg.Paths.BackupsDir,
+		"tempDir", cfg.Paths.TempDir,
 	)
 
 	rt := &Runtime{
@@ -299,13 +306,17 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	gmailAgentSvc.SetRestoreControl(restoreCtrl)
 	sched.SetGmailRunner(gmailAgentSvc)
 	rt.GmailAgent = gmailAgentSvc
-	if !cfg.RecoveryMode {
+	if cfg.DisableScheduler {
+		logger.Info("background scheduler disabled via IMPORT_MANAGER_DISABLE_SCHEDULER=1")
+	} else if !cfg.RecoveryMode {
 		sched.Start()
 	}
 
 	mobileSyncSvc := mobile_sync.NewService(securitySvc, backupSvc, companySvc, auditSvc, keyStore, cfg.Paths.BackupsDir, cfg.AppVersion, logger)
 	mobileSyncSvc.SetDB(dbMgr.DB())
-	if !cfg.RecoveryMode && mobileSyncSvc.IsEnabled() {
+	if cfg.DisableMobileSync {
+		logger.Info("mobile sync server disabled via IMPORT_MANAGER_DISABLE_MOBILE_SYNC=1")
+	} else if !cfg.RecoveryMode && mobileSyncSvc.IsEnabled() {
 		_ = mobileSyncSvc.Start(mobile_sync.DefaultMobileSyncPort)
 	}
 	rt.MobileSync = mobileSyncSvc
@@ -343,7 +354,7 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 
 	newMgr, err := connection.OpenEncrypted(targetPath, r.DBKey)
 	if err != nil {
-		if r.Scheduler != nil && !r.Config.RecoveryMode {
+		if r.Scheduler != nil && !r.Config.RecoveryMode && !r.Config.DisableScheduler {
 			r.Scheduler.Start()
 		}
 		return nil, fmt.Errorf("open target company database: %w", err)
@@ -353,7 +364,7 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 	_, err = migrations.Run(ctx, newMgr.DB(), r.Config.AppVersion, nil)
 	if err != nil {
 		_ = newMgr.Close()
-		if r.Scheduler != nil && !r.Config.RecoveryMode {
+		if r.Scheduler != nil && !r.Config.RecoveryMode && !r.Config.DisableScheduler {
 			r.Scheduler.Start()
 		}
 		return nil, fmt.Errorf("migrate target company database: %w", err)
@@ -362,7 +373,7 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 	integ, err := integrity.Verify(newMgr.DB())
 	if err != nil || !integ.IntegrityOK {
 		_ = newMgr.Close()
-		if r.Scheduler != nil && !r.Config.RecoveryMode {
+		if r.Scheduler != nil && !r.Config.RecoveryMode && !r.Config.DisableScheduler {
 			r.Scheduler.Start()
 		}
 		return nil, fmt.Errorf("target company database integrity check failed: %v", err)
@@ -395,7 +406,7 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 	}
 	r.Integrity = integ
 
-	if r.Scheduler != nil && !r.Config.RecoveryMode {
+	if r.Scheduler != nil && !r.Config.RecoveryMode && !r.Config.DisableScheduler {
 		r.Scheduler.Start()
 	}
 
@@ -498,7 +509,7 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	if r.MobileSync != nil {
 		r.MobileSync.SetDB(newDB)
 		// The opt-in setting is stored per company: start or stop the listener to match it.
-		if !r.Config.RecoveryMode {
+		if !r.Config.RecoveryMode && !r.Config.DisableMobileSync {
 			if err := r.MobileSync.ApplyEnabledSetting(); err != nil && r.Logger != nil {
 				r.Logger.Warn("mobile sync: could not apply opt-in setting after company switch", "error", err)
 			}

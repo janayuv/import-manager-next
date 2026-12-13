@@ -79,6 +79,8 @@ export function PurchaseOrdersPage() {
   // Modals
   const [createModalOpen, setCreateModalOpen] = React.useState(false);
   const [viewPO, setViewPO] = React.useState<PurchaseOrder | null>(null);
+  const [deletePoTarget, setDeletePoTarget] = React.useState<{ id: string; poNumber: string } | null>(null);
+  const [deletingPo, setDeletingPo] = React.useState(false);
   const [draftSeed, setDraftSeed] = React.useState<CommunicationDraftSeed | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
@@ -257,14 +259,18 @@ export function PurchaseOrdersPage() {
     }
   };
 
-  const handleDeletePO = async (id: string, poNum: string) => {
-    if (!confirm(`Are you sure you want to delete Purchase Order ${poNum}?`)) return;
+  const handleConfirmDeletePO = async () => {
+    if (!deletePoTarget) return;
+    setDeletingPo(true);
     try {
-      await paymentPOService.deletePurchaseOrder(id);
-      toast.success(`Purchase order ${poNum} deleted`);
+      await paymentPOService.deletePurchaseOrder(deletePoTarget.id);
+      toast.success(`Purchase order ${deletePoTarget.poNumber} deleted`);
+      setDeletePoTarget(null);
       loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingPo(false);
     }
   };
 
@@ -378,6 +384,7 @@ export function PurchaseOrdersPage() {
               <div className="relative min-w-[240px] flex-1 sm:max-w-xs">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search purchase orders"
                   placeholder="Search PO#, supplier, notes..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -386,7 +393,7 @@ export function PurchaseOrdersPage() {
               </div>
 
               <Select value={supplierFilter} onValueChange={setSupplierFilter}>
-                <SelectTrigger className="w-[180px] text-xs">
+                <SelectTrigger aria-label="Filter by supplier" className="w-[180px] text-xs">
                   <SelectValue placeholder="All Suppliers" />
                 </SelectTrigger>
                 <SelectContent>
@@ -398,7 +405,7 @@ export function PurchaseOrdersPage() {
               </Select>
 
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-[150px] text-xs">
+                <SelectTrigger aria-label="Filter purchase orders by status" className="w-[150px] text-xs">
                   <SelectValue placeholder="All Statuses" />
                 </SelectTrigger>
                 <SelectContent>
@@ -471,7 +478,14 @@ export function PurchaseOrdersPage() {
                     <TableCell>{getStatusBadge(po.status)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
-                        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleOpenView(po.id)}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0"
+                          onClick={() => handleOpenView(po.id)}
+                          aria-label={`View purchase order ${po.poNumber}`}
+                          title={`View ${po.poNumber}`}
+                        >
                           <Eye className="h-4 w-4" />
                         </Button>
                         {canDelete && po.totalPaid === 0 && (
@@ -479,7 +493,9 @@ export function PurchaseOrdersPage() {
                             variant="ghost"
                             size="sm"
                             className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
-                            onClick={() => handleDeletePO(po.id, po.poNumber)}
+                            onClick={() => setDeletePoTarget({ id: po.id, poNumber: po.poNumber })}
+                            aria-label={`Delete purchase order ${po.poNumber}`}
+                            title={`Delete ${po.poNumber}`}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -532,17 +548,17 @@ export function PurchaseOrdersPage() {
             {/* Header Form */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <Label className="text-xs">PO Number *</Label>
-                <Input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} className="text-xs mt-1" />
+                <Label htmlFor="po-create-number" className="text-xs">PO Number *</Label>
+                <Input id="po-create-number" value={poNumber} onChange={(e) => setPoNumber(e.target.value)} className="text-xs mt-1" />
               </div>
               <div>
-                <Label className="text-xs">PO Date *</Label>
-                <Input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} className="text-xs mt-1" />
+                <Label htmlFor="po-create-date" className="text-xs">PO Date *</Label>
+                <Input id="po-create-date" type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} className="text-xs mt-1" />
               </div>
               <div>
-                <Label className="text-xs">Supplier *</Label>
+                <Label htmlFor="po-create-supplier" className="text-xs">Supplier *</Label>
                 <Select value={supplierId} onValueChange={setSupplierId}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="po-create-supplier" className="text-xs mt-1">
                     <SelectValue placeholder="Select supplier" />
                   </SelectTrigger>
                   <SelectContent>
@@ -556,9 +572,9 @@ export function PurchaseOrdersPage() {
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>
-                <Label className="text-xs">Currency</Label>
+                <Label htmlFor="po-create-currency" className="text-xs">Currency</Label>
                 <Select value={currency} onValueChange={setCurrency}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="po-create-currency" className="text-xs mt-1">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -572,13 +588,13 @@ export function PurchaseOrdersPage() {
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Exchange Rate (to INR)</Label>
-                <Input type="number" step="0.01" value={exchangeRate} onChange={(e) => setExchangeRate(Number(e.target.value))} className="text-xs mt-1" />
+                <Label htmlFor="po-create-exchange-rate" className="text-xs">Exchange Rate (to INR)</Label>
+                <Input id="po-create-exchange-rate" type="number" step="0.01" value={exchangeRate} onChange={(e) => setExchangeRate(Number(e.target.value))} className="text-xs mt-1" />
               </div>
               <div>
-                <Label className="text-xs">Incoterm</Label>
+                <Label htmlFor="po-create-incoterm" className="text-xs">Incoterm</Label>
                 <Select value={incoterm} onValueChange={setIncoterm}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="po-create-incoterm" className="text-xs mt-1">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -591,8 +607,8 @@ export function PurchaseOrdersPage() {
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Expected Delivery Date</Label>
-                <Input type="date" value={expDeliveryDate} onChange={(e) => setExpDeliveryDate(e.target.value)} className="text-xs mt-1" />
+                <Label htmlFor="po-create-delivery-date" className="text-xs">Expected Delivery Date</Label>
+                <Input id="po-create-delivery-date" type="date" value={expDeliveryDate} onChange={(e) => setExpDeliveryDate(e.target.value)} className="text-xs mt-1" />
               </div>
             </div>
 
@@ -682,7 +698,7 @@ export function PurchaseOrdersPage() {
                         <TableRow key={idx}>
                           <TableCell className="p-1.5">
                             <Select onValueChange={(val) => handleSelectCatalogItem(idx, val)}>
-                              <SelectTrigger className="h-7 text-[11px]">
+                              <SelectTrigger aria-label={`Select master item for line ${idx + 1}`} className="h-7 text-[11px]">
                                 <SelectValue placeholder="Item Master..." />
                               </SelectTrigger>
                               <SelectContent>
@@ -696,6 +712,7 @@ export function PurchaseOrdersPage() {
                           </TableCell>
                           <TableCell className="p-1.5">
                             <Input
+                              aria-label={`Part number for line ${idx + 1}`}
                               value={line.partNumber}
                               onChange={(e) => handleLineChange(idx, 'partNumber', e.target.value)}
                               placeholder="Part #"
@@ -704,6 +721,7 @@ export function PurchaseOrdersPage() {
                           </TableCell>
                           <TableCell className="p-1.5">
                             <Input
+                              aria-label={`Description for line ${idx + 1}`}
                               value={line.itemDescription}
                               onChange={(e) => handleLineChange(idx, 'itemDescription', e.target.value)}
                               placeholder="Description"
@@ -714,6 +732,7 @@ export function PurchaseOrdersPage() {
                             <Input
                               type="number"
                               min="1"
+                              aria-label={`Quantity for line ${idx + 1}`}
                               value={line.quantity}
                               onChange={(e) => handleLineChange(idx, 'quantity', Number(e.target.value))}
                               className="h-7 text-xs text-right"
@@ -721,6 +740,7 @@ export function PurchaseOrdersPage() {
                           </TableCell>
                           <TableCell className="p-1.5">
                             <Input
+                              aria-label={`Unit for line ${idx + 1}`}
                               value={line.unit}
                               onChange={(e) => handleLineChange(idx, 'unit', e.target.value)}
                               className="h-7 text-xs"
@@ -730,6 +750,7 @@ export function PurchaseOrdersPage() {
                             <Input
                               type="number"
                               step="0.01"
+                              aria-label={`Unit price for line ${idx + 1}`}
                               value={line.unitPrice}
                               onChange={(e) => handleLineChange(idx, 'unitPrice', Number(e.target.value))}
                               className="h-7 text-xs text-right"
@@ -746,6 +767,8 @@ export function PurchaseOrdersPage() {
                                 size="sm"
                                 className="h-7 w-7 p-0 text-destructive"
                                 onClick={() => removeLine(idx)}
+                                aria-label={`Remove line item ${idx + 1}`}
+                                title={`Remove line item ${idx + 1}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -764,8 +787,8 @@ export function PurchaseOrdersPage() {
             </div>
 
             <div>
-              <Label className="text-xs">Notes & Commercial Terms</Label>
-              <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Delivery instructions, bank details, warranty terms..." className="text-xs mt-1" />
+              <Label htmlFor="po-create-notes" className="text-xs">Notes & Commercial Terms</Label>
+              <Input id="po-create-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Delivery instructions, bank details, warranty terms..." className="text-xs mt-1" />
             </div>
           </div>
 
@@ -949,6 +972,25 @@ export function PurchaseOrdersPage() {
         title="Draft Supplier PO Follow-Up"
         seed={draftSeed}
       />
+
+      <Dialog open={Boolean(deletePoTarget)} onOpenChange={(open) => { if (!open && !deletingPo) setDeletePoTarget(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete Purchase Order?</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete Purchase Order <strong>{deletePoTarget?.poNumber}</strong>? This action can only be reversed from the Recycle Bin.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeletePoTarget(null)} disabled={deletingPo}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={() => void handleConfirmDeletePO()} disabled={deletingPo}>
+              {deletingPo ? 'Deleting...' : 'Delete Purchase Order'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

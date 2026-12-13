@@ -407,6 +407,7 @@ export function CEPASavingsPage() {
             <div className="flex items-center gap-2">
               <Switch
                 id="cepa-reconciled-only"
+                aria-label="Reconciled BOEs only"
                 checked={filter.onlyReconciled}
                 onCheckedChange={(checked) =>
                   setFilter((f) => ({ ...f, onlyReconciled: Boolean(checked) }))

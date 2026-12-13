@@ -435,6 +435,7 @@ export function OpenRouterAISettingsCard() {
             </div>
             <Switch
               id="ai-enabled-switch"
+              aria-label="Enable AI Tools"
               checked={enabled}
               onCheckedChange={setEnabled}
               disabled={!canManageAI}
@@ -452,6 +453,7 @@ export function OpenRouterAISettingsCard() {
             </div>
             <Switch
               id="ai-redact-switch"
+              aria-label="Redact Sensitive Data"
               checked={redactSensitive}
               onCheckedChange={setRedactSensitive}
               disabled={!canManageAI}
@@ -502,6 +504,7 @@ export function OpenRouterAISettingsCard() {
               </SelectContent>
             </Select>
             <Input
+              aria-label="Custom Primary Model ID"
               value={primaryModel}
               onChange={(e) => setPrimaryModel(e.target.value)}
               placeholder={meta.defaultModel}
@@ -538,6 +541,7 @@ export function OpenRouterAISettingsCard() {
                 {meta.catalogTitle} ({filteredCatalog.length})
               </span>
               <Input
+                aria-label="Filter catalog models"
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
                 placeholder="Search model..."

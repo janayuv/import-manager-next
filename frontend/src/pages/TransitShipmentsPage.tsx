@@ -81,11 +81,14 @@ export function computeTransitStatusClient(
     }
   }
 
+  const normalizedStatus = shipmentStatus?.trim().toLowerCase() ?? '';
   const isArrived =
     (dateOfDelivery && dateOfDelivery.trim() !== '') ||
-    shipmentStatus?.toLowerCase() === 'delivered' ||
-    shipmentStatus?.toLowerCase() === 'arrived' ||
-    shipmentStatus?.toLowerCase() === 'completed';
+    normalizedStatus === 'delivered' ||
+    normalizedStatus === 'arrived' ||
+    normalizedStatus === 'completed' ||
+    normalizedStatus === 'in-warehouse' ||
+    normalizedStatus === 'partially-delivered';
 
   if (isArrived) {
     return { status: 'Arrived', transitDays };
@@ -828,6 +831,7 @@ export function TransitShipmentsPage() {
             <div className="relative">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
+                aria-label="Search transit shipments"
                 placeholder="Search invoice, supplier, vessel..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -838,7 +842,7 @@ export function TransitShipmentsPage() {
             {/* Supplier Filter */}
             <div>
               <Select value={supplierId} onValueChange={setSupplierId}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="Filter by supplier">
                   <SelectValue placeholder="All Suppliers" />
                 </SelectTrigger>
                 <SelectContent>
@@ -856,6 +860,7 @@ export function TransitShipmentsPage() {
             <div>
               <Input
                 type="date"
+                aria-label="Invoice Date From"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 placeholder="Invoice Date From"
@@ -867,6 +872,7 @@ export function TransitShipmentsPage() {
             <div>
               <Input
                 type="date"
+                aria-label="Invoice Date To"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 placeholder="Invoice Date To"
@@ -930,7 +936,7 @@ export function TransitShipmentsPage() {
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger className="h-8 w-18 text-xs">
+              <SelectTrigger aria-label="Rows per page" className="h-8 w-18 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

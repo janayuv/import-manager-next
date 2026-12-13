@@ -1367,4 +1367,201 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     expect(supplierService.list).toHaveBeenCalledTimes(1);
     expect(optionsService.listAll).toHaveBeenCalledTimes(1);
   });
+
+  it('Step 4: preserves edited OOC date across unrelated state updates and loads new values when switching shipment', async () => {
+    const baseState = buildWizardStateSHP001();
+    const step4SHP001 = buildWizardStateSHP001({
+      currentStepKey: 'boe_final_copy',
+      shipment: { ...baseState.shipment, boeId: 'BOE-001', customsOocDate: '2026-11-22' },
+      boe: {
+        boeId: 'BOE-001',
+        beNumber: '7788990',
+        beDate: '2026-11-18',
+        location: 'INMAA4',
+        boeStage: 'FINAL_COPY',
+        finalCopyDate: '2026-11-22',
+        oocDate: '2026-11-22',
+        totalAssessmentValue: 2150000,
+        dutyAmount: 420000,
+        dutyPaid: 420000,
+        hasCalculation: true,
+        calculationStatus: 'Reconciled',
+        exchangeRate: 84.5,
+        freightCost: 45000,
+        exwCost: 12000,
+        interest: 1500,
+        assessableTotal: 2150000,
+        customsDutyTotal: 420000,
+        cashCustomsDutyTotal: 420000,
+      },
+    });
+    const pinnedSHP001 = buildWizardStateSHP001({
+      ...step4SHP001,
+      activities: step4SHP001.activities.map((a) =>
+        a.activityCode === 'BOE_FINAL_COPY' ? { ...a, status: 'OPTIONAL', isStatusPinned: true } : a,
+      ),
+    });
+    const step4SHP003 = buildWizardStateSHP001({
+      workflowId: 'SCW-003',
+      currentStepKey: 'boe_final_copy',
+      shipment: {
+        ...baseState.shipment,
+        id: 'SHP-003',
+        supplierId: 'SUP-003',
+        supplierName: 'Osaka Fasteners KK',
+        invoiceNumber: 'INV-2026-003',
+        boeId: 'BOE-003',
+        customsOocDate: '2026-12-08',
+      },
+      boe: {
+        ...step4SHP001.boe!,
+        boeId: 'BOE-003',
+        beNumber: '7654321',
+        finalCopyDate: '2026-12-08',
+        oocDate: '2026-12-08',
+      },
+    });
+
+    vi.mocked(shipmentWizardService.getWizardState).mockImplementation(async (id: string) =>
+      id === 'SHP-003' ? step4SHP003 : step4SHP001,
+    );
+    vi.mocked(shipmentWizardService.setActivityStatus).mockResolvedValueOnce(pinnedSHP001);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const oocInput = await screen.findByLabelText(/OOC Date/i);
+    await waitFor(() => expect(oocInput).toBeEnabled());
+    expect(oocInput).toHaveValue('2026-11-22');
+
+    // Edit OOC date, then trigger an unrelated state update (activity status pin)
+    fireEvent.change(oocInput, { target: { value: '2026-11-29' } });
+    fireEvent.click(screen.getByRole('button', { name: /Mark Optional/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.setActivityStatus).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          activityCode: 'BOE_FINAL_COPY',
+          status: 'OPTIONAL',
+        }),
+      );
+    });
+    expect(screen.getByLabelText(/OOC Date/i)).toHaveValue('2026-11-29');
+
+    // Switching shipment must load the new shipment's OOC date
+    const queue = screen.getByRole('region', { name: /Resumable Shipment Queue/i });
+    fireEvent.click(within(queue).getByRole('button', { name: /SHP-003/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/OOC Date/i)).toHaveValue('2026-12-08');
+    });
+  });
+
+  it('Step 5: preserves edited delivery date and warehouse across unrelated state updates and loads new values when switching shipment', async () => {
+    const baseState = buildWizardStateSHP001();
+    const makeContainer = (shipmentId: string, id: string, warehouseName: string) => ({
+      id,
+      shipmentId,
+      containerNumber: `MSCU-${id}`,
+      containerSizeType: '40FT',
+      sealNumber: '',
+      routeType: 'DIRECT',
+      warehouseName,
+      gateInDate: '',
+      gateOutDate: '',
+      freeDaysAllowed: 7,
+      storageRatePerDay: 500,
+      portDemurrageFreeDays: 0,
+      portDemurrageRatePerDay: 0,
+      portDemurrageAmount: 0,
+      cfsGroundRentFreeDays: 0,
+      cfsGroundRentRatePerDay: 0,
+      cfsGroundRentAmount: 0,
+      shippingLineDetentionFreeDays: 0,
+      shippingLineDetentionRatePerDay: 0,
+      shippingLineDetentionAmount: 0,
+      warehouseStorageDays: 0,
+      warehouseStorageRatePerDay: 500,
+      warehouseStorageAmount: 0,
+      deliveryStatus: 'PENDING',
+      dateOfDelivery: '',
+      transporterName: '',
+      vehicleNumber: '',
+      lrNumber: '',
+      emptyReturnDate: '',
+      remarks: '',
+      dwellDays: 0,
+      billableDays: 0,
+      storageCost: 0,
+      createdAt: '',
+      updatedAt: '',
+    });
+
+    const step5SHP001 = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      shipment: { ...baseState.shipment, dateOfDelivery: '2026-11-18' },
+      containers: [makeContainer('SHP-001', 'CNT-1', 'Old CFS Hub')],
+    });
+    const pinnedSHP001 = buildWizardStateSHP001({
+      ...step5SHP001,
+      activities: step5SHP001.activities.map((a) =>
+        a.activityCode === 'CARGO_ROUTING_AND_DELIVERY'
+          ? { ...a, status: 'OPTIONAL', isStatusPinned: true }
+          : a,
+      ),
+    });
+    const step5SHP003 = buildWizardStateSHP001({
+      workflowId: 'SCW-003',
+      currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...baseState.shipment,
+        id: 'SHP-003',
+        supplierId: 'SUP-003',
+        supplierName: 'Osaka Fasteners KK',
+        invoiceNumber: 'INV-2026-003',
+        dateOfDelivery: '2026-12-10',
+      },
+      containers: [makeContainer('SHP-003', 'CNT-3', 'Chennai South CFS')],
+    });
+
+    vi.mocked(shipmentWizardService.getWizardState).mockImplementation(async (id: string) =>
+      id === 'SHP-003' ? step5SHP003 : step5SHP001,
+    );
+    vi.mocked(shipmentWizardService.setActivityStatus).mockResolvedValueOnce(pinnedSHP001);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const delDateInput = await screen.findByLabelText(/^Delivery Date/i);
+    expect(delDateInput).toHaveValue('2026-11-18');
+
+    // Edit delivery date & warehouse name, then trigger an unrelated state update
+    fireEvent.change(delDateInput, { target: { value: '2026-12-03' } });
+    fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
+    fireEvent.change(screen.getByLabelText(/Warehouse Name/i), {
+      target: { value: 'Edited Express CFS' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Mark Optional/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.setActivityStatus).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          activityCode: 'CARGO_ROUTING_AND_DELIVERY',
+          status: 'OPTIONAL',
+        }),
+      );
+    });
+
+    expect(screen.getByLabelText(/Warehouse Name/i)).toHaveValue('Edited Express CFS');
+    fireEvent.click(screen.getByRole('button', { name: /Direct Delivery/i }));
+    expect(screen.getByLabelText(/^Delivery Date/i)).toHaveValue('2026-12-03');
+
+    // Switching shipment resets and loads the new shipment's delivery date & warehouse
+    const queue = screen.getByRole('region', { name: /Resumable Shipment Queue/i });
+    fireEvent.click(within(queue).getByRole('button', { name: /SHP-003/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/^Delivery Date/i)).toHaveValue('2026-12-10');
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
+    expect(screen.getByLabelText(/Warehouse Name/i)).toHaveValue('Chennai South CFS');
+  });
 });

@@ -473,10 +473,11 @@ export function PartPeriodAnalysisPage() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
             {/* Search Input with Autocomplete */}
             <div className="relative md:col-span-5">
-              <Label className="text-xs font-medium">Search Part No / Description / HSN</Label>
+              <Label htmlFor="ppa-search-part" className="text-xs font-medium">Search Part No / Description / HSN</Label>
               <div className="relative mt-1">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  id="ppa-search-part"
                   className="pl-9 pr-8 font-mono text-sm"
                   placeholder="e.g. BEAR-6204, Ball Bearing, 848210..."
                   value={searchQuery}
@@ -494,6 +495,8 @@ export function PartPeriodAnalysisPage() {
                 />
                 {searchQuery && (
                   <button
+                    type="button"
+                    aria-label="Clear part search"
                     className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
                     onClick={() => {
                       setSearchQuery('');
@@ -536,9 +539,9 @@ export function PartPeriodAnalysisPage() {
 
             {/* Quick Period Presets */}
             <div className="md:col-span-3">
-              <Label className="text-xs font-medium">Period Preset</Label>
+              <Label htmlFor="ppa-period-preset" className="text-xs font-medium">Period Preset</Label>
               <Select value={selectedPreset} onValueChange={handlePresetChange}>
-                <SelectTrigger className="mt-1">
+                <SelectTrigger id="ppa-period-preset" className="mt-1">
                   <SelectValue placeholder="Select preset period" />
                 </SelectTrigger>
                 <SelectContent>
@@ -557,9 +560,9 @@ export function PartPeriodAnalysisPage() {
 
             {/* Date Basis */}
             <div className="md:col-span-2">
-              <Label className="text-xs font-medium">Date Basis</Label>
+              <Label htmlFor="ppa-date-basis" className="text-xs font-medium">Date Basis</Label>
               <Select value={dateBasis} onValueChange={setDateBasis}>
-                <SelectTrigger className="mt-1">
+                <SelectTrigger id="ppa-date-basis" className="mt-1">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -572,9 +575,9 @@ export function PartPeriodAnalysisPage() {
 
             {/* Supplier Filter */}
             <div className="md:col-span-2">
-              <Label className="text-xs font-medium">Supplier (Optional)</Label>
+              <Label htmlFor="ppa-supplier-filter" className="text-xs font-medium">Supplier (Optional)</Label>
               <Select value={supplierId} onValueChange={setSupplierId}>
-                <SelectTrigger className="mt-1">
+                <SelectTrigger id="ppa-supplier-filter" className="mt-1">
                   <SelectValue placeholder="All Suppliers" />
                 </SelectTrigger>
                 <SelectContent>
@@ -597,6 +600,7 @@ export function PartPeriodAnalysisPage() {
                 <span className="text-xs text-muted-foreground font-medium">From:</span>
                 <Input
                   type="date"
+                  aria-label="Start date"
                   className="h-8 w-36 text-xs"
                   value={startDate}
                   onChange={(e) => {
@@ -610,6 +614,7 @@ export function PartPeriodAnalysisPage() {
                 <span className="text-xs text-muted-foreground font-medium">To:</span>
                 <Input
                   type="date"
+                  aria-label="End date"
                   className="h-8 w-36 text-xs"
                   value={endDate}
                   onChange={(e) => {

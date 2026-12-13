@@ -458,6 +458,7 @@ export function RoDTEPScripsPage() {
                 <div className="relative flex-1 md:w-64">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
+                    aria-label="Search RoDTEP scrips"
                     placeholder="Search scrip number, remarks..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -466,7 +467,7 @@ export function RoDTEPScripsPage() {
                 </div>
 
                 <Select value={selectedPort} onValueChange={setSelectedPort}>
-                  <SelectTrigger className="w-[140px] h-9 text-xs">
+                  <SelectTrigger aria-label="Filter by port" className="w-[140px] h-9 text-xs">
                     <SelectValue placeholder="Port Filter" />
                   </SelectTrigger>
                   <SelectContent>
@@ -477,7 +478,7 @@ export function RoDTEPScripsPage() {
                 </Select>
 
                 <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                  <SelectTrigger className="w-[140px] h-9 text-xs">
+                  <SelectTrigger aria-label="Filter by status" className="w-[140px] h-9 text-xs">
                     <SelectValue placeholder="Status Filter" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1016,8 +1017,9 @@ export function RoDTEPScripsPage() {
           <div className="space-y-3 py-2 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs">Scrip Number *</Label>
+                <Label htmlFor="rodtep-add-scrip-number" className="text-xs">Scrip Number *</Label>
                 <Input
+                  id="rodtep-add-scrip-number"
                   placeholder="e.g. 2607054331"
                   value={newScrip.scripNumber || ''}
                   onChange={(e) => setNewScrip({ ...newScrip, scripNumber: e.target.value })}
@@ -1026,14 +1028,14 @@ export function RoDTEPScripsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs">Registration Port *</Label>
+                <Label htmlFor="rodtep-add-port" className="text-xs">Registration Port *</Label>
                 <Select
                   value={newScrip.scripPortCode || 'INMAA1'}
                   onValueChange={(val: 'INMAA1' | 'INMAA4') =>
                     setNewScrip({ ...newScrip, scripPortCode: val })
                   }
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger id="rodtep-add-port" className="h-9 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1046,14 +1048,14 @@ export function RoDTEPScripsPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs">Acquisition Type</Label>
+                <Label htmlFor="rodtep-add-acq-type" className="text-xs">Acquisition Type</Label>
                 <Select
                   value={newScrip.acquisitionType || 'DIRECT_GENERATION'}
                   onValueChange={(val: any) =>
                     setNewScrip({ ...newScrip, acquisitionType: val })
                   }
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger id="rodtep-add-acq-type" className="h-9 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1064,8 +1066,9 @@ export function RoDTEPScripsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs">Issue Date *</Label>
+                <Label htmlFor="rodtep-add-issue-date" className="text-xs">Issue Date *</Label>
                 <Input
+                  id="rodtep-add-issue-date"
                   type="date"
                   value={newScrip.issueDate || ''}
                   onChange={(e) => setNewScrip({ ...newScrip, issueDate: e.target.value })}
@@ -1076,8 +1079,9 @@ export function RoDTEPScripsPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs">Original Value (₹) *</Label>
+                <Label htmlFor="rodtep-add-original-value" className="text-xs">Original Value (₹) *</Label>
                 <Input
+                  id="rodtep-add-original-value"
                   type="number"
                   step="0.01"
                   min="0"
@@ -1089,8 +1093,9 @@ export function RoDTEPScripsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs">Opening Balance (₹)</Label>
+                <Label htmlFor="rodtep-add-opening-balance" className="text-xs">Opening Balance (₹)</Label>
                 <Input
+                  id="rodtep-add-opening-balance"
                   type="number"
                   step="0.01"
                   min="0"
@@ -1103,8 +1108,9 @@ export function RoDTEPScripsPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs">Statutory Expiry Date (Optional)</Label>
+              <Label htmlFor="rodtep-add-expiry-date" className="text-xs">Statutory Expiry Date (Optional)</Label>
               <Input
+                id="rodtep-add-expiry-date"
                 type="date"
                 placeholder="Defaults to +24 months"
                 value={newScrip.expiryDate || ''}
@@ -1117,8 +1123,9 @@ export function RoDTEPScripsPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs">Document Reference / Statement</Label>
+              <Label htmlFor="rodtep-add-doc-ref" className="text-xs">Document Reference / Statement</Label>
               <Input
+                id="rodtep-add-doc-ref"
                 placeholder="e.g. ICEGATE_ECL_STMT_OCT_2026.PDF"
                 value={newScrip.documentRef || ''}
                 onChange={(e) => setNewScrip({ ...newScrip, documentRef: e.target.value })}
@@ -1127,8 +1134,9 @@ export function RoDTEPScripsPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs">Remarks</Label>
+              <Label htmlFor="rodtep-add-remarks" className="text-xs">Remarks</Label>
               <Input
+                id="rodtep-add-remarks"
                 placeholder="Optional remarks"
                 value={newScrip.remarks || ''}
                 onChange={(e) => setNewScrip({ ...newScrip, remarks: e.target.value })}

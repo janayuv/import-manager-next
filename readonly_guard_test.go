@@ -1,0 +1,211 @@
+//go:build !production
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
+	"github.com/janayuv/import-manager-next/backend/app/lifecycle"
+	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
+	t.Setenv("IMPORT_MANAGER_DB_KEY", "ro-guard-test-key-0123456789abcdef01")
+	t.Setenv("IMPORT_MANAGER_DISABLE_SCHEDULER", "1")
+	t.Setenv("IMPORT_MANAGER_READ_ONLY", "1")
+	dataDir := filepath.Join(t.TempDir(), "appdata")
+
+	rt, err := bootstrap.Initialize(nil, dataDir)
+	if err != nil {
+		t.Fatalf("bootstrap.Initialize failed: %v", err)
+	}
+	coord := lifecycle.NewCoordinator(rt)
+	defer coord.Close()
+
+	guard := newReadOnlyGuard()
+	if !guard.enabled {
+		t.Fatalf("expected readOnlyGuard.enabled=true")
+	}
+
+	appService := NewAppService(rt)
+	services := []application.Service{
+		application.NewService(appService),
+		application.NewService(rt.Memory),
+		application.NewService(rt.Security),
+		application.NewService(audit.NewQueryService(rt.Audit)),
+		application.NewService(rt.Options),
+		application.NewService(rt.Suppliers),
+		application.NewService(rt.Items),
+		application.NewService(rt.Shipments),
+		application.NewService(rt.ShipmentWizard),
+		application.NewService(rt.Invoices),
+		application.NewService(rt.InvoiceWizard),
+		application.NewService(rt.PaymentPO),
+		application.NewService(rt.BOE),
+		application.NewService(rt.BOEEntry),
+		application.NewService(rt.BOESummary),
+		application.NewService(rt.CBICRates),
+		application.NewService(rt.Insurance),
+		application.NewService(rt.Expenses),
+		application.NewService(rt.ExpenseReports),
+		application.NewService(rt.Reports),
+		application.NewService(rt.RoDTEP),
+		application.NewService(rt.CEPA),
+		application.NewService(rt.Dashboard),
+		application.NewService(rt.Settings),
+		application.NewService(rt.AI),
+		application.NewService(rt.GmailAgent),
+		application.NewService(rt.Backup),
+		application.NewService(rt.GoogleDrive),
+		application.NewService(rt.RecycleBin),
+		application.NewService(rt.DatabaseManagement),
+		application.NewService(rt.Workflow),
+		application.NewService(rt.Updater),
+		application.NewService(rt.Company),
+		application.NewService(mobile_sync.NewControlService(rt.MobileSync)),
+		application.NewService(rt.HealthService),
+	}
+	guard.RegisterServices(services, rt.Logger)
+
+	// Verify every allow-list entry resolves to a real registered bound method.
+	knownFQNs := make(map[string]bool, len(guard.idToFQN))
+	for _, fqn := range guard.idToFQN {
+		knownFQNs[fqn] = true
+	}
+	for fqn := range readOnlyAllowedMethods {
+		if !knownFQNs[fqn] {
+			t.Fatalf("allow-list contains unknown FQN: %s", fqn)
+		}
+	}
+
+	nextCalled := 0
+	mw := guard.Middleware()
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextCalled++
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	sendCall := func(payload any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/wails/runtime", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Allow-listed method by ID (AppService.GetBootstrapInfo = 2420869800)
+	rec := sendCall(map[string]any{
+		"object": 0,
+		"method": 0,
+		"args": map[string]any{
+			"call-id":  "c1",
+			"methodID": 2420869800,
+		},
+	})
+	if rec.Code != http.StatusOK || nextCalled != 1 {
+		t.Fatalf("expected GetBootstrapInfo by ID to pass, got code=%d nextCalled=%d body=%s", rec.Code, nextCalled, rec.Body.String())
+	}
+
+	// 2. Allow-listed method by Name (main.AppService.GetSystemHealthSummary — as used in health-service.ts)
+	rec = sendCall(map[string]any{
+		"object": 0,
+		"method": 0,
+		"args": map[string]any{
+			"call-id":    "c2",
+			"methodName": "main.AppService.GetSystemHealthSummary",
+		},
+	})
+	if rec.Code != http.StatusOK || nextCalled != 2 {
+		t.Fatalf("expected GetSystemHealthSummary by Name to pass, got code=%d nextCalled=%d", rec.Code, nextCalled)
+	}
+
+	// 3. Non-Call runtime object (Window = 6) passes through
+	rec = sendCall(map[string]any{
+		"object": 6,
+		"method": 0,
+		"args":   map[string]any{},
+	})
+	if rec.Code != http.StatusOK || nextCalled != 3 {
+		t.Fatalf("expected non-Call runtime object to pass, got code=%d nextCalled=%d", rec.Code, nextCalled)
+	}
+
+	// 3b. Session lifecycle auth methods (Authenticate, TouchSession, Logout, LogoutWithReason) are permitted
+	for idx, fqn := range []string{
+		"github.com/janayuv/import-manager-next/backend/services/security.Service.Authenticate",
+		"github.com/janayuv/import-manager-next/backend/services/security.Service.TouchSession",
+		"github.com/janayuv/import-manager-next/backend/services/security.Service.Logout",
+		"github.com/janayuv/import-manager-next/backend/services/security.Service.LogoutWithReason",
+	} {
+		rec = sendCall(map[string]any{
+			"object": 0,
+			"method": 0,
+			"args": map[string]any{
+				"call-id":  "auth-" + fqn,
+				"methodID": fnv32a(fqn),
+			},
+		})
+		if rec.Code != http.StatusOK || nextCalled != 4+idx {
+			t.Fatalf("expected %s to pass, got code=%d nextCalled=%d body=%s", fqn, rec.Code, nextCalled, rec.Body.String())
+		}
+	}
+
+	// 4. Dangerous read-sounding and mutating methods MUST be blocked!
+	blockedCases := []struct {
+		name string
+		id   uint32
+	}{
+		{"shipment.CheckReadyForDelivery", fnv32a("github.com/janayuv/import-manager-next/backend/services/shipment.Service.CheckReadyForDelivery")},
+		{"google_drive.ListBackups", fnv32a("github.com/janayuv/import-manager-next/backend/services/google_drive.Service.ListBackups")},
+		{"ai.ListFreeModels", fnv32a("github.com/janayuv/import-manager-next/backend/services/ai.Service.ListFreeModels")},
+		{"ai.ListProviderModels", fnv32a("github.com/janayuv/import-manager-next/backend/services/ai.Service.ListProviderModels")},
+		{"appservice.CheckForUpdate", fnv32a("main.AppService.CheckForUpdate")},
+		{"updater.CheckForUpdate", fnv32a("github.com/janayuv/import-manager-next/backend/services/updater.Service.CheckForUpdate")},
+		{"boe_entry.ParseBOEDocument", fnv32a("github.com/janayuv/import-manager-next/backend/services/boe_entry.Service.ParseBOEDocument")},
+		{"security.VerifyCredentials", fnv32a("github.com/janayuv/import-manager-next/backend/services/security.Service.VerifyCredentials")},
+		{"security.ChangePassword", fnv32a("github.com/janayuv/import-manager-next/backend/services/security.Service.ChangePassword")},
+		{"supplier.Create", fnv32a("github.com/janayuv/import-manager-next/backend/services/supplier.Service.Create")},
+		{"backup.RunScheduleNow", fnv32a("github.com/janayuv/import-manager-next/backend/services/backup.Service.RunScheduleNow")},
+	}
+	for _, tc := range blockedCases {
+		rec := sendCall(map[string]any{
+			"object": 0,
+			"method": 0,
+			"args": map[string]any{
+				"call-id":  "blk-" + tc.name,
+				"methodID": tc.id,
+			},
+		})
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: expected HTTP 422 blocked, got %d", tc.name, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "READ_ONLY_GUARD") {
+			t.Fatalf("%s: expected READ_ONLY_GUARD message, got %s", tc.name, rec.Body.String())
+		}
+	}
+	if nextCalled != 7 {
+		t.Fatalf("expected no blocked calls to reach next handler, got nextCalled=%d", nextCalled)
+	}
+
+	// Confirm blocked calls were logged to import-manager.log in the isolated dataDir.
+	logBytes, err := os.ReadFile(rt.Logger.Path())
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	logStr := string(logBytes)
+	expectedDBEscaped := strings.ReplaceAll(filepath.Join(dataDir, "import_manager.db"), `\`, `\\`)
+	if !strings.Contains(logStr, "read-only guard blocked runtime call") ||
+		!strings.Contains(logStr, "CheckReadyForDelivery") ||
+		!strings.Contains(logStr, expectedDBEscaped) {
+		t.Fatalf("expected blocked call and databasePath (%s) in log, got:\n%s", expectedDBEscaped, logStr)
+	}
+}

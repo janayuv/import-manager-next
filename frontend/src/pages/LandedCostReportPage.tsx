@@ -155,22 +155,22 @@ export function LandedCostReportPage() {
       </div>
 
       <Card>
-        <CardContent className="grid gap-3 pt-6 md:grid-cols-7">
+        <CardContent className="grid gap-3 pt-6 md:grid-cols-3 lg:grid-cols-4 @[1380px]:grid-cols-7">
           <div className="space-y-1">
-            <Label>From Date</Label>
-            <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Label htmlFor="lc-from-date">From Date</Label>
+            <Input id="lc-from-date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label>To Date</Label>
-            <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <Label htmlFor="lc-to-date">To Date</Label>
+            <Input id="lc-to-date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label>Supplier</Label>
+            <Label htmlFor="lc-supplier">Supplier</Label>
             <Select
               value={supplierId || 'all'}
               onValueChange={(v) => setSupplierId(v === 'all' ? '' : v)}
             >
-              <SelectTrigger>
+              <SelectTrigger id="lc-supplier">
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
@@ -184,12 +184,12 @@ export function LandedCostReportPage() {
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Allocation Method</Label>
+            <Label htmlFor="lc-allocation-method">Allocation Method</Label>
             <Select
               value={allocationMethod}
               onValueChange={(v) => setAllocationMethod(v as 'av' | 'qty' | 'weight')}
             >
-              <SelectTrigger>
+              <SelectTrigger id="lc-allocation-method">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -200,18 +200,19 @@ export function LandedCostReportPage() {
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Invoice No</Label>
-            <Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Filter invoice..." />
+            <Label htmlFor="lc-invoice-no">Invoice No</Label>
+            <Input id="lc-invoice-no" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Filter invoice..." />
           </div>
           <div className="space-y-1">
-            <Label>Part No</Label>
-            <Input value={partNo} onChange={(e) => setPartNo(e.target.value)} placeholder="Filter part no..." />
+            <Label htmlFor="lc-part-no">Part No</Label>
+            <Input id="lc-part-no" value={partNo} onChange={(e) => setPartNo(e.target.value)} placeholder="Filter part no..." />
           </div>
           <div className="space-y-1">
-            <Label>Search</Label>
+            <Label htmlFor="lc-search">Search</Label>
             <div className="relative">
               <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
               <Input
+                id="lc-search"
                 className="pl-8"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -223,7 +224,7 @@ export function LandedCostReportPage() {
       </Card>
 
       {report && (
-        <div className="grid gap-4 md:grid-cols-4 lg:grid-cols-8">
+        <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-8">
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Total Items / Qty</CardDescription>

@@ -137,7 +137,7 @@ export function OperationsHealthHero({
   return (
     <div className="grid gap-4 xl:grid-cols-12">
       {/* Left: Dual Radial Health & Stability Gauges */}
-      <Card className="xl:col-span-5">
+      <Card className="xl:col-span-12 @[1380px]:col-span-5">
         <CardHeader className="pb-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -167,12 +167,12 @@ export function OperationsHealthHero({
       </Card>
 
       {/* Center: 2x2 Actionable KPI Grid */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:col-span-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:col-span-7 @[1380px]:col-span-4">
         <Card>
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardDescription>Open Exceptions</CardDescription>
-              <AlertTriangle strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 text-warning" />
+              <AlertTriangle strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 shrink-0 text-warning" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <CardTitle className="text-2xl tabular-nums">{overview?.openExceptions ?? 0}</CardTitle>
@@ -202,9 +202,9 @@ export function OperationsHealthHero({
 
         <Card>
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardDescription>Open Incidents</CardDescription>
-              <ShieldAlert strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 text-destructive" />
+              <ShieldAlert strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 shrink-0 text-destructive" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <CardTitle className="text-2xl tabular-nums">{overview?.openIncidents ?? 0}</CardTitle>
@@ -225,11 +225,11 @@ export function OperationsHealthHero({
           onClick={onSelectBurstsTab}
         >
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardDescription>Failure Bursts (24h)</CardDescription>
               <Flame
                 strokeWidth={ICON_STROKE_WIDTH}
-                className={cn('h-4 w-4', (overview?.recentBursts ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground')}
+                className={cn('h-4 w-4 shrink-0', (overview?.recentBursts ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground')}
               />
             </div>
             <CardTitle className="text-2xl tabular-nums">{overview?.recentBursts ?? 0}</CardTitle>
@@ -243,12 +243,12 @@ export function OperationsHealthHero({
 
         <Card>
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardDescription>Background Jobs</CardDescription>
               {guardStoppedJobs > 0 ? (
-                <Zap strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 text-destructive" />
+                <Zap strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 shrink-0 text-destructive" />
               ) : (
-                <Cpu strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 text-success" />
+                <Cpu strokeWidth={ICON_STROKE_WIDTH} className="h-4 w-4 shrink-0 text-success" />
               )}
             </div>
             <div className="flex items-baseline justify-between gap-2">
@@ -280,7 +280,7 @@ export function OperationsHealthHero({
       </div>
 
       {/* Right: Exception & SLA Breakdown Chart */}
-      <Card className="xl:col-span-3">
+      <Card className="xl:col-span-5 @[1380px]:col-span-3">
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Active SLA Mix</CardTitle>
           <CardDescription>Open &amp; in-progress cases by SLA health.</CardDescription>

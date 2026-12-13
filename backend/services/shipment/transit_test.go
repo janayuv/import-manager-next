@@ -60,6 +60,17 @@ func TestComputeTransitStatusAndDaysRules(t *testing.T) {
 	if status != "Arrived" {
 		t.Errorf("expected 'Arrived' for delivered status, got %q", status)
 	}
+
+	// Case 6: In-warehouse and partially-delivered statuses mark Arrived even if ETA passed without ATA
+	for _, whStatus := range []string{"in-warehouse", "IN-WAREHOUSE", "partially-delivered"} {
+		status, days = shipment.ComputeTransitStatusAndDays("2026-11-01", "2026-11-15", "", whStatus, today)
+		if status != "Arrived" {
+			t.Errorf("expected 'Arrived' for %q status with past ETA, got %q", whStatus, status)
+		}
+		if days == nil || *days != 14 {
+			t.Errorf("expected 14 transit days for %q, got %v", whStatus, days)
+		}
+	}
 }
 
 func TestTransitShipmentReportAndCSVExport(t *testing.T) {

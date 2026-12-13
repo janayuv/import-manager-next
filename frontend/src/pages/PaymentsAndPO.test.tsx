@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { AdvanceReconciliationPage } from '@/pages/AdvanceReconciliationPage';
 import { PaymentsPage } from '@/pages/PaymentsPage';
 import { PurchaseOrdersPage } from '@/pages/PurchaseOrdersPage';
+import { paymentPOService } from '@/services/payment-po-service';
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -253,6 +254,62 @@ describe('Purchase Orders, Payments & Advance Tracking Module', () => {
       expect(screen.getByText('Advance Reconciliation & Material Tracker')).toBeInTheDocument();
       expect(screen.getByText('PO-2026-001')).toBeInTheDocument();
       expect(screen.getByText(/Balance Due: -USD 800.00/)).toBeInTheDocument();
+    });
+  });
+
+  it('opens PurchaseOrdersPage delete confirmation dialog: Cancel does not delete, Confirm deletes once', async () => {
+    vi.mocked(paymentPOService.listPurchaseOrders).mockResolvedValue({
+      items: [
+        {
+          id: 'po-del-1',
+          poNumber: 'PO-2026-DEL',
+          poDate: '2026-11-25',
+          supplierId: 'sup-1',
+          supplierName: 'Precision Engineering Ltd',
+          currency: 'USD',
+          paymentTermsPreset: '100_ADVANCE',
+          totalAmount: 2500,
+          totalPaid: 0,
+          advanceRequired: 2500,
+          advancePaid: 0,
+          advanceBalance: 2500,
+          status: 'OPEN',
+        } as never,
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    vi.mocked(paymentPOService.deletePurchaseOrder).mockResolvedValue(undefined as never);
+
+    render(
+      <AuthProvider>
+        <MemoryRouter>
+          <PurchaseOrdersPage />
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    const delBtn = await screen.findByRole('button', { name: /Delete purchase order PO-2026-DEL/i });
+    expect(delBtn).toHaveAttribute('title', 'Delete PO-2026-DEL');
+
+    // Open dialog and click Cancel -> deletePurchaseOrder must NOT be called
+    fireEvent.click(delBtn);
+    expect(await screen.findByText('Delete Purchase Order?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Delete Purchase Order?')).not.toBeInTheDocument();
+    });
+    expect(paymentPOService.deletePurchaseOrder).not.toHaveBeenCalled();
+
+    // Reopen dialog and click Delete Purchase Order -> deletePurchaseOrder called once
+    fireEvent.click(screen.getByRole('button', { name: /Delete purchase order PO-2026-DEL/i }));
+    expect(await screen.findByText('Delete Purchase Order?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Purchase Order' }));
+
+    await waitFor(() => {
+      expect(paymentPOService.deletePurchaseOrder).toHaveBeenCalledTimes(1);
+      expect(paymentPOService.deletePurchaseOrder).toHaveBeenCalledWith('po-del-1');
     });
   });
 });

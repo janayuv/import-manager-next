@@ -215,7 +215,7 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 			kpis.CompletedShipments++
 		} else {
 			kpis.PendingShipments++
-			if eta != "" && eta < today {
+			if eta != "" && eta < today && st != "in-warehouse" && st != "partially-delivered" {
 				kpis.OverdueETACount++
 			}
 		}
@@ -539,6 +539,9 @@ func (s *Service) loadCached(key string) (models.DashboardOverview, bool) {
 }
 
 func (s *Service) saveCached(key string, ov models.DashboardOverview) {
+	if isReadOnlyCacheDisabled() {
+		return
+	}
 	blob, err := json.Marshal(ov)
 	if err != nil {
 		return

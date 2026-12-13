@@ -1029,6 +1029,7 @@ export function ItemMasterPage() {
               <div className="relative w-64">
                 <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search catalog items"
                   className="pl-8"
                   placeholder="Search items..."
                   value={search}
@@ -1045,7 +1046,7 @@ export function ItemMasterPage() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger className="w-52">
+                <SelectTrigger aria-label="Filter catalog items by supplier" className="w-52">
                   <SelectValue placeholder="All Suppliers" />
                 </SelectTrigger>
                 <SelectContent>

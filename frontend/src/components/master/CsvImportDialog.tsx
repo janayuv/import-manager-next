@@ -39,6 +39,8 @@ export function CsvImportDialog({
   onCompleted,
   children,
 }: CsvImportDialogProps) {
+  const fileInputId = React.useId();
+  const csvTextareaId = React.useId();
   const [csvText, setCsvText] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [mappingAI, setMappingAI] = React.useState(false);
@@ -171,9 +173,11 @@ export function CsvImportDialog({
               Download Template
             </Button>
             <input
+              id={fileInputId}
               ref={fileRef}
               type="file"
               accept=".csv,text/csv"
+              aria-label={`Choose CSV file for ${title}`}
               className="hidden"
               onChange={(e) => void handleFileChange(e)}
             />
@@ -198,7 +202,9 @@ export function CsvImportDialog({
           </div>
 
           <Textarea
+            id={csvTextareaId}
             rows={7}
+            aria-label="CSV content"
             placeholder="Or paste RFC 4180 CSV content including header row..."
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}

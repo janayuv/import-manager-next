@@ -121,9 +121,9 @@ export function RolesPermissionsPage() {
               />
             </div>
             <div className="w-48 space-y-1">
-              <Label>Role</Label>
+              <Label htmlFor="assign-user-role">Role</Label>
               <Select value={newRole} onValueChange={setNewRole}>
-                <SelectTrigger>
+                <SelectTrigger id="assign-user-role">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -159,7 +159,7 @@ export function RolesPermissionsPage() {
                 </TableRow>
               ) : (
                 userRoles.map((row) => (
-                  <TableRow key={row.id}>
+                  <TableRow key={`${row.userId}-${row.id}`}>
                     <TableCell className="font-medium">{row.userId}</TableCell>
                     <TableCell>
                       <Badge variant="outline">{row.role}</Badge>
@@ -170,7 +170,7 @@ export function RolesPermissionsPage() {
                         value={row.role}
                         onValueChange={(nextRole) => void handleAssignRole(row.userId, nextRole)}
                       >
-                        <SelectTrigger>
+                        <SelectTrigger aria-label={`Change role for ${row.userId}`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>

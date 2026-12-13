@@ -149,6 +149,14 @@ describe('computeTransitStatusClient unit logic', () => {
     expect(res.status).toBe('Pending');
     expect(res.transitDays).toBeUndefined();
   });
+
+  it('determines Arrived for in-warehouse and partially-delivered shipments even when ETA passed without ATA', () => {
+    for (const status of ['in-warehouse', 'IN-WAREHOUSE', 'partially-delivered']) {
+      const res = computeTransitStatusClient('2026-11-01', '2026-11-15', '', status, refDate);
+      expect(res.status).toBe('Arrived');
+      expect(res.transitDays).toBe(14);
+    }
+  });
 });
 
 describe('TransitShipmentsPage Component UI', () => {

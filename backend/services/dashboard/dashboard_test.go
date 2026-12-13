@@ -219,3 +219,38 @@ func TestDashboardOverdueInsuranceUsesLocalSevenDayBoundary(t *testing.T) {
 		t.Fatalf("expected OverdueInsurancePolicyCount == 1 at 7 local days, got %d", overview.KPIs.OverdueInsurancePolicyCount)
 	}
 }
+
+func TestDashboardExcludesWarehouseShipmentsFromOverdueETA(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Warehouse Sup", Country: "Germany", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	for _, tc := range []struct {
+		inv    string
+		status string
+	}{
+		{inv: "INV-WH-PAST-1", status: "in-warehouse"},
+		{inv: "INV-WH-PAST-2", status: "partially-delivered"},
+	} {
+		if _, err := rt.Shipments.Create(models.ShipmentInput{
+			SupplierID: sup.ID, InvoiceNumber: tc.inv, InvoiceDate: "2026-04-15",
+			GoodsCategory: "Machinery", InvoiceValue: 100, InvoiceCurrency: "EUR", Incoterm: "CIF",
+			ETA: "2025-01-01", Status: tc.status,
+		}); err != nil {
+			t.Fatalf("create shipment %s failed: %v", tc.inv, err)
+		}
+	}
+
+	overview, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "all", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if overview.KPIs.PendingShipments != 2 {
+		t.Fatalf("expected PendingShipments == 2 (not yet delivered to factory), got %d", overview.KPIs.PendingShipments)
+	}
+	if overview.KPIs.OverdueETACount != 0 {
+		t.Fatalf("expected OverdueETACount == 0 for warehouse/partially-delivered shipments, got %d", overview.KPIs.OverdueETACount)
+	}
+}

@@ -732,7 +732,7 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <main className="@container flex-1 overflow-y-auto p-4 sm:p-6">
           <React.Suspense
             fallback={<LoadingState label="Loading workspace module..." />}
           >

@@ -1630,6 +1630,7 @@ export function ShipmentsPage() {
               <div className="relative w-64">
                 <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search shipments"
                   className="pl-8"
                   placeholder="Search shipments..."
                   value={search}
@@ -1646,7 +1647,7 @@ export function ShipmentsPage() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger className="w-44">
+                <SelectTrigger aria-label="Filter shipments by status" className="w-44">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

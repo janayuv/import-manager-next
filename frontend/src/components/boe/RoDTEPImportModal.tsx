@@ -732,6 +732,7 @@ export function RoDTEPImportModal({
           <input
             type="file"
             ref={fileInputRef}
+            aria-label="Upload RoDTEP scrips Excel or CSV file"
             className="hidden"
             accept=".xlsx, .xls, .csv"
             onChange={(e) => {

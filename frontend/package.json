@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "audit:ui": "node e2e/audit/run-audit.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.0.1",

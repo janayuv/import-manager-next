@@ -2618,6 +2618,7 @@ export function GmailAgentPage() {
               {!cfgReuseDrive && (
                 <div className="grid gap-2 sm:grid-cols-3 pt-2 border-t">
                   <Input
+                    aria-label="Gmail OAuth Client ID"
                     placeholder="Gmail OAuth Client ID"
                     disabled={!canManageSettings}
                     value={clientIdInput}
@@ -2625,6 +2626,7 @@ export function GmailAgentPage() {
                   />
                   <Input
                     type="password"
+                    aria-label="Gmail OAuth Client Secret"
                     placeholder="Gmail OAuth Client Secret"
                     disabled={!canManageSettings}
                     value={clientSecretInput}
@@ -2719,6 +2721,7 @@ export function GmailAgentPage() {
                   </div>
                   <div className="flex gap-2">
                     <Input
+                      aria-label="Authorization code (manual fallback)"
                       placeholder="Paste authorization code (manual fallback)"
                       disabled={!canManageSettings}
                       value={oauthManualCode}

@@ -44,12 +44,14 @@ func run() int {
 	// or running startup recovery/migrations so a duplicate instance exits before
 	// touching the live database.
 	var windowPtr atomic.Pointer[application.WebviewWindow]
+	roGuard := newReadOnlyGuard()
 	app := application.New(application.Options{
 		Name:         config.AppName,
 		Description:  "Import Manager Next Generation Desktop ERP",
 		MarshalError: marshalWailsError,
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: roGuard.Middleware(),
 		},
 		Windows: application.WindowsOptions{
 			WndProcInterceptor: nil,
@@ -78,7 +80,7 @@ func run() int {
 	}()
 
 	appService := NewAppService(rt)
-	for _, svc := range []application.Service{
+	services := []application.Service{
 		application.NewService(appService),
 		application.NewService(rt.Memory),
 		application.NewService(rt.Security),
@@ -114,7 +116,9 @@ func run() int {
 		application.NewService(rt.Company),
 		application.NewService(mobile_sync.NewControlService(rt.MobileSync)),
 		application.NewService(rt.HealthService),
-	} {
+	}
+	roGuard.RegisterServices(services, rt.Logger)
+	for _, svc := range services {
 		app.RegisterService(svc)
 	}
 

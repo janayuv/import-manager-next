@@ -420,6 +420,7 @@ export function PaymentsPage() {
               <div className="relative min-w-[240px] flex-1 sm:max-w-xs">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search payments"
                   placeholder="Search voucher, ref#, bank, notes..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -428,7 +429,7 @@ export function PaymentsPage() {
               </div>
 
               <Select value={supplierFilter} onValueChange={setSupplierFilter}>
-                <SelectTrigger className="w-[180px] text-xs">
+                <SelectTrigger aria-label="Filter by supplier" className="w-[180px] text-xs">
                   <SelectValue placeholder="All Suppliers" />
                 </SelectTrigger>
                 <SelectContent>
@@ -440,7 +441,7 @@ export function PaymentsPage() {
               </Select>
 
               <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger className="w-[170px] text-xs">
+                <SelectTrigger aria-label="Filter by payment type" className="w-[170px] text-xs">
                   <SelectValue placeholder="All Payment Types" />
                 </SelectTrigger>
                 <SelectContent>

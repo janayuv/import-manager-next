@@ -997,6 +997,7 @@ export function RecycleBinPage() {
                     <div className="relative w-64">
                       <Search className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                       <Input
+                        aria-label="Search deleted records"
                         className="pl-8 pr-8"
                         placeholder="Search ID, name, invoice, actor..."
                         value={searchInput}

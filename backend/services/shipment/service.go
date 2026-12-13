@@ -798,10 +798,13 @@ func ComputeTransitStatusAndDays(etdStr, etaStr, dateOfDelivery, shipmentStatus 
 		}
 	}
 
+	shipmentStatus = strings.TrimSpace(shipmentStatus)
 	isArrived := (dateOfDelivery != "") ||
 		strings.EqualFold(shipmentStatus, "delivered") ||
 		strings.EqualFold(shipmentStatus, "arrived") ||
-		strings.EqualFold(shipmentStatus, "completed")
+		strings.EqualFold(shipmentStatus, "completed") ||
+		strings.EqualFold(shipmentStatus, "in-warehouse") ||
+		strings.EqualFold(shipmentStatus, "partially-delivered")
 
 	if isArrived {
 		return "Arrived", transitDays

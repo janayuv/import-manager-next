@@ -24,6 +24,7 @@ interface CreateCompanyModalProps {
 
 export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalProps) {
   const { createCompany } = useCompany();
+  const baseId = React.useId();
   const [submitting, setSubmitting] = React.useState(false);
   const [switchImmediately, setSwitchImmediately] = React.useState(true);
 
@@ -173,11 +174,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
             {/* TAB 1: GENERAL */}
             <TabsContent value="general" className="space-y-3 pt-3">
               <div className="space-y-1.5">
-                <Label htmlFor="company-name" className="text-xs font-medium">
+                <Label htmlFor={`${baseId}-company-name`} className="text-xs font-medium">
                   Company Legal Name <span className="text-destructive">*</span>
                 </Label>
                 <Input
-                  id="company-name"
+                  id={`${baseId}-company-name`}
                   placeholder="e.g. Apex Global Trading Pvt Ltd"
                   value={name}
                   onChange={(e) => handleNameChange(e.target.value)}
@@ -188,11 +189,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="short-code" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-short-code`} className="text-xs font-medium">
                     Short Code / Identifier <span className="text-destructive">*</span>
                   </Label>
                   <Input
-                    id="short-code"
+                    id={`${baseId}-short-code`}
                     placeholder="e.g. APEX (2-12 uppercase chars)"
                     value={shortCode}
                     onChange={(e) => setShortCode(e.target.value.toUpperCase())}
@@ -203,11 +204,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="base-currency" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-base-currency`} className="text-xs font-medium">
                     Base Currency
                   </Label>
                   <Input
-                    id="base-currency"
+                    id={`${baseId}-base-currency`}
                     placeholder="e.g. INR"
                     value={baseCurrency}
                     onChange={(e) => setBaseCurrency(e.target.value.toUpperCase())}
@@ -218,11 +219,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="company-email" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-company-email`} className="text-xs font-medium">
                     Contact Email
                   </Label>
                   <Input
-                    id="company-email"
+                    id={`${baseId}-company-email`}
                     type="email"
                     placeholder="accounts@apexglobal.com"
                     value={email}
@@ -230,11 +231,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="company-phone" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-company-phone`} className="text-xs font-medium">
                     Contact Phone
                   </Label>
                   <Input
-                    id="company-phone"
+                    id={`${baseId}-company-phone`}
                     placeholder="+91 22 1234 5678"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
@@ -247,11 +248,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
             <TabsContent value="tax" className="space-y-3 pt-3">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="iec-code" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-iec-code`} className="text-xs font-medium">
                     IEC (Import Export Code)
                   </Label>
                   <Input
-                    id="iec-code"
+                    id={`${baseId}-iec-code`}
                     placeholder="10-digit DGFT IEC Code"
                     value={iecCode}
                     onChange={(e) => setIecCode(e.target.value)}
@@ -260,11 +261,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="gstin" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-gstin`} className="text-xs font-medium">
                     GSTIN
                   </Label>
                   <Input
-                    id="gstin"
+                    id={`${baseId}-gstin`}
                     placeholder="15-character GSTIN"
                     value={gstin}
                     onChange={(e) => setGstin(e.target.value.toUpperCase())}
@@ -275,11 +276,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="pan" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-pan`} className="text-xs font-medium">
                     Permanent Account Number (PAN)
                   </Label>
                   <Input
-                    id="pan"
+                    id={`${baseId}-pan`}
                     placeholder="10-digit PAN"
                     value={pan}
                     onChange={(e) => setPan(e.target.value.toUpperCase())}
@@ -288,11 +289,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="website" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-website`} className="text-xs font-medium">
                     Company Website
                   </Label>
                   <Input
-                    id="website"
+                    id={`${baseId}-website`}
                     placeholder="https://www.apexglobal.com"
                     value={website}
                     onChange={(e) => setWebsite(e.target.value)}
@@ -304,11 +305,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
             {/* TAB 3: REGISTERED ADDRESS */}
             <TabsContent value="address" className="space-y-3 pt-3">
               <div className="space-y-1.5">
-                <Label htmlFor="address-1" className="text-xs font-medium">
+                <Label htmlFor={`${baseId}-address-1`} className="text-xs font-medium">
                   Address Line 1
                 </Label>
                 <Textarea
-                  id="address-1"
+                  id={`${baseId}-address-1`}
                   placeholder="Plot / Office / Street address"
                   value={addressLine1}
                   onChange={(e) => setAddressLine1(e.target.value)}
@@ -317,11 +318,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="address-2" className="text-xs font-medium">
+                <Label htmlFor={`${baseId}-address-2`} className="text-xs font-medium">
                   Address Line 2 (Optional)
                 </Label>
                 <Input
-                  id="address-2"
+                  id={`${baseId}-address-2`}
                   placeholder="Industrial Area / Landmark"
                   value={addressLine2}
                   onChange={(e) => setAddressLine2(e.target.value)}
@@ -330,33 +331,33 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="city" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-city`} className="text-xs font-medium">
                     City
                   </Label>
                   <Input
-                    id="city"
+                    id={`${baseId}-city`}
                     placeholder="Mumbai"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="state" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-state`} className="text-xs font-medium">
                     State
                   </Label>
                   <Input
-                    id="state"
+                    id={`${baseId}-state`}
                     placeholder="Maharashtra"
                     value={state}
                     onChange={(e) => setState(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="postal-code" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-postal-code`} className="text-xs font-medium">
                     PIN / Postal Code
                   </Label>
                   <Input
-                    id="postal-code"
+                    id={`${baseId}-postal-code`}
                     placeholder="400001"
                     value={postalCode}
                     onChange={(e) => setPostalCode(e.target.value)}
@@ -365,11 +366,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="country" className="text-xs font-medium">
+                <Label htmlFor={`${baseId}-country`} className="text-xs font-medium">
                   Country
                 </Label>
                 <Input
-                  id="country"
+                  id={`${baseId}-country`}
                   placeholder="India"
                   value={country}
                   onChange={(e) => setCountry(e.target.value)}
@@ -381,11 +382,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
             <TabsContent value="banking" className="space-y-3 pt-3">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="beneficiary-name" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-beneficiary-name`} className="text-xs font-medium">
                     Beneficiary Name
                   </Label>
                   <Input
-                    id="beneficiary-name"
+                    id={`${baseId}-beneficiary-name`}
                     placeholder="Name as registered with bank"
                     value={beneficiaryName}
                     onChange={(e) => setBeneficiaryName(e.target.value)}
@@ -393,11 +394,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="bank-name" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-bank-name`} className="text-xs font-medium">
                     Bank Name
                   </Label>
                   <Input
-                    id="bank-name"
+                    id={`${baseId}-bank-name`}
                     placeholder="e.g. State Bank of India / HDFC"
                     value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
@@ -407,11 +408,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="account-num" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-account-num`} className="text-xs font-medium">
                     Bank Account Number
                   </Label>
                   <Input
-                    id="account-num"
+                    id={`${baseId}-account-num`}
                     placeholder="Current / Forex Account No."
                     value={accountNumber}
                     onChange={(e) => setAccountNumber(e.target.value)}
@@ -419,11 +420,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="ifsc-code" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-ifsc-code`} className="text-xs font-medium">
                     IFSC Code
                   </Label>
                   <Input
-                    id="ifsc-code"
+                    id={`${baseId}-ifsc-code`}
                     placeholder="e.g. HDFC0001234"
                     value={ifscCode}
                     onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
@@ -433,11 +434,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="swift-code" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-swift-code`} className="text-xs font-medium">
                     SWIFT / BIC Code (for FX Remittance)
                   </Label>
                   <Input
-                    id="swift-code"
+                    id={`${baseId}-swift-code`}
                     placeholder="e.g. HDFCINBB"
                     value={swiftCode}
                     onChange={(e) => setSwiftCode(e.target.value.toUpperCase())}
@@ -445,11 +446,11 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="bank-branch" className="text-xs font-medium">
+                  <Label htmlFor={`${baseId}-bank-branch`} className="text-xs font-medium">
                     Branch Name
                   </Label>
                   <Input
-                    id="bank-branch"
+                    id={`${baseId}-bank-branch`}
                     placeholder="Fort Branch, Mumbai"
                     value={bankBranch}
                     onChange={(e) => setBankBranch(e.target.value)}
@@ -461,12 +462,18 @@ export function CreateCompanyModal({ open, onOpenChange }: CreateCompanyModalPro
 
           <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 p-3">
             <div className="space-y-0.5">
-              <span className="text-xs font-medium text-foreground">Switch to this company immediately</span>
+              <Label htmlFor={`${baseId}-switch-immediately`} className="text-xs font-medium text-foreground">
+                Switch to this company immediately
+              </Label>
               <p className="text-[11px] text-muted-foreground">
                 Mounts the new encrypted database as the active company workspace upon creation.
               </p>
             </div>
-            <Switch checked={switchImmediately} onCheckedChange={setSwitchImmediately} />
+            <Switch
+              id={`${baseId}-switch-immediately`}
+              checked={switchImmediately}
+              onCheckedChange={setSwitchImmediately}
+            />
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">

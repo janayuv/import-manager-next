@@ -240,6 +240,7 @@ export function BOERegistryPage() {
       <div className="relative w-72">
         <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
         <Input
+          aria-label="Search BOE registry"
           className="pl-8"
           placeholder="Search BE number, port, shipment..."
           value={search}
@@ -314,7 +315,9 @@ export function BOERegistryPage() {
                             disabled={!canWrite}
                             onValueChange={(v) => void handleStatusChange(row.id, v)}
                           >
-                            <SelectTrigger>
+                            <SelectTrigger
+                              aria-label={`Reconciliation status for ${row.invoiceNumber || row.beNumber || row.id}`}
+                            >
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>

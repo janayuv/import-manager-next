@@ -564,6 +564,7 @@ export function SuppliersPage() {
               <div className="relative w-64">
                 <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Search suppliers"
                   className="pl-8"
                   placeholder="Search suppliers..."
                   value={search}
@@ -580,7 +581,7 @@ export function SuppliersPage() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger className="w-32">
+                <SelectTrigger aria-label="Filter suppliers by status" className="w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -597,7 +598,7 @@ export function SuppliersPage() {
                   setSortDir(dir === 'desc' ? 'desc' : 'asc');
                 }}
               >
-                <SelectTrigger className="w-40">
+                <SelectTrigger aria-label="Sort suppliers" className="w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
