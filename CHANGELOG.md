@@ -2,6 +2,11 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.13.1] - 2026-12-13
+
+### Fixed
+- **Shipment Wizard `+ Add Expense Bill` Modal & Line Grid**: Widened the Add Expense Bill modal (`max-w-[1380px]`, `min-w-0`) and enforced explicit `min-w-*` column widths and compact numeric padding in `ExpenseLinesGrid` so Basic, CGST, SGST, IGST, TDS%, and Remarks inputs display full values without clipping across desktop viewports.
+
 ## [2.13.0] - 2026-12-13
 
 ### Security & Data Protection
