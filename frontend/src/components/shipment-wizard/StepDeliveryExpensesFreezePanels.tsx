@@ -786,8 +786,8 @@ export function StepExpensesPanel({
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-5xl">
-          <form onSubmit={(e) => void handleSaveExpense(e)} className="space-y-4">
+        <DialogContent className="max-w-[1380px]">
+          <form onSubmit={(e) => void handleSaveExpense(e)} className="min-w-0 space-y-4">
             <DialogHeader>
               <DialogTitle>Add Expense Bill — {state.shipment.id}</DialogTitle>
               <DialogDescription>

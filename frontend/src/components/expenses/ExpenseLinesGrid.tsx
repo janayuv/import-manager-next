@@ -310,28 +310,27 @@ export function ExpenseLinesGrid({
       )}
 
       {/* Compact Grid */}
-      <div className="overflow-x-auto rounded-md border">
-        <Table>
-          <TableHeader className="bg-muted/50">
-            <TableRow className="text-xs hover:bg-transparent">
-              <TableHead className="w-10 text-center px-2">#</TableHead>
-              <TableHead className="min-w-[220px] px-2">Expense Type</TableHead>
-              <TableHead className="w-32 px-2">Basic (INR)</TableHead>
-              <TableHead className="w-24 px-2 text-center">
-                {anyManualGst ? 'CGST (₹)' : 'CGST%'}
-              </TableHead>
-              <TableHead className="w-24 px-2 text-center">
-                {anyManualGst ? 'SGST (₹)' : 'SGST%'}
-              </TableHead>
-              <TableHead className="w-24 px-2 text-center">
-                {anyManualGst ? 'IGST (₹)' : 'IGST%'}
-              </TableHead>
-              <TableHead className="w-20 px-2 text-center">TDS%</TableHead>
-              <TableHead className="w-28 px-2 text-right">Net (INR)</TableHead>
-              <TableHead className="min-w-[130px] px-2">Remarks</TableHead>
-              <TableHead stickyActions className="w-20 px-2 text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
+      <Table>
+        <TableHeader className="bg-muted/50">
+          <TableRow className="text-xs hover:bg-transparent">
+            <TableHead className="w-10 min-w-[40px] text-center px-2">#</TableHead>
+            <TableHead className="min-w-[240px] px-2">Expense Type</TableHead>
+            <TableHead className="w-32 min-w-[132px] px-2 text-right">Basic (INR)</TableHead>
+            <TableHead className="w-26 min-w-[104px] px-2 text-center">
+              {anyManualGst ? 'CGST (₹)' : 'CGST%'}
+            </TableHead>
+            <TableHead className="w-26 min-w-[104px] px-2 text-center">
+              {anyManualGst ? 'SGST (₹)' : 'SGST%'}
+            </TableHead>
+            <TableHead className="w-26 min-w-[104px] px-2 text-center">
+              {anyManualGst ? 'IGST (₹)' : 'IGST%'}
+            </TableHead>
+            <TableHead className="w-22 min-w-[88px] px-2 text-center">TDS%</TableHead>
+            <TableHead className="w-28 min-w-[112px] px-2 text-right whitespace-nowrap">Net (INR)</TableHead>
+            <TableHead className="min-w-[170px] px-2">Remarks</TableHead>
+            <TableHead stickyActions className="w-20 min-w-[76px] px-2 text-right">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
           <TableBody>
             {lines.map((line, idx) => {
               const isDup = Boolean(line.expenseTypeId && analysis.duplicateTypeIds.has(line.expenseTypeId));
@@ -452,7 +451,7 @@ export function ExpenseLinesGrid({
                           lineAmountRefs.current[line.key] = el;
                         }
                       }}
-                      className="h-8 text-xs font-mono text-right"
+                      className="h-8 text-xs font-mono tabular-nums text-right px-2"
                       type="number"
                       min="0"
                       step="1"
@@ -629,8 +628,7 @@ export function ExpenseLinesGrid({
               );
             })}
           </TableBody>
-        </Table>
-      </div>
+      </Table>
 
       <div className="flex justify-end">
         <Button
