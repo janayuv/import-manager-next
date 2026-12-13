@@ -55,6 +55,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUnsavedChangesReporter } from '@/contexts/UnsavedChangesContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import { formatCurrencyAmount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import {
   WIZARD_MILESTONES,
@@ -92,11 +93,7 @@ const ACTIVITY_BADGE: Record<
 };
 
 function formatCurrencyValue(currency: string, value: number): string {
-  const cur = (currency || 'USD').trim();
-  return `${cur} ${Number(value || 0).toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatCurrencyAmount(value, currency || 'USD');
 }
 
 function InlineLoading({ label }: { label: string }) {

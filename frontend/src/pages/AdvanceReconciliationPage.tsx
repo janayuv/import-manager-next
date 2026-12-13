@@ -52,6 +52,7 @@ import {
 } from '@/services/payment-po-service';
 import { invoiceService, type InvoiceSummary } from '@/services/shipment-invoice-service';
 import { useModuleSettings } from '@/contexts/ThemeContext';
+import { formatCurrencyAmount } from '@/lib/format';
 
 export function AdvanceReconciliationPage() {
   const { itemsPerPage: pageSize } = useModuleSettings('advanceRecon');
@@ -329,7 +330,7 @@ export function AdvanceReconciliationPage() {
                     <TableHead className="text-right">Total Invoiced</TableHead>
                     <TableHead className="text-right">Variance / Difference</TableHead>
                     <TableHead>Reconciliation Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -357,14 +358,14 @@ export function AdvanceReconciliationPage() {
                             <TableCell className="font-semibold text-primary">{rec.poNumber}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">{rec.poDate}</TableCell>
                             <TableCell className="font-medium text-xs">{rec.supplierName}</TableCell>
-                            <TableCell className="text-right font-medium text-xs">
-                              {rec.currency} {rec.poTotalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <TableCell className="text-right font-medium text-xs whitespace-nowrap">
+                              {formatCurrencyAmount(rec.poTotalAmount, rec.currency)}
                             </TableCell>
-                            <TableCell className="text-right font-semibold text-emerald-600 text-xs">
-                              {rec.currency} {rec.advancePaidAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <TableCell className="text-right font-semibold text-emerald-600 text-xs whitespace-nowrap">
+                              {formatCurrencyAmount(rec.advancePaidAmount, rec.currency)}
                             </TableCell>
-                            <TableCell className="text-right font-semibold text-blue-600 text-xs">
-                              {rec.currency} {rec.totalInvoicedAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <TableCell className="text-right font-semibold text-blue-600 text-xs whitespace-nowrap">
+                              {formatCurrencyAmount(rec.totalInvoicedAmount, rec.currency)}
                             </TableCell>
                             <TableCell className="text-right">
                               {getVarianceBadge(rec.varianceType, rec.varianceAmount, rec.currency)}
@@ -432,17 +433,17 @@ export function AdvanceReconciliationPage() {
                                           <TableRow key={inv.invoiceId} className="text-xs">
                                             <TableCell className="font-semibold text-primary">{inv.invoiceNumber}</TableCell>
                                             <TableCell className="text-muted-foreground">{inv.invoiceDate}</TableCell>
-                                            <TableCell className="text-right font-medium">
-                                              {inv.currency} {inv.invoiceValue.toFixed(2)}
+                                            <TableCell className="text-right font-medium whitespace-nowrap">
+                                              {formatCurrencyAmount(inv.invoiceValue, inv.currency)}
                                             </TableCell>
-                                            <TableCell className="text-right text-emerald-600 font-medium">
-                                              {inv.advanceAllocated > 0 ? `${inv.currency} ${inv.advanceAllocated.toFixed(2)}` : '-'}
+                                            <TableCell className="text-right text-emerald-600 font-medium whitespace-nowrap">
+                                              {inv.advanceAllocated > 0 ? formatCurrencyAmount(inv.advanceAllocated, inv.currency) : '-'}
                                             </TableCell>
-                                            <TableCell className="text-right text-blue-600 font-medium">
-                                              {inv.directPaid > 0 ? `${inv.currency} ${inv.directPaid.toFixed(2)}` : '-'}
+                                            <TableCell className="text-right text-blue-600 font-medium whitespace-nowrap">
+                                              {inv.directPaid > 0 ? formatCurrencyAmount(inv.directPaid, inv.currency) : '-'}
                                             </TableCell>
-                                            <TableCell className="text-right font-bold text-orange-600">
-                                              {inv.currency} {inv.balanceRemaining.toFixed(2)}
+                                            <TableCell className="text-right font-bold text-orange-600 whitespace-nowrap">
+                                              {formatCurrencyAmount(inv.balanceRemaining, inv.currency)}
                                             </TableCell>
                                             <TableCell>
                                               <Badge variant="outline" className="text-[10px]">

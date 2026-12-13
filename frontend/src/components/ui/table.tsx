@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils';
 
 export const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(
   ({ className, ...props }, ref) => (
-    <div className="relative w-full overflow-auto rounded-md border border-border">
+    <div className="relative w-full overflow-x-auto overflow-y-visible rounded-md border border-border">
       <table ref={ref} className={cn('w-full caption-bottom text-sm', className)} {...props} />
     </div>
   ),
@@ -41,19 +41,26 @@ export const TableRow = React.forwardRef<
 ));
 TableRow.displayName = 'TableRow';
 
-export const TableHead = React.forwardRef<
-  HTMLTableCellElement,
-  React.ThHTMLAttributes<HTMLTableCellElement>
->(({ className, ...props }, ref) => (
-  <th
-    ref={ref}
-    className={cn(
-      'h-10 px-3 text-left align-middle text-xs font-semibold uppercase tracking-wide text-muted-foreground',
-      className,
-    )}
-    {...props}
-  />
-));
+export interface TableHeadProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
+  stickyActions?: boolean;
+}
+
+export const TableHead = React.forwardRef<HTMLTableCellElement, TableHeadProps>(
+  ({ className, stickyActions = false, children, ...props }, ref) => (
+    <th
+      ref={ref}
+      data-actions-col={stickyActions ? 'true' : undefined}
+      className={cn(
+        'h-10 px-3 text-left align-middle text-xs font-semibold uppercase tracking-wide text-muted-foreground',
+        stickyActions && 'whitespace-nowrap',
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </th>
+  ),
+);
 TableHead.displayName = 'TableHead';
 
 export const TableCell = React.forwardRef<

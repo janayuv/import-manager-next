@@ -273,7 +273,7 @@ export function BOERegistryPage() {
                     <TableHead>Duty Calc (INR)</TableHead>
                     <TableHead>Duty Paid (INR)</TableHead>
                     <TableHead>Recon Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -431,7 +431,7 @@ export function BOERegistryPage() {
                     <TableHead>Duty Amount</TableHead>
                     <TableHead>Duty Paid</TableHead>
                     <TableHead>Challan</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

@@ -54,7 +54,7 @@ var browseAllowlist = map[string]browseTableSpec{
 	"backups":             {PrimaryKey: "id", HasSoftDel: false, Editable: false},
 	"backup_schedules":    {PrimaryKey: "id", HasSoftDel: false, Editable: true},
 	"app_settings":        {PrimaryKey: "key", HasSoftDel: false, Editable: true},
-	"audit_log":           {PrimaryKey: "id", HasSoftDel: false, Editable: false},
+	"audit_logs":          {PrimaryKey: "id", HasSoftDel: false, Editable: false},
 }
 
 var coreEntityOrder = []string{
@@ -65,6 +65,18 @@ var coreEntityOrder = []string{
 
 var protectedEditColumns = []string{
 	"id", "key", "password_hash", "deleted_at", "deleted_by", "created_at",
+}
+
+const redactedBrowseValue = "[REDACTED]"
+
+func isProtectedAppSettingKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	if lower == "" {
+		return false
+	}
+	return strings.HasPrefix(lower, "auth.") ||
+		strings.Contains(lower, "hard_delete_pin") ||
+		audit.IsSensitiveKey(lower)
 }
 
 type childDependencySpec struct {
@@ -243,15 +255,26 @@ func (s *Service) BrowseTable(req models.BrowseTableRequest) (models.BrowseTable
 	if spec.HasSoftDel && !req.IncludeDeleted {
 		whereParts = append(whereParts, `deleted_at IS NULL`)
 	}
+	tblName := strings.TrimSpace(req.TableName)
 	search := strings.TrimSpace(req.Search)
 	if search != "" {
 		likeParts := make([]string, 0, len(cols))
 		likeArg := "%" + search + "%"
 		for _, c := range cols {
+			if audit.IsSensitiveKey(c) {
+				continue
+			}
+			if strings.EqualFold(tblName, "app_settings") && strings.EqualFold(c, "value") {
+				likeParts = append(likeParts, `(LOWER(key) NOT LIKE 'auth.%' AND LOWER(key) NOT LIKE '%hard_delete_pin%' AND LOWER(key) NOT LIKE '%secret%' AND LOWER(key) NOT LIKE '%password%' AND LOWER(key) NOT LIKE '%token%' AND LOWER(key) NOT LIKE '%totp%' AND LOWER(key) NOT LIKE '%recovery%' AND LOWER(key) NOT LIKE '%pinhash%' AND LOWER(key) NOT LIKE '%pin_hash%' AND LOWER(key) NOT LIKE '%api_key%' AND LOWER(key) NOT LIKE '%apikey%' AND LOWER(key) NOT LIKE '%passphrase%' AND LOWER(key) NOT LIKE '%oauth%' AND LOWER(key) NOT LIKE '%credential%' AND CAST("value" AS TEXT) LIKE ?)`)
+				args = append(args, likeArg)
+				continue
+			}
 			likeParts = append(likeParts, fmt.Sprintf(`CAST(%s AS TEXT) LIKE ?`, transactions.QuoteIdent(c)))
 			args = append(args, likeArg)
 		}
-		whereParts = append(whereParts, "("+strings.Join(likeParts, " OR ")+")")
+		if len(likeParts) > 0 {
+			whereParts = append(whereParts, "("+strings.Join(likeParts, " OR ")+")")
+		}
 	}
 
 	whereClause := ""
@@ -292,11 +315,33 @@ func (s *Service) BrowseTable(req models.BrowseTableRequest) (models.BrowseTable
 		}
 		rowMap := make(map[string]any, len(cols))
 		for i, colName := range cols {
+			if audit.IsSensitiveKey(colName) {
+				rowMap[colName] = redactedBrowseValue
+				continue
+			}
 			switch v := dest[i].(type) {
 			case []byte:
 				rowMap[colName] = string(v)
 			default:
 				rowMap[colName] = v
+			}
+		}
+		if strings.EqualFold(tblName, "app_settings") {
+			if rowKey, ok := rowMap["key"].(string); ok && isProtectedAppSettingKey(rowKey) {
+				rowMap["value"] = redactedBrowseValue
+			}
+		} else if strings.EqualFold(tblName, "audit_logs") {
+			auditTbl := fmt.Sprint(rowMap["table_name"])
+			if auditTbl == "" || auditTbl == "<nil>" {
+				auditTbl = fmt.Sprint(rowMap["tableName"])
+			}
+			auditRowID := fmt.Sprint(rowMap["row_id"])
+			rowSensitive := strings.EqualFold(auditTbl, "users") ||
+				(strings.EqualFold(auditTbl, "app_settings") && isProtectedAppSettingKey(auditRowID))
+			for _, jsonCol := range []string{"before_json", "after_json", "metadata"} {
+				if rawVal, ok := rowMap[jsonCol].(string); ok && rawVal != "" {
+					rowMap[jsonCol] = audit.RedactJSONStringWithContext(rawVal, rowSensitive)
+				}
 			}
 		}
 		resultRows = append(resultRows, rowMap)
@@ -334,6 +379,9 @@ func (s *Service) UpdateTableCell(req models.UpdateTableCellRequest) error {
 	col := strings.TrimSpace(req.Column)
 	if slices.Contains(protectedEditColumns, strings.ToLower(col)) {
 		return fmt.Errorf("column %q is protected and cannot be inline edited", col)
+	}
+	if strings.EqualFold(strings.TrimSpace(req.TableName), "app_settings") && isProtectedAppSettingKey(req.RowID) {
+		return fmt.Errorf("setting %q is protected and cannot be inline edited", req.RowID)
 	}
 	cols, err := s.listTableColumns(ctx, req.TableName)
 	if err != nil {

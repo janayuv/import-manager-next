@@ -55,6 +55,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
 import { downloadTextFile } from '@/lib/download';
+import { formatCurrencyAmount } from '@/lib/format';
 import {
   optionsService,
   supplierService,
@@ -617,7 +618,7 @@ export function SuppliersPage() {
               {table.getHeaderGroups().map((hg) => (
                 <TableRow key={hg.id}>
                   {hg.headers.map((header) => (
-                    <TableHead key={header.id}>
+                    <TableHead key={header.id} stickyActions={header.column.id === 'actions'}>
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
@@ -729,7 +730,7 @@ export function SuppliersPage() {
                         <TableCell>{rec.invoiceNumber}</TableCell>
                         <TableCell>{rec.invoiceDate}</TableCell>
                         <TableCell>
-                          {rec.currency} {rec.invoiceValue.toLocaleString()}
+                          {formatCurrencyAmount(rec.invoiceValue, rec.currency)}
                         </TableCell>
                         <TableCell>{rec.status || '-'}</TableCell>
                       </TableRow>

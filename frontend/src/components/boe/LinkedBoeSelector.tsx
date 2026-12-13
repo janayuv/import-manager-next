@@ -593,7 +593,7 @@ export function LinkedBoeSelector({
                     <TableHead className="text-right">Assessable Value (INR)</TableHead>
                     <TableHead className="text-right">Duty Paid (INR)</TableHead>
                     <TableHead>Challan / Payment</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
+                    <TableHead stickyActions className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

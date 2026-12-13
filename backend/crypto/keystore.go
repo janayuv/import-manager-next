@@ -30,6 +30,9 @@ const (
 // ErrSecretNotFound is returned when a named secret is not present in the credential store.
 var ErrSecretNotFound = errors.New("secret not found")
 
+// ErrDatabaseKeyMissing is returned when an existing database is found on disk without a stored key.
+var ErrDatabaseKeyMissing = errors.New("database encryption key missing or empty")
+
 // KeyStore abstracts retrieval and persistence of the local database encryption key.
 type KeyStore interface {
 	GetOrCreateDatabaseKey() (string, error)
@@ -45,9 +48,10 @@ type SecretStore interface {
 
 // WinCredKeyStore uses Windows Credential Manager to protect keys and OAuth tokens.
 type WinCredKeyStore struct {
-	Service string
-	Account string
-	mu      sync.Mutex
+	Service      string
+	Account      string
+	DatabasePath string
+	mu           sync.Mutex
 }
 
 // NewWinCredKeyStore returns the default Windows Credential Manager store.
@@ -55,6 +59,16 @@ func NewWinCredKeyStore() *WinCredKeyStore {
 	return &WinCredKeyStore{
 		Service: CredentialServiceName,
 		Account: dbKeyAccountName,
+	}
+}
+
+// NewWinCredKeyStoreForDatabase returns a Credential Manager store bound to databasePath
+// so GetOrCreateDatabaseKey never generates a fresh key when an encrypted database already exists.
+func NewWinCredKeyStoreForDatabase(databasePath string) *WinCredKeyStore {
+	return &WinCredKeyStore{
+		Service:      CredentialServiceName,
+		Account:      dbKeyAccountName,
+		DatabasePath: strings.TrimSpace(databasePath),
 	}
 }
 
@@ -133,7 +147,9 @@ func (s *WinCredKeyStore) DeleteSecret(account string) error {
 }
 
 // GetOrCreateDatabaseKey reads the persisted 256-bit hex key from Windows Credential Manager,
-// creating and storing a new cryptographically random key on first run.
+// creating and storing a new cryptographically random key on first run when no database exists yet.
+// If DatabasePath already exists on disk and the stored key is missing or empty, it refuses to
+// generate a new key so the caller can restore the key or recover from an encrypted backup.
 func (s *WinCredKeyStore) GetOrCreateDatabaseKey() (string, error) {
 	if envKey := strings.TrimSpace(os.Getenv("IMPORT_MANAGER_DB_KEY")); envKey != "" {
 		return envKey, nil
@@ -143,6 +159,21 @@ func (s *WinCredKeyStore) GetOrCreateDatabaseKey() (string, error) {
 		return existing, nil
 	} else if err != nil && !errors.Is(err, ErrSecretNotFound) {
 		return "", err
+	}
+
+	if dbPath := strings.TrimSpace(s.DatabasePath); dbPath != "" {
+		info, statErr := os.Stat(dbPath)
+		if statErr == nil && !info.IsDir() {
+			return "", fmt.Errorf(
+				"%w: existing database %s found without an encryption key in Credential Manager (%s); "+
+					"refusing to generate a new key because it cannot decrypt existing data. "+
+					"Restore the Windows Credential Manager entry, set IMPORT_MANAGER_DB_KEY, or restore from an encrypted backup using ImportIMKey",
+				ErrDatabaseKeyMissing, dbPath, targetName(s.Service, s.Account),
+			)
+		}
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect database %s before key creation: %w", dbPath, statErr)
+		}
 	}
 
 	raw := make([]byte, 32)

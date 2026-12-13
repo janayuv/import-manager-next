@@ -19,10 +19,12 @@ func TestDefaultProfileIncludesCBICRatesAndReconciledBOE(t *testing.T) {
 		"supplier",
 		"itemMaster",
 		"expenses",
+		"expenseReports",
 		"cbicRates",
 		"reconciledBoe",
 		"landedCost",
 		"partPeriodAnalysis",
+		"operationsCenter",
 	}
 
 	for _, modKey := range expectedModules {
@@ -49,10 +51,12 @@ func TestEnforceInvariantsPopulatesMissingCBICRatesAndReconciledBOE(t *testing.T
 	delete(p.Modules, "advanceRecon")
 	delete(p.Modules, "landedCost")
 	delete(p.Modules, "partPeriodAnalysis")
+	delete(p.Modules, "expenseReports")
+	delete(p.Modules, "operationsCenter")
 
 	enforceInvariants(&p)
 
-	for _, key := range []string{"cbicRates", "reconciledBoe", "transitTracker", "purchaseOrders", "payments", "advanceRecon", "landedCost", "partPeriodAnalysis"} {
+	for _, key := range []string{"cbicRates", "reconciledBoe", "transitTracker", "purchaseOrders", "payments", "advanceRecon", "landedCost", "partPeriodAnalysis", "expenseReports", "operationsCenter"} {
 		if _, ok := p.Modules[key]; !ok {
 			t.Errorf("enforceInvariants failed to populate missing %s", key)
 		}

@@ -64,9 +64,11 @@ const MODULE_LABELS: Record<string, string> = {
   supplier: 'Suppliers',
   itemMaster: 'Item Master',
   expenses: 'Expenses',
+  expenseReports: 'Expense Reports',
   cbicRates: 'CBIC Rates',
   landedCost: 'Landed Cost Report',
   partPeriodAnalysis: 'Part Period Analysis',
+  operationsCenter: 'Operations Center',
 };
 
 const DEFAULT_OPEN_COVER_CONFIG: OpenCoverConfig = {

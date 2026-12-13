@@ -53,9 +53,7 @@ func run() int {
 			Handler:    application.AssetFileServerFS(assets),
 			Middleware: roGuard.Middleware(),
 		},
-		Windows: application.WindowsOptions{
-			WndProcInterceptor: nil,
-		},
+		Windows: devWindowsOptions(),
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.janayuv.import-manager-next",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {

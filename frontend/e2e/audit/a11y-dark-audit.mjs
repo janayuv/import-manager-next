@@ -3,8 +3,7 @@ import path from 'node:path';
 import { AUDIT_ROUTES, installWailsRuntimeMock } from '../wails-mocks.mjs';
 
 export async function runA11yDarkAudit(page, { baseUrl, outDir }) {
-  const shotDir = path.join(outDir, 'screenshots', 'dark');
-  fs.mkdirSync(shotDir, { recursive: true });
+  const shotBase = path.join(outDir, 'screenshots');
 
   const unknownMethods = new Map();
   let cur = 'init';
@@ -16,7 +15,6 @@ export async function runA11yDarkAudit(page, { baseUrl, outDir }) {
       }
     },
   });
-  await page.setViewportSize({ width: 1366, height: 768 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(350);
@@ -36,17 +34,26 @@ export async function runA11yDarkAudit(page, { baseUrl, outDir }) {
     results.pageErrors.push({ route: cur, message: String((err && err.message) || err) });
   });
 
-  for (const r of AUDIT_ROUTES) {
-    cur = r.slug;
-    await page.goto(`${baseUrl}/#${r.path}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(450);
-    await page
-      .locator('text=Loading workspace module...')
-      .waitFor({ state: 'hidden', timeout: 4000 })
-      .catch(() => {});
-    await page.waitForTimeout(150);
+  for (const vp of [
+    { w: 1344, h: 801, label: '1344' },
+    { w: 1366, h: 768, label: '1366' },
+    { w: 1920, h: 1080, label: '1920' },
+  ]) {
+    const shotDir = path.join(shotBase, `dark-${vp.label}`);
+    fs.mkdirSync(shotDir, { recursive: true });
+    await page.setViewportSize({ width: vp.w, height: vp.h });
 
-    await page.screenshot({ path: path.join(shotDir, `${r.slug}.png`), fullPage: false });
+    for (const r of AUDIT_ROUTES) {
+      cur = `${r.slug}@${vp.label}`;
+      await page.goto(`${baseUrl}/#${r.path}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(450);
+      await page
+        .locator('text=Loading workspace module...')
+        .waitFor({ state: 'hidden', timeout: 4000 })
+        .catch(() => {});
+      await page.waitForTimeout(150);
+
+      await page.screenshot({ path: path.join(shotDir, `${r.slug}.png`), fullPage: false });
 
     const audit = await page.evaluate(() => {
       const htmlDark = document.documentElement.classList.contains('dark');
@@ -242,7 +249,7 @@ export async function runA11yDarkAudit(page, { baseUrl, outDir }) {
       audit.tablesWithoutTh > 0
     ) {
       results.a11yIssues.push({
-        route: r.slug,
+        route: cur,
         missingH1: audit.missingH1,
         headingSkips: audit.headingSkips,
         unnamedButtonsCount: audit.unnamedButtonsCount,
@@ -256,13 +263,14 @@ export async function runA11yDarkAudit(page, { baseUrl, outDir }) {
     }
     if (!audit.htmlDark || audit.hardcodedLightSurfaceCount > 0 || audit.lowContrastCount > 0) {
       results.darkModeIssues.push({
-        route: r.slug,
+        route: cur,
         htmlDark: audit.htmlDark,
         hardcodedLightSurfaceCount: audit.hardcodedLightSurfaceCount,
         hardcodedLightSurfaceSample: audit.hardcodedLightSurfaceSample,
         lowContrastCount: audit.lowContrastCount,
         lowContrastSample: audit.lowContrastSample,
       });
+    }
     }
   }
 

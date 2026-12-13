@@ -6,6 +6,7 @@ import { AppIcon, ICON_STROKE_WIDTH } from '@/components/ui/icon';
 import { NativeSelect } from '@/components/ui/native-select';
 import { PageHeader } from '@/components/ui/page-header';
 import { EmptyState, ErrorState, LoadingState, StatusBanner } from '@/components/ui/state-view';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 describe('Design System Primitives', () => {
   it('renders Badge as a span with semantic variants so it is valid inside paragraphs', () => {
@@ -85,5 +86,30 @@ describe('Design System Primitives', () => {
     const svg = container.querySelector('svg');
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute('stroke-width', String(ICON_STROKE_WIDTH));
+  });
+
+  it('marks only explicit stickyActions TableHead headers with data-actions-col', () => {
+    render(
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Action</TableHead>
+            <TableHead>Actions</TableHead>
+            <TableHead stickyActions>Manage</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow>
+            <TableCell>UPDATE</TableCell>
+            <TableCell>Summary</TableCell>
+            <TableCell>Edit</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'Action' })).not.toHaveAttribute('data-actions-col');
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).not.toHaveAttribute('data-actions-col');
+    expect(screen.getByRole('columnheader', { name: 'Manage' })).toHaveAttribute('data-actions-col', 'true');
   });
 });

@@ -329,7 +329,7 @@ export function ExpenseLinesGrid({
               <TableHead className="w-20 px-2 text-center">TDS%</TableHead>
               <TableHead className="w-28 px-2 text-right">Net (INR)</TableHead>
               <TableHead className="min-w-[130px] px-2">Remarks</TableHead>
-              <TableHead className="w-20 px-2 text-right">Actions</TableHead>
+              <TableHead stickyActions className="w-20 px-2 text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

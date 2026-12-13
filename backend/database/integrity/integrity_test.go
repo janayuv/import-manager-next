@@ -94,7 +94,7 @@ func TestLiveUserDatabaseIntegrityAndForeignKeys(t *testing.T) {
 		t.Skip("Live database does not exist at " + dbPath)
 	}
 
-	keyStore := crypto.NewWinCredKeyStore()
+	keyStore := crypto.NewWinCredKeyStoreForDatabase(dbPath)
 	dbKey, err := keyStore.GetOrCreateDatabaseKey()
 	if err != nil {
 		t.Fatalf("resolve db key: %v", err)

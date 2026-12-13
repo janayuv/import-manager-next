@@ -1,3 +1,4 @@
+import { getCurrencyLocale } from '@/lib/format';
 import type { PaymentAnnexure } from '@/services/payment-po-service';
 
 function triggerDownload(blob: Blob, filename: string) {
@@ -145,15 +146,16 @@ export async function exportPaymentAnnexurePdf(annexure: PaymentAnnexure): Promi
   doc.text(`SWIFT / BIC: ${annexure.beneficiarySwift || 'N/A'}`, 215, 46);
 
   // Table
+  const locale = getCurrencyLocale(annexure.currency);
   const tableData = annexure.items.map((it) => [
     it.slNo,
     it.documentType,
     it.documentNumber,
     it.documentDate,
-    it.grossAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-    it.advanceAdjusted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-    it.deductions.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-    it.netAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    it.grossAmount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    it.advanceAdjusted.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    it.deductions.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    it.netAmount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
     it.paymentTermMilestone,
     it.remarks,
   ]);
@@ -178,10 +180,10 @@ export async function exportPaymentAnnexurePdf(annexure: PaymentAnnexure): Promi
       '',
       'TOTAL',
       '',
-      annexure.totalGrossAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-      annexure.totalAdvanceAdjusted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-      annexure.totalDeductions.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-      annexure.totalNetAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      annexure.totalGrossAmount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      annexure.totalAdvanceAdjusted.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      annexure.totalDeductions.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      annexure.totalNetAmount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
       '',
       '',
     ]],

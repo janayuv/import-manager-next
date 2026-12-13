@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { AIInvoiceExtractDialog } from '@/components/ai/AIInvoiceExtractDialog';
+import { formatCurrencyAmount } from '@/lib/format';
 import type { AIExtractedInvoiceResult } from '@/services/ai-service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -100,11 +101,7 @@ function mergeSelectedOption(options: LookupOption[], currentValue: string): Loo
 }
 
 function formatCurrencyValue(currency: string, value: number): string {
-  const cur = (currency || 'USD').trim();
-  return `${cur} ${Number(value || 0).toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatCurrencyAmount(value, currency || 'USD');
 }
 
 export interface StepReceivedInvoicePanelProps {

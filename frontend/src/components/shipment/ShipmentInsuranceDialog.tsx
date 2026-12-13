@@ -27,6 +27,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { emitAppAction } from '@/lib/app-events';
+import { formatCurrencyAmount } from '@/lib/format';
 import {
   buildInsuranceIntimationEmailDraft,
   exportOpenCoverDeclarationExcel,
@@ -551,11 +552,8 @@ export function ShipmentInsuranceDialog({
               {detail && (
                 <DialogDescription className="mt-1">
                   {detail.supplierName} • Invoice {detail.invoiceNumber} ({detail.invoiceDate}) •{' '}
-                  {detail.incoterm} • {detail.invoiceCurrency}{' '}
-                  {detail.invoiceValueFc.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
+                  {detail.incoterm} •{' '}
+                  {formatCurrencyAmount(detail.invoiceValueFc, detail.invoiceCurrency)}
                 </DialogDescription>
               )}
             </div>
@@ -639,9 +637,8 @@ export function ShipmentInsuranceDialog({
                   <p className="text-xs text-muted-foreground">
                     Currency: <strong>{detail.invoiceCurrency}</strong> • Invoice Value (FC):{' '}
                     <strong>
-                      {detail.invoiceValueFc.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
+                      {formatCurrencyAmount(detail.invoiceValueFc, detail.invoiceCurrency, {
+                        showCurrency: 'none',
                       })}
                     </strong>
                   </p>

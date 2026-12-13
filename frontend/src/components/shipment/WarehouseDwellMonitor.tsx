@@ -226,7 +226,7 @@ export function WarehouseDwellMonitor({ onSelectShipment }: WarehouseDwellMonito
               <TableHead>Gate-Out / Delivery</TableHead>
               <TableHead>Days in Warehouse</TableHead>
               <TableHead>Billable Storage</TableHead>
-              <TableHead className="text-right">Action</TableHead>
+              <TableHead stickyActions className="text-right">Action</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

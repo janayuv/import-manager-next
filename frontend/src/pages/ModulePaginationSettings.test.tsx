@@ -17,10 +17,12 @@ import { AdvanceReconciliationPage } from '@/pages/AdvanceReconciliationPage';
 import { LandedCostReportPage } from '@/pages/LandedCostReportPage';
 import { PartPeriodAnalysisPage } from '@/pages/PartPeriodAnalysisPage';
 import { TransitShipmentsPage } from '@/pages/TransitShipmentsPage';
+import { ExpenseReportsPage } from '@/pages/ExpenseReportsPage';
+import { ExceptionQueuePanel } from '@/components/operations/ExceptionQueuePanel';
 import { supplierService, itemService } from '@/services/master-service';
 import { shipmentService, invoiceService } from '@/services/shipment-invoice-service';
 import { boeService, boeSummaryService } from '@/services/boe-service';
-import { expenseService, reportsService, type ExpenseInvoice } from '@/services/expense-service';
+import { expenseReportsService, expenseService, reportsService, type ExpenseInvoice } from '@/services/expense-service';
 import { paymentPOService } from '@/services/payment-po-service';
 import { cbicRatesService, type CBICExchangeRate } from '@/services/cbic-rates-service';
 import { settingsService, type AppSettingsProfile } from '@/services/dashboard-settings-service';
@@ -142,6 +144,9 @@ vi.mock('@/services/expense-service', () => ({
     getPartPeriodAnalysis: vi.fn(),
     searchParts: vi.fn().mockResolvedValue([]),
   },
+  expenseReportsService: {
+    getReport: vi.fn(),
+  },
   formatPaiseINR: (paise: number) => `₹${(paise / 100).toFixed(2)}`,
 }));
 
@@ -189,6 +194,7 @@ const mockProfileWith5Rows: AppSettingsProfile = {
     boe: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     boeSummary: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     expenses: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
+    expenseReports: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     cbicRates: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     reconciledBoe: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     purchaseOrders: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
@@ -196,6 +202,7 @@ const mockProfileWith5Rows: AppSettingsProfile = {
     advanceRecon: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     landedCost: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
     partPeriodAnalysis: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
+    operationsCenter: { visibleFields: [], itemsPerPage: 5, decimalPrecision: 2, dateFormat: 'DD/MM/YYYY', fieldCases: {} },
   },
   updatedAt: '2026-11-16T10:00:00Z',
 };
@@ -879,6 +886,109 @@ describe('Per-Module Table Pagination Settings (5 rows per page)', () => {
       expect(screen.getByText('INV-TR-1')).toBeInTheDocument();
       expect(screen.getByText('INV-TR-5')).toBeInTheDocument();
       expect(screen.queryByText('INV-TR-6')).not.toBeInTheDocument();
+    });
+  });
+
+  it('ExpenseReportsPage applies itemsPerPage = 5 from expenseReports settings', async () => {
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([]);
+    vi.mocked(expenseReportsService.getReport).mockResolvedValue({
+      viewMode: 'detailed',
+      detailedRows: Array.from({ length: 12 }, (_, i) => ({
+        expenseId: `er-${i + 1}`,
+        expenseInvoiceId: `ei-${i + 1}`,
+        invoiceNo: `EXP-REP-${i + 1}`,
+        invoiceDate: '2026-11-10',
+        shipmentId: 'sh-1',
+        shipmentInvoiceNo: 'INV-100',
+        serviceProviderId: 'sp-1',
+        serviceProviderName: 'Forwarder',
+        expenseTypeId: 'et-1',
+        expenseTypeName: 'Freight',
+        amountPaise: 10000,
+        cgstPaise: 900,
+        sgstPaise: 900,
+        igstPaise: 0,
+        tdsPaise: 200,
+        netPaise: 11600,
+        isPaidByClearingAgent: false,
+        clearingAgentId: '',
+        clearingAgentName: '',
+        chaReimburseInvoiceNo: '',
+        chaReimburseInvoiceDate: '',
+        totalPaise: 11800,
+        remarks: '',
+      })),
+      groupedRows: [],
+      totalLines: 12,
+      totalBasePaise: 120000,
+      totalTaxPaise: 21600,
+      totalTdsPaise: 2400,
+      totalGrossPaise: 141600,
+      totalNetPaise: 139200,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ThemeProvider>
+            <ExpenseReportsPage />
+          </ThemeProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Showing 1 to 5 of 12 entries \(Page 1 of 3\)/i)).toBeInTheDocument();
+      expect(screen.getByText('EXP-REP-1')).toBeInTheDocument();
+      expect(screen.getByText('EXP-REP-5')).toBeInTheDocument();
+      expect(screen.queryByText('EXP-REP-6')).not.toBeInTheDocument();
+    });
+  });
+
+  it('ExceptionQueuePanel applies itemsPerPage = 5 from operationsCenter settings', async () => {
+    const exceptions = Array.from({ length: 12 }, (_, i) => ({
+      id: `ex-${i + 1}`,
+      fingerprint: `fp-${i + 1}`,
+      entityType: 'shipment',
+      entityId: `shp-${i + 1}`,
+      invoiceNumber: `INV-EXC-${i + 1}`,
+      supplierName: 'Supplier Co',
+      shipmentStatus: 'in-transit',
+      exceptionType: 'OVERDUE_ETA',
+      priority: 'HIGH',
+      status: 'OPEN',
+      assignedTo: 'ops',
+      assignedAt: '2026-11-01T00:00:00Z',
+      slaDeadline: '2099-01-01T00:00:00Z',
+      slaStatus: 'ON_TIME',
+      escalationCount: 0,
+      resolvedBy: '',
+      resolvedAt: '',
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+    }));
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ThemeProvider>
+            <ExceptionQueuePanel
+              exceptions={exceptions}
+              canMutate={false}
+              restoreLocked={false}
+              onTransition={vi.fn()}
+            />
+          </ThemeProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Showing 1 to 5 of 12 exceptions \(Page 1 of 3\)/i)).toBeInTheDocument();
+      expect(screen.getByText('INV-EXC-1')).toBeInTheDocument();
+      expect(screen.getByText('INV-EXC-5')).toBeInTheDocument();
+      expect(screen.queryByText('INV-EXC-6')).not.toBeInTheDocument();
     });
   });
 });

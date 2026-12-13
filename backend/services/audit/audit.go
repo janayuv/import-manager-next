@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -110,9 +111,11 @@ func (s *Service) recordTableAuditWithExec(
 	tableName, rowID, action, userID string,
 	beforeObj, afterObj, metadata any,
 ) error {
-	beforeStr := marshalRedacted(beforeObj)
-	afterStr := marshalRedacted(afterObj)
-	metaStr := marshalRedacted(metadata)
+	rowIsSensitive := (strings.EqualFold(strings.TrimSpace(tableName), "app_settings") && IsSensitiveKey(rowID)) ||
+		strings.EqualFold(strings.TrimSpace(tableName), "users")
+	beforeStr := marshalRedactedWithContext(beforeObj, rowIsSensitive)
+	afterStr := marshalRedactedWithContext(afterObj, rowIsSensitive)
+	metaStr := marshalRedactedWithContext(metadata, false)
 
 	_, err := execFn(`
 		INSERT INTO audit_logs (table_name, "tableName", row_id, action, user_id, before_json, after_json, metadata)
@@ -182,6 +185,11 @@ func (s *Service) QueryAuditLogs(tableName, action string, limit int) ([]AuditEn
 		if scanErr := rows.Scan(&e.ID, &e.TableName, &e.RowID, &e.Action, &e.UserID, &e.BeforeJSON, &e.AfterJSON, &e.Metadata, &e.CreatedAt); scanErr != nil {
 			return nil, scanErr
 		}
+		rowIsSensitive := (strings.EqualFold(strings.TrimSpace(e.TableName), "app_settings") && IsSensitiveKey(e.RowID)) ||
+			strings.EqualFold(strings.TrimSpace(e.TableName), "users")
+		e.BeforeJSON = RedactJSONStringWithContext(e.BeforeJSON, rowIsSensitive)
+		e.AfterJSON = RedactJSONStringWithContext(e.AfterJSON, rowIsSensitive)
+		e.Metadata = RedactJSONStringWithContext(e.Metadata, false)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -217,39 +225,153 @@ func (s *Service) QueryUserActivityLogs(severity string, limit int) ([]UserActiv
 		if scanErr := rows.Scan(&e.ID, &e.UserID, &e.ActionName, &e.EntityType, &e.EntityID, &e.DetailsJSON, &e.Status, &e.Timestamp, &e.Severity); scanErr != nil {
 			return nil, scanErr
 		}
+		e.DetailsJSON = RedactJSONStringWithContext(e.DetailsJSON, IsSensitiveKey(e.EntityID))
 		out = append(out, e)
 	}
 	return out, rows.Err()
 }
 
+const redactedPlaceholder = "[REDACTED]"
+
+var (
+	secretHashRegex    = regexp.MustCompile(`\$(?:argon2(?:id|i|d)|2[aby])\$\S+`)
+	secretURIOrKeyExpr = regexp.MustCompile(`(?i)\b(?:otpauth://[^\s"']+|Bearer\s+[A-Za-z0-9._~+/=-]{8,}|sk-or-[A-Za-z0-9_-]{8,}|sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{12,}|1//[0-9A-Za-z_-]{16,})`)
+)
+
+// IsSensitiveKey reports whether a field name or settings key likely holds credentials, hashes, OTP secrets, or tokens.
+func IsSensitiveKey(name string) bool {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	norm = strings.ReplaceAll(norm, "_", "")
+	norm = strings.ReplaceAll(norm, "-", "")
+	norm = strings.ReplaceAll(norm, ".", "")
+	if norm == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"password",
+		"secret",
+		"token",
+		"apikey",
+		"totp",
+		"otpauth",
+		"recoverycode",
+		"passphrase",
+		"privatekey",
+		"accesskey",
+		"encryptionkey",
+		"dbkey",
+		"pinhash",
+		"harddeletepin",
+		"oauth",
+		"credential",
+		"authorization",
+	} {
+		if strings.Contains(norm, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// RedactJSONString masks sensitive keys, nested arrays/objects, and embedded credential/hash patterns inside a JSON or raw string.
+func RedactJSONString(raw string) string {
+	return RedactJSONStringWithContext(raw, false)
+}
+
+// RedactJSONStringWithContext behaves like RedactJSONString and also redacts "value" fields when rowIsSensitive is true.
+func RedactJSONStringWithContext(raw string, rowIsSensitive bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var decoded any
+		if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
+			cleaned := redactValue(decoded, rowIsSensitive)
+			if out, mErr := json.Marshal(cleaned); mErr == nil {
+				return string(out)
+			}
+		}
+	}
+	return redactSecretString(raw, rowIsSensitive)
+}
+
 func marshalRedacted(v any) string {
+	return marshalRedactedWithContext(v, false)
+}
+
+func marshalRedactedWithContext(v any, rowIsSensitive bool) string {
 	if v == nil {
 		return ""
+	}
+	if s, ok := v.(string); ok {
+		return RedactJSONStringWithContext(s, rowIsSensitive)
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return ""
 	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err == nil {
-		redactMap(m)
-		clean, err := json.Marshal(m)
-		if err == nil {
-			return string(clean)
+	var decoded any
+	if err := json.Unmarshal(b, &decoded); err == nil {
+		cleaned := redactValue(decoded, rowIsSensitive)
+		if cleanBytes, mErr := json.Marshal(cleaned); mErr == nil {
+			return string(cleanBytes)
 		}
 	}
-	return string(b)
+	return redactSecretString(string(b), rowIsSensitive)
 }
 
-func redactMap(m map[string]any) {
-	for k, v := range m {
-		lower := strings.ToLower(k)
-		if strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "api_key") || strings.Contains(lower, "apikey") {
-			m[k] = "[REDACTED]"
-			continue
+func redactValue(v any, rowIsSensitive bool) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		redactMapWithContext(tv, rowIsSensitive)
+		return tv
+	case []any:
+		for i := range tv {
+			tv[i] = redactValue(tv[i], false)
 		}
-		if sub, ok := v.(map[string]any); ok {
-			redactMap(sub)
+		return tv
+	case string:
+		trimmed := strings.TrimSpace(tv)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var nested any
+			if err := json.Unmarshal([]byte(trimmed), &nested); err == nil {
+				cleaned := redactValue(nested, rowIsSensitive)
+				if out, mErr := json.Marshal(cleaned); mErr == nil {
+					return string(out)
+				}
+			}
+		}
+		return redactSecretString(tv, rowIsSensitive)
+	default:
+		return v
+	}
+}
+
+func redactMapWithContext(m map[string]any, rowIsSensitive bool) {
+	hasSensitivePairKey := rowIsSensitive
+	for _, keyField := range []string{"key", "settingKey", "setting_key", "name", "column"} {
+		if rawKey, ok := m[keyField].(string); ok && IsSensitiveKey(rawKey) {
+			hasSensitivePairKey = true
+			break
 		}
 	}
+	for k, v := range m {
+		if IsSensitiveKey(k) || (hasSensitivePairKey && strings.EqualFold(k, "value")) {
+			if v != nil {
+				m[k] = redactedPlaceholder
+			}
+			continue
+		}
+		m[k] = redactValue(v, false)
+	}
+}
+
+func redactSecretString(s string, forceRedact bool) string {
+	if forceRedact && strings.TrimSpace(s) != "" {
+		return redactedPlaceholder
+	}
+	masked := secretHashRegex.ReplaceAllString(s, redactedPlaceholder)
+	masked = secretURIOrKeyExpr.ReplaceAllString(masked, redactedPlaceholder)
+	return masked
 }

@@ -26,12 +26,13 @@ import {
 import { SkeletonTable } from '@/components/ui/skeleton';
 import { downloadTextFile } from '@/lib/download';
 import { exportLandedCostPdf } from '@/lib/expense-export';
+import { formatCompactINR, formatDateSetting, formatINR } from '@/lib/format';
 import {
   reportsService,
   type LandedCostReport,
 } from '@/services/expense-service';
 import { supplierService, type Supplier } from '@/services/master-service';
-import { useModuleSettings } from '@/contexts/ThemeContext';
+import { useDateFormat, useModuleSettings } from '@/contexts/ThemeContext';
 
 export function LandedCostReportPage() {
   const navigate = useNavigate();
@@ -49,6 +50,7 @@ export function LandedCostReportPage() {
   const [report, setReport] = React.useState<LandedCostReport | null>(null);
 
   const { itemsPerPage: pageSize } = useModuleSettings('landedCost');
+  const dateFormat = useDateFormat('landedCost');
   const [page, setPage] = React.useState(1);
 
   React.useEffect(() => {
@@ -224,68 +226,92 @@ export function LandedCostReportPage() {
       </Card>
 
       {report && (
-        <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-8">
+        <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4 2xl:grid-cols-8">
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Total Items / Qty</CardDescription>
-              <CardTitle className="text-lg">
-                {report.summary.totalRows} / {report.summary.totalQuantity.toLocaleString()}
+              <CardTitle
+                className="text-base sm:text-lg leading-tight break-words tabular-nums"
+                title={`${report.summary.totalRows} items / ${report.summary.totalQuantity.toLocaleString('en-IN')}`}
+              >
+                {report.summary.totalRows} / {report.summary.totalQuantity.toLocaleString('en-IN')}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Material Value (INR)</CardDescription>
-              <CardTitle className="text-lg">
-                {(report.summary.totalMaterialValue || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalMaterialValue || 0)}
+              >
+                {formatCompactINR(report.summary.totalMaterialValue || 0)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Assessable Value</CardDescription>
-              <CardTitle className="text-lg">
-                {report.summary.totalAssessableValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalAssessableValue)}
+              >
+                {formatCompactINR(report.summary.totalAssessableValue)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Basic Duties (BCD+SWS)</CardDescription>
-              <CardTitle className="text-lg">
-                {report.summary.totalBasicDuties.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalBasicDuties)}
+              >
+                {formatCompactINR(report.summary.totalBasicDuties)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>IGST (Input Credit)</CardDescription>
-              <CardTitle className="text-lg text-muted-foreground">
-                {report.summary.totalIgst.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg text-muted-foreground tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalIgst)}
+              >
+                {formatCompactINR(report.summary.totalIgst)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>BOE Interest</CardDescription>
-              <CardTitle className="text-lg">
-                {(report.summary.totalBoeInterest || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalBoeInterest || 0)}
+              >
+                {formatCompactINR(report.summary.totalBoeInterest || 0)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Allocated Expenses</CardDescription>
-              <CardTitle className="text-lg">
-                {report.summary.totalBasicExpenses.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalBasicExpenses)}
+              >
+                {formatCompactINR(report.summary.totalBasicExpenses)}
               </CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Total Landed (Excl. IGST)</CardDescription>
-              <CardTitle className="text-lg text-primary">
-                {report.summary.totalLandedCostExIgst.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <CardTitle
+                className="text-lg text-primary tabular-nums whitespace-nowrap"
+                title={formatINR(report.summary.totalLandedCostExIgst)}
+              >
+                {formatCompactINR(report.summary.totalLandedCostExIgst)}
               </CardTitle>
             </CardHeader>
           </Card>
@@ -344,7 +370,9 @@ export function LandedCostReportPage() {
                       <TableRow key={`${r.invoiceNo}-${r.partNo}-${idx}`}>
                         <TableCell>{r.supplier}</TableCell>
                         <TableCell className="font-mono text-xs">{r.invoiceNo}</TableCell>
-                        <TableCell className="font-mono text-xs">{r.invoiceDate}</TableCell>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {formatDateSetting(r.invoiceDate, dateFormat, '—')}
+                        </TableCell>
                         <TableCell>
                           <button
                             type="button"
@@ -357,7 +385,9 @@ export function LandedCostReportPage() {
                         </TableCell>
                         <TableCell className="max-w-44 truncate">{r.description}</TableCell>
                         <TableCell>{r.unit}</TableCell>
-                        <TableCell className="text-right font-mono tabular-nums">{r.qty.toLocaleString()}</TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {r.qty.toLocaleString('en-IN')}
+                        </TableCell>
                         <TableCell className="text-right font-mono tabular-nums">{r.unitPrice.toFixed(2)}</TableCell>
                         <TableCell className="text-right font-mono tabular-nums">{materialVal.toFixed(2)}</TableCell>
                         <TableCell className="text-right font-mono tabular-nums">{r.assessableValue.toFixed(2)}</TableCell>

@@ -117,7 +117,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		return nil, fmt.Errorf("init logger: %w", err)
 	}
 
-	keyStore := crypto.NewWinCredKeyStore()
+	keyStore := crypto.NewWinCredKeyStoreForDatabase(cfg.Paths.DatabasePath)
 	dbKey, err := keyStore.GetOrCreateDatabaseKey()
 	if err != nil {
 		_ = logger.Close()

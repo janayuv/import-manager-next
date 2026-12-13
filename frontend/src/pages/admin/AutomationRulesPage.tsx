@@ -453,7 +453,7 @@ export function AutomationRulesPage() {
                         <TableHead>Canary Progress</TableHead>
                         <TableHead>Health</TableHead>
                         <TableHead>Failure &amp; Cost ({healthOverview.windowMinutes}m)</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
+                        <TableHead stickyActions className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>

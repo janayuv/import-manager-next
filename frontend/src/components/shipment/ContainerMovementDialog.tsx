@@ -659,7 +659,7 @@ export function ContainerMovementDialog({
                   <TableHead>Warehouse Dwell</TableHead>
                   <TableHead>Demurrage &amp; Detention</TableHead>
                   <TableHead>Delivery Date</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

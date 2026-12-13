@@ -1195,7 +1195,7 @@ export function RecycleBinPage() {
                         <TableHead>Record &amp; Summary</TableHead>
                         <TableHead>Retention</TableHead>
                         <TableHead>Deleted At / By</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
+                        <TableHead stickyActions className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>

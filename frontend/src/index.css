@@ -238,6 +238,25 @@
   .ui-grid-panels {
     @apply grid grid-cols-1 gap-4 lg:grid-cols-2;
   }
+
+  /* Keep trailing Actions columns visible when wide data tables scroll horizontally */
+  table:has(thead th:last-child[data-actions-col='true']) th:last-child,
+  table:has(thead th:last-child[data-actions-col='true']) td:last-child {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background-color: var(--card);
+    box-shadow: -6px 0 10px -6px color-mix(in srgb, var(--foreground) 14%, transparent);
+  }
+
+  table:has(thead th:last-child[data-actions-col='true']) thead th:last-child {
+    z-index: 2;
+    background-color: color-mix(in srgb, var(--muted) 55%, var(--card));
+  }
+
+  table:has(thead th:last-child[data-actions-col='true']) tbody tr:hover td:last-child {
+    background-color: color-mix(in srgb, var(--muted) 45%, var(--card));
+  }
 }
 
 /* Ensure touch-friendly tap targets on touchscreens / coarse pointers */

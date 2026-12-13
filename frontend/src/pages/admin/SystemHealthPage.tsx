@@ -461,7 +461,7 @@ export function SystemHealthPage() {
                   <TableHead>Status</TableHead>
                   <TableHead>Last Started</TableHead>
                   <TableHead>Last Completed</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

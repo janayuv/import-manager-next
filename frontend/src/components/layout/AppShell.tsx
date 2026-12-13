@@ -524,7 +524,7 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen md:h-screen md:overflow-hidden bg-background text-foreground">
       <GmailAgentBridge />
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 flex md:hidden" role="dialog" aria-modal="true" aria-label="Mobile navigation">
@@ -628,12 +628,12 @@ export function AppShell() {
         </nav>
 
         <div className={cn('space-y-2 border-t border-border', sidebarHidden ? 'p-2' : 'p-3')}>
-          <div className={sidebarHidden ? 'flex flex-col items-center gap-2' : 'flex items-center justify-between gap-2'}>
+          <div className="flex flex-col items-center gap-2">
             <ThemeModeToggle vertical={sidebarHidden} />
             <Button
               variant="outline"
               size="sm"
-              className={sidebarHidden ? 'h-8 w-8 p-0' : 'h-8 flex-1 justify-start gap-1.5 px-2 text-xs'}
+              className={sidebarHidden ? 'h-8 w-8 p-0' : 'h-8 w-full justify-center gap-1.5 px-2 text-xs'}
               onClick={() => setUpdateOpen(true)}
               title="Check for updates from GitHub"
               aria-label="Check for updates"
@@ -732,7 +732,7 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="@container flex-1 overflow-y-auto p-4 sm:p-6">
+        <main className="@container flex-1 overflow-y-auto [scrollbar-gutter:stable] p-4 sm:p-6">
           <React.Suspense
             fallback={<LoadingState label="Loading workspace module..." />}
           >

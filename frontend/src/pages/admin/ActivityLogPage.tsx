@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { History, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, History, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,15 +21,29 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useDateFormat } from '@/contexts/ThemeContext';
+import { maskAuditSnapshot } from '@/lib/audit-mask';
+import { formatDateTimeIST } from '@/lib/format';
 import { auditService, type AuditEntry } from '@/services/audit-service';
 
 export function ActivityLogPage() {
+  const dateFormat = useDateFormat();
   const [tableFilter, setTableFilter] = React.useState('');
   const [actionFilter, setActionFilter] = React.useState('ALL');
   const [entries, setEntries] = React.useState<AuditEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [pageSize, setPageSize] = React.useState(5);
   const [currentPage, setCurrentPage] = React.useState(1);
+  const [expandedRows, setExpandedRows] = React.useState<Record<number, boolean>>({});
+
+  const formatJsonPretty = (raw: string): string => {
+    if (!raw) return '-';
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      return raw;
+    }
+  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -129,20 +143,56 @@ export function ActivityLogPage() {
                   </TableCell>
                 </TableRow>
               ) : (
-                pagedEntries.map((entry) => (
-                  <TableRow key={entry.id}>
-                    <TableCell className="font-mono text-xs">{entry.createdAt}</TableCell>
-                    <TableCell className="font-mono text-xs">{entry.tableName}</TableCell>
-                    <TableCell className="font-mono text-xs">{entry.rowId}</TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{entry.action}</Badge>
-                    </TableCell>
-                    <TableCell>{entry.userId}</TableCell>
-                    <TableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
-                      {entry.afterJson || entry.beforeJson || '-'}
-                    </TableCell>
-                  </TableRow>
-                ))
+                pagedEntries.map((entry) => {
+                  const rawSnapshot = entry.afterJson || entry.beforeJson || '-';
+                  const snapshot = maskAuditSnapshot(rawSnapshot, {
+                    tableName: entry.tableName,
+                    rowId: entry.rowId,
+                  });
+                  const isExpanded = Boolean(expandedRows[entry.id]);
+                  return (
+                    <React.Fragment key={entry.id}>
+                      <TableRow>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {formatDateTimeIST(entry.createdAt, dateFormat)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{entry.tableName}</TableCell>
+                        <TableCell className="font-mono text-xs">{entry.rowId}</TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{entry.action}</Badge>
+                        </TableCell>
+                        <TableCell>{entry.userId}</TableCell>
+                        <TableCell className="max-w-xs font-mono text-xs text-muted-foreground">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRows((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                            }
+                            title={snapshot}
+                            aria-expanded={isExpanded}
+                            className="flex w-full items-center gap-1 text-left hover:text-foreground cursor-pointer"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">{snapshot}</span>
+                          </button>
+                        </TableCell>
+                      </TableRow>
+                      {isExpanded && (
+                        <TableRow className="bg-muted/30">
+                          <TableCell colSpan={6} className="p-3">
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-card p-2.5 font-mono text-xs text-foreground">
+                              {formatJsonPretty(snapshot)}
+                            </pre>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </React.Fragment>
+                  );
+                })
               )}
             </TableBody>
           </Table>

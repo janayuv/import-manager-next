@@ -33,7 +33,9 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ManageExpenseTypesDialog } from '@/components/master/ManageExpenseTypesDialog';
 import { ManageServiceProvidersDialog } from '@/components/master/ManageServiceProvidersDialog';
+import { useDateFormat, useModuleSettings } from '@/contexts/ThemeContext';
 import { downloadTextFile } from '@/lib/download';
+import { formatDateSetting } from '@/lib/format';
 import { exportExpenseReportExcel } from '@/lib/expense-export';
 import {
   expenseReportsService,
@@ -55,6 +57,9 @@ const REPORT_VIEWS: Array<{ id: ExpenseReportFilter['viewMode']; label: string }
 ];
 
 export function ExpenseReportsPage() {
+  const dateFormat = useDateFormat('expenses');
+  const { itemsPerPage: pageSize } = useModuleSettings('expenseReports');
+  const [page, setPage] = React.useState(1);
   const [viewMode, setViewMode] = React.useState<string>('detailed');
   const [startDate, setStartDate] = React.useState('');
   const [endDate, setEndDate] = React.useState('');
@@ -125,6 +130,40 @@ export function ExpenseReportsPage() {
   React.useEffect(() => {
     void loadReport();
   }, [loadReport]);
+
+  React.useEffect(() => {
+    setPage(1);
+  }, [
+    viewMode,
+    pageSize,
+    startDate,
+    endDate,
+    serviceProviderId,
+    expenseTypeId,
+    clearingAgentId,
+    chaReimburseInvoiceNo,
+    paidByClearingAgentFilter,
+    minAmountInr,
+    maxAmountInr,
+    search,
+  ]);
+
+  const activeTotalCount =
+    viewMode === 'detailed'
+      ? (report?.detailedRows ?? []).length
+      : (report?.groupedRows ?? []).length;
+  const totalPages = Math.max(1, Math.ceil(activeTotalCount / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedDetailedRows = React.useMemo(() => {
+    const rows = report?.detailedRows ?? [];
+    const start = (safePage - 1) * pageSize;
+    return rows.slice(start, start + pageSize);
+  }, [report?.detailedRows, safePage, pageSize]);
+  const pagedGroupedRows = React.useMemo(() => {
+    const rows = report?.groupedRows ?? [];
+    const start = (safePage - 1) * pageSize;
+    return rows.slice(start, start + pageSize);
+  }, [report?.groupedRows, safePage, pageSize]);
 
   const exportCsv = () => {
     if (!report) return;
@@ -444,9 +483,11 @@ export function ExpenseReportsPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  report!.detailedRows.map((r) => (
+                  pagedDetailedRows.map((r) => (
                     <TableRow key={r.expenseId}>
-                      <TableCell className="font-mono text-xs">{r.invoiceDate}</TableCell>
+                      <TableCell className="font-mono text-xs whitespace-nowrap">
+                        {formatDateSetting(r.invoiceDate, dateFormat, '—')}
+                      </TableCell>
                       <TableCell className="font-medium">{r.invoiceNo}</TableCell>
                       <TableCell className="font-mono text-xs">{r.shipmentInvoiceNo}</TableCell>
                       <TableCell>
@@ -500,7 +541,7 @@ export function ExpenseReportsPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  report!.groupedRows.map((g) => (
+                  pagedGroupedRows.map((g) => (
                     <TableRow key={g.groupKey}>
                       <TableCell className="font-medium">{g.groupLabel}</TableCell>
                       <TableCell className="text-right">{g.lineCount}</TableCell>
@@ -527,6 +568,33 @@ export function ExpenseReportsPage() {
                 )}
               </TableBody>
             </Table>
+          )}
+
+          {activeTotalCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground pt-4">
+              <span>
+                Showing {(safePage - 1) * pageSize + 1} to {Math.min(safePage * pageSize, activeTotalCount)} of{' '}
+                {activeTotalCount} entries (Page {safePage} of {totalPages})
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           )}
         </CardContent>
       </Card>

@@ -36,6 +36,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { prepareDocumentForAI } from '@/lib/document-ai';
+import { formatCurrencyAmount } from '@/lib/format';
 import {
   applyRodtepMethodToLines,
   mapLicenceDebitsToEntries,
@@ -645,8 +646,8 @@ export function UploadBoeDialog({ open, onOpenChange, params, onApply }: UploadB
                         <SelectContent>
                           {parsedDoc.invoices.map((inv, idx) => (
                             <SelectItem key={`${inv.invoiceSrNo}-${inv.invoiceNumber}`} value={String(idx)} className="text-xs">
-                              Inv #{inv.invoiceSrNo}: {inv.invoiceNumber || 'Invoice'} — {inv.currency}{' '}
-                              {inv.invoiceValue.toLocaleString()} ({inv.incoterm || '—'}, Rate {inv.exchangeRate})
+                              Inv #{inv.invoiceSrNo}: {inv.invoiceNumber || 'Invoice'} —{' '}
+                              {formatCurrencyAmount(inv.invoiceValue, inv.currency)} ({inv.incoterm || '—'}, Rate {inv.exchangeRate})
                             </SelectItem>
                           ))}
                         </SelectContent>

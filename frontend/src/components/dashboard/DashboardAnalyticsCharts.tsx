@@ -44,13 +44,19 @@ function ChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
 
   const extra = payload[0]?.payload as
-    | { shipments?: number; shipmentCount?: number; importValueInr?: number; customsDutyInr?: number }
+    | {
+        supplierName?: string;
+        shipments?: number;
+        shipmentCount?: number;
+        importValueInr?: number;
+        customsDutyInr?: number;
+      }
     | undefined;
 
   return (
     <div className="rounded-lg border border-border bg-card/95 p-3 text-xs shadow-lg backdrop-blur-md">
       <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-border/60 pb-1 font-semibold text-foreground">
-        <span>{label}</span>
+        <span>{String(extra?.supplierName ?? label ?? '')}</span>
         {typeof extra?.shipments === 'number' && (
           <span className="font-mono text-[11px] font-normal text-muted-foreground">
             {extra.shipments} shipment{extra.shipments === 1 ? '' : 's'}
@@ -84,6 +90,12 @@ function ChartTooltip({
       </div>
     </div>
   );
+}
+
+function truncateAxisLabel(value: string, maxLen = 15): string {
+  const clean = value.trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1)}…`;
 }
 
 export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsProps) {
@@ -183,44 +195,53 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
                   }
                 />
                 <Tooltip content={<ChartTooltip isVolumeMode={trendMode === 'expenses'} />} />
-                {trendMode === 'value_duty' ? (
-                  <>
-                    <Area
-                      type="monotone"
-                      dataKey="importValueInr"
-                      name="Assessable Value"
-                      stroke="var(--primary)"
-                      strokeWidth={2}
-                      fill="url(#dashAssessableGrad)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="customsDutyInr"
-                      name="Customs Duty"
-                      stroke="var(--warning)"
-                      strokeWidth={2}
-                      fill="url(#dashDutyGrad)"
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Area
-                      type="monotone"
-                      dataKey="basicExpensesInr"
-                      name="Basic Expenses"
-                      stroke="var(--info)"
-                      strokeWidth={2}
-                      fill="url(#dashExpenseGrad)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="shipments"
-                      name="Shipments"
-                      stroke="var(--success)"
-                      strokeWidth={2}
-                      fillOpacity={0}
-                    />
-                  </>
+                {trendMode === 'value_duty' && (
+                  <Area
+                    key="importValueInr"
+                    type="monotone"
+                    dataKey="importValueInr"
+                    name="Assessable Value"
+                    stroke="var(--primary)"
+                    strokeWidth={2}
+                    fill="url(#dashAssessableGrad)"
+                    isAnimationActive={false}
+                  />
+                )}
+                {trendMode === 'value_duty' && (
+                  <Area
+                    key="customsDutyInr"
+                    type="monotone"
+                    dataKey="customsDutyInr"
+                    name="Customs Duty"
+                    stroke="var(--warning)"
+                    strokeWidth={2}
+                    fill="url(#dashDutyGrad)"
+                    isAnimationActive={false}
+                  />
+                )}
+                {trendMode !== 'value_duty' && (
+                  <Area
+                    key="basicExpensesInr"
+                    type="monotone"
+                    dataKey="basicExpensesInr"
+                    name="Basic Expenses"
+                    stroke="var(--info)"
+                    strokeWidth={2}
+                    fill="url(#dashExpenseGrad)"
+                    isAnimationActive={false}
+                  />
+                )}
+                {trendMode !== 'value_duty' && (
+                  <Area
+                    key="shipments"
+                    type="monotone"
+                    dataKey="shipments"
+                    name="Shipments"
+                    stroke="var(--success)"
+                    strokeWidth={2}
+                    fillOpacity={0}
+                    isAnimationActive={false}
+                  />
                 )}
               </AreaChart>
             </ResponsiveContainer>
@@ -248,7 +269,7 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
         </CardHeader>
 
         <CardContent className="space-y-4 pt-1">
-          <div className="h-52">
+          <div className="h-60">
             {overview.supplierBreakdown.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-border/80 bg-surface-elevated/30 text-center">
                 <p className="text-sm font-medium text-muted-foreground">
@@ -262,12 +283,17 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={overview.supplierBreakdown}
-                  margin={{ top: 8, right: 10, left: 0, bottom: 0 }}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 18 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                   <XAxis
                     dataKey="supplierName"
+                    interval={0}
+                    angle={-18}
+                    textAnchor="end"
+                    height={54}
                     tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    tickFormatter={(val) => truncateAxisLabel(String(val ?? ''), 15)}
                     axisLine={false}
                     tickLine={false}
                   />

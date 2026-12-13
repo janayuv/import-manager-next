@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -169,6 +169,8 @@ export function DatabaseBackupsPage() {
   const [gdriveAuthUrl, setGdriveAuthUrl] = useState<string>('');
   const [gdriveAuthCode, setGdriveAuthCode] = useState<string>('');
   const [loadingDriveFiles, setLoadingDriveFiles] = useState<boolean>(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const driveFilesLoadedRef = useRef<boolean>(false);
   const [testingDrive, setTestingDrive] = useState<boolean>(false);
   const [downloadingDriveId, setDownloadingDriveId] = useState<string | null>(null);
 
@@ -199,23 +201,28 @@ export function DatabaseBackupsPage() {
   const [legacyInspect, setLegacyInspect] = useState<LegacyInspectResult | null>(null);
   const [legacyReport, setLegacyReport] = useState<LegacyMigrationReport | null>(null);
 
-  const refreshDriveFiles = async () => {
+  const refreshDriveFiles = useCallback(async () => {
     setLoadingDriveFiles(true);
+    setDriveError(null);
     try {
       const files = await googleDriveService.listBackups();
       setDriveFiles(files ?? []);
+      driveFilesLoadedRef.current = true;
     } catch (err) {
       setDriveFiles([]);
+      driveFilesLoadedRef.current = true;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('permission missing') || msg.includes('insufficient') || msg.includes('403')) {
-        toast.error('Google Drive permission missing. Please Disconnect and re-connect, ensuring Drive access is checked.');
+        setDriveError(
+          'Google Drive permission missing. Please Disconnect and re-connect, ensuring Drive access is checked.',
+        );
       } else {
-        toast.error(msg || 'Failed to list Google Drive backups');
+        setDriveError(msg || 'Failed to list Google Drive backups (check your internet connection).');
       }
     } finally {
       setLoadingDriveFiles(false);
     }
-  };
+  }, []);
 
   const loadAll = async () => {
     setLoading(true);
@@ -242,10 +249,16 @@ export function DatabaseBackupsPage() {
       setMobileSyncInfo(syncInfo);
       setBackupHealth(bkHealth);
       setBackupsDir(bkDir || '');
-      if (drvStat?.connected) {
-        void refreshDriveFiles();
+      if (drvStat?.connected && drvStat?.hasClientConfig !== false) {
+        if (activeTab === 'backup') {
+          void refreshDriveFiles();
+        } else {
+          driveFilesLoadedRef.current = false;
+        }
       } else {
+        driveFilesLoadedRef.current = false;
         setDriveFiles([]);
+        setDriveError(null);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load database console');
@@ -257,6 +270,17 @@ export function DatabaseBackupsPage() {
   useEffect(() => {
     void loadAll();
   }, []);
+
+  useEffect(() => {
+    if (
+      activeTab === 'backup' &&
+      driveStatus?.connected &&
+      driveStatus?.hasClientConfig !== false &&
+      !driveFilesLoadedRef.current
+    ) {
+      void refreshDriveFiles();
+    }
+  }, [activeTab, driveStatus?.connected, driveStatus?.hasClientConfig, refreshDriveFiles]);
 
   // Auto-poll when Google OAuth flow is initiated in browser
   useEffect(() => {
@@ -584,8 +608,7 @@ export function DatabaseBackupsPage() {
       toast.success(`Deleted "${deleteDriveTarget.name}" from Google Drive`);
       setDeleteDriveTarget(null);
       if (driveStatus?.connected) {
-        const files = await googleDriveService.listBackups();
-        setDriveFiles(files ?? []);
+        await refreshDriveFiles();
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete Google Drive backup');
@@ -1281,6 +1304,8 @@ export function DatabaseBackupsPage() {
                           .then(() => {
                             setDriveStatus(null);
                             setDriveFiles([]);
+                            setDriveError(null);
+                            driveFilesLoadedRef.current = false;
                             setGdriveAuthUrl('');
                             setGdriveAuthCode('');
                             toast.success('Disconnected from Google Drive');
@@ -1388,7 +1413,23 @@ export function DatabaseBackupsPage() {
                 </div>
               )}
 
-              {driveStatus?.connected && !loadingDriveFiles && driveFiles.length === 0 && (
+              {driveStatus?.connected && !loadingDriveFiles && driveError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>{driveError}</span>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => void refreshDriveFiles()}>
+                    <RefreshCw className="mr-1 h-3.5 w-3.5" />
+                    Retry
+                  </Button>
+                </div>
+              )}
+
+              {driveStatus?.connected && !loadingDriveFiles && !driveError && driveFiles.length === 0 && (
                 <div className="rounded border border-dashed p-3 text-xs text-muted-foreground">
                   No backups found in Google Drive folder &quot;{driveStatus.folderName}&quot; yet. Create a backup with Google Drive destination or click &quot;Sync Drive&quot; on any local backup below.
                 </div>

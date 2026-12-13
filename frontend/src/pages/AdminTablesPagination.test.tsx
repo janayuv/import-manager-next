@@ -131,6 +131,70 @@ describe('Admin and Workspace Tables Pagination (5 rows per page)', () => {
       });
       expect(screen.getByText(/Showing 0 to 0 of 0 entries/i)).toBeInTheDocument();
     });
+
+    it('truncates afterJson with full tooltip and toggles expandable JSON row', async () => {
+      const payload = '{"actualEtd":"2026-11-03","vesselName":"MSC AURORA"}';
+      vi.mocked(auditService.queryAuditLogs).mockResolvedValue([
+        {
+          id: 42,
+          tableName: 'shipments',
+          rowId: 'shp-42',
+          action: 'UPDATE',
+          userId: 'admin',
+          beforeJson: '{}',
+          afterJson: payload,
+          metadata: '',
+          createdAt: '2026-12-12 20:44:36',
+        },
+      ]);
+
+      render(
+        <MemoryRouter>
+          <ActivityLogPage />
+        </MemoryRouter>
+      );
+
+      const toggleBtn = await screen.findByRole('button', { name: payload });
+      expect(toggleBtn).toHaveAttribute('title', payload);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText(/"vesselName": "MSC AURORA"/)).not.toBeInTheDocument();
+
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText(/"vesselName": "MSC AURORA"/)).toBeInTheDocument();
+    });
+
+    it('masks password hashes, TOTP secrets, API keys, and OAuth tokens in UI snapshots', async () => {
+      vi.mocked(auditService.queryAuditLogs).mockResolvedValue([
+        {
+          id: 99,
+          tableName: 'app_settings',
+          rowId: 'auth.admin_password_hash',
+          action: 'CELL_UPDATE',
+          userId: 'admin',
+          beforeJson: '{}',
+          afterJson:
+            '{"column":"value","value":"$argon2id$v=19$secret_hash_val","totpSecret":"JBSWY3DP","apiKey":"sk-or-v1-leakedkey1234","access_token":"ya29.leakedOAuthTokenValue"}',
+          metadata: '',
+          createdAt: '2026-12-12 20:44:36',
+        },
+      ]);
+
+      render(
+        <MemoryRouter>
+          <ActivityLogPage />
+        </MemoryRouter>
+      );
+
+      const expectedMasked =
+        '{"column":"value","value":"[REDACTED]","totpSecret":"[REDACTED]","apiKey":"[REDACTED]","access_token":"[REDACTED]"}';
+      const toggleBtn = await screen.findByRole('button', { name: expectedMasked });
+      expect(toggleBtn).toHaveAttribute('title', expectedMasked);
+      expect(screen.queryByText(/secret_hash_val|JBSWY3DP|leakedkey1234|leakedOAuthTokenValue/)).not.toBeInTheDocument();
+
+      fireEvent.click(toggleBtn);
+      expect(screen.getByText(/"totpSecret": "\[REDACTED\]"/)).toBeInTheDocument();
+    });
   });
 
   describe('Activity Stream (UserActivityPage)', () => {
@@ -172,6 +236,64 @@ describe('Admin and Workspace Tables Pagination (5 rows per page)', () => {
       expect(screen.getByText(/Showing 6 to 10 of 11 entries/i)).toBeInTheDocument();
       expect(screen.getByText(/Page 2 of 3/i)).toBeInTheDocument();
       expect(screen.getByText('ACTION_6')).toBeInTheDocument();
+    });
+
+    it('truncates detailsJson with full tooltip and toggles expandable JSON row', async () => {
+      const details = '{"rememberMe":false,"role":"administrator"}';
+      vi.mocked(auditService.queryUserActivityLogs).mockResolvedValue([
+        {
+          id: 'act-99',
+          timestamp: '2026-12-13T00:12:58Z',
+          userId: 'admin',
+          actionName: 'LOGIN',
+          entityType: 'session',
+          entityId: 'sess-99',
+          status: 'SUCCESS',
+          severity: 'INFO',
+          detailsJson: details,
+        },
+      ]);
+
+      render(
+        <MemoryRouter>
+          <UserActivityPage />
+        </MemoryRouter>
+      );
+
+      const toggleBtn = await screen.findByRole('button', { name: details });
+      expect(toggleBtn).toHaveAttribute('title', details);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText(/"role": "administrator"/)).toBeInTheDocument();
+    });
+
+    it('masks sensitive keys and bearer/API tokens in UserActivity detailsJson', async () => {
+      vi.mocked(auditService.queryUserActivityLogs).mockResolvedValue([
+        {
+          id: 'act-sec-1',
+          timestamp: '2026-12-13T00:12:58Z',
+          userId: 'admin',
+          actionName: 'CONFIG_UPDATE',
+          entityType: 'credential',
+          entityId: 'ImportManager_OpenRouterApiKey_v1',
+          status: 'SUCCESS',
+          severity: 'SECURITY',
+          detailsJson: '{"clientSecret":"top-secret-xyz","note":"Bearer mysecrettokenvalue99"}',
+        },
+      ]);
+
+      render(
+        <MemoryRouter>
+          <UserActivityPage />
+        </MemoryRouter>
+      );
+
+      const expectedMasked = '{"clientSecret":"[REDACTED]","note":"[REDACTED]"}';
+      const toggleBtn = await screen.findByRole('button', { name: expectedMasked });
+      expect(toggleBtn).toHaveAttribute('title', expectedMasked);
+      expect(screen.queryByText(/top-secret-xyz|mysecrettokenvalue99/)).not.toBeInTheDocument();
     });
   });
 

@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [string]$DataDir = 'D:\Temp\ImportManagerAudit',
-    [switch]$SkipBuild
+    [int]$CdpPort = 0,
+    [switch]$SkipBuild,
+    [switch]$AllowWrites
 )
 
 Set-StrictMode -Version Latest
@@ -75,13 +77,27 @@ if (-not $SkipBuild -or -not (Test-Path -LiteralPath $devExe -PathType Leaf)) {
 $env:IMPORT_MANAGER_DATA_DIR = $resolvedDataDir
 $env:IMPORT_MANAGER_DISABLE_SCHEDULER = '1'
 $env:IMPORT_MANAGER_DISABLE_MOBILE_SYNC = '1'
-$env:IMPORT_MANAGER_READ_ONLY = '1'
+if ($AllowWrites) {
+    $env:IMPORT_MANAGER_READ_ONLY = '0'
+} else {
+    $env:IMPORT_MANAGER_READ_ONLY = '1'
+}
+if ($CdpPort -gt 0) {
+    $env:IMPORT_MANAGER_CDP_PORT = "$CdpPort"
+}
 
-Write-Host 'Starting Import Manager (dev read-only audit mode)...'
+$modeLabel = if ($AllowWrites) { 'dev writable audit mode (copy only)' } else { 'dev read-only audit mode' }
+Write-Host "Starting Import Manager ($modeLabel)..."
 Write-Host "  IMPORT_MANAGER_DATA_DIR           = $env:IMPORT_MANAGER_DATA_DIR"
 Write-Host "  IMPORT_MANAGER_DISABLE_SCHEDULER  = $env:IMPORT_MANAGER_DISABLE_SCHEDULER"
 Write-Host "  IMPORT_MANAGER_DISABLE_MOBILE_SYNC= $env:IMPORT_MANAGER_DISABLE_MOBILE_SYNC"
 Write-Host "  IMPORT_MANAGER_READ_ONLY          = $env:IMPORT_MANAGER_READ_ONLY"
+if ($AllowWrites) {
+    Write-Host '  NOTE: -AllowWrites is active; writes target ONLY the isolated copy above.' -ForegroundColor Yellow
+}
+if ($env:IMPORT_MANAGER_CDP_PORT) {
+    Write-Host "  IMPORT_MANAGER_CDP_PORT           = $env:IMPORT_MANAGER_CDP_PORT (127.0.0.1 only)"
+}
 
 & $devExe
 exit $LASTEXITCODE

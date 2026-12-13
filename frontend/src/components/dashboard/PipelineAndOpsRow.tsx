@@ -13,6 +13,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
+import { useDateFormat } from '@/contexts/ThemeContext';
+import { formatDateTimeIST } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { DashboardOverview } from '@/services/dashboard-settings-service';
 import type { BackupHealthStatus } from '@/services/data-ops-service';
@@ -44,6 +46,7 @@ export function PipelineAndOpsRow({
   runningBackup,
   onRunBackup,
 }: PipelineAndOpsRowProps) {
+  const dateFormat = useDateFormat();
   const totalStatusCount = overview.statusBreakdown.reduce((acc, s) => acc + s.count, 0);
   const transitSummary = transitReport?.summary;
 
@@ -230,8 +233,10 @@ export function PipelineAndOpsRow({
               </div>
               <div className="flex items-center justify-between text-muted-foreground">
                 <span>Latest Verified</span>
-                <span className="font-mono text-foreground">
-                  {backupHealth.lastBackupTime || 'None recorded'}
+                <span className="font-mono text-foreground whitespace-nowrap">
+                  {backupHealth.lastBackupTime
+                    ? formatDateTimeIST(backupHealth.lastBackupTime, dateFormat)
+                    : 'None recorded'}
                 </span>
               </div>
             </div>

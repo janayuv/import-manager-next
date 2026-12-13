@@ -98,7 +98,7 @@ export function WizardMilestoneStepper({
     <nav
       aria-label="Clearance milestones"
       className={cn(
-        'rounded-lg border border-border bg-card p-3 sm:p-4 shadow-2xs',
+        '@container rounded-lg border border-border bg-card p-3 sm:p-4 shadow-2xs',
         className,
       )}
     >
@@ -113,7 +113,7 @@ export function WizardMilestoneStepper({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-4 @6xl:grid-cols-7">
         {WIZARD_MILESTONES.map((meta) => {
           const summary = byKey.get(meta.key);
           const status = (summary?.status || 'PENDING').toUpperCase();
@@ -135,7 +135,7 @@ export function WizardMilestoneStepper({
                 isActive && 'border-primary bg-primary/8 ring-2 ring-primary/30 shadow-xs',
               )}
             >
-              <div className="flex items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span
                   className={cn(
                     'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
@@ -150,7 +150,7 @@ export function WizardMilestoneStepper({
                 </span>
                 <Badge
                   variant={style.badgeVariant}
-                  className={cn('gap-1 px-1.5 py-0 text-[10px]', style.badgeClass)}
+                  className={cn('shrink-0 whitespace-nowrap gap-1 px-1.5 py-0 text-[10px]', style.badgeClass)}
                 >
                   {renderStatusIcon(status)}
                   <span>{style.label}</span>

@@ -46,6 +46,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import { formatCurrencyAmount } from '@/lib/format';
 import { exportPaymentAnnexureExcel, exportPaymentAnnexurePdf } from '@/lib/payment-annexure-export';
 import { supplierService, type Supplier } from '@/services/master-service';
 import {
@@ -405,7 +406,9 @@ export function PaymentsPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-emerald-600">
-              {payments.reduce((acc, p) => acc + (p.totalAmount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {payments
+                .reduce((acc, p) => acc + (p.totalAmount || 0), 0)
+                .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <p className="text-xs text-muted-foreground">Total remittance across currencies</p>
           </CardContent>
@@ -470,7 +473,7 @@ export function PaymentsPage() {
                 <TableHead>Remitting Bank</TableHead>
                 <TableHead className="text-right">Total Amount</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead stickyActions className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -511,8 +514,8 @@ export function PaymentsPage() {
                       <div className="text-[11px] text-muted-foreground font-mono">{pay.referenceNumber || 'No Ref'}</div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{pay.bankName || 'Treasury'}</TableCell>
-                    <TableCell className="text-right font-bold text-emerald-700">
-                      {pay.currency} {pay.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <TableCell className="text-right font-bold text-emerald-700 whitespace-nowrap">
+                      {formatCurrencyAmount(pay.totalAmount, pay.currency)}
                     </TableCell>
                     <TableCell>
                       <Badge className="bg-emerald-600/15 text-emerald-700">Processed</Badge>
@@ -671,10 +674,10 @@ export function PaymentsPage() {
                 {/* Utilization Meter */}
                 <div className="mt-3 flex items-center justify-between text-xs font-medium pt-2 border-t border-blue-200/60">
                   <div className="flex gap-4">
-                    <span>Budget: <strong>{currency} {availableFunds.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
-                    <span className="text-emerald-700">Allocated: <strong>{currency} {totalAllocatedBatch.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
+                    <span>Budget: <strong>{formatCurrencyAmount(availableFunds, currency)}</strong></span>
+                    <span className="text-emerald-700">Allocated: <strong>{formatCurrencyAmount(totalAllocatedBatch, currency)}</strong></span>
                     <span className={remainingBudget < 0 ? 'text-destructive font-bold' : 'text-blue-700'}>
-                      Remaining: <strong>{currency} {remainingBudget.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                      Remaining: <strong>{formatCurrencyAmount(remainingBudget, currency)}</strong>
                     </span>
                   </div>
                 </div>
@@ -734,14 +737,14 @@ export function PaymentsPage() {
                                 </Badge>
                               )}
                             </TableCell>
-                            <TableCell className="text-right text-xs font-medium">
-                              {inv.currency} {inv.grossAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <TableCell className="text-right text-xs font-medium whitespace-nowrap">
+                              {formatCurrencyAmount(inv.grossAmount, inv.currency)}
                             </TableCell>
-                            <TableCell className="text-right text-xs text-muted-foreground">
-                              {inv.alreadyPaid > 0 ? `${inv.currency} ${inv.alreadyPaid.toFixed(2)}` : '-'}
+                            <TableCell className="text-right text-xs text-muted-foreground whitespace-nowrap">
+                              {inv.alreadyPaid > 0 ? formatCurrencyAmount(inv.alreadyPaid, inv.currency) : '-'}
                             </TableCell>
-                            <TableCell className="text-right text-xs font-semibold text-foreground">
-                              {inv.currency} {inv.pendingBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <TableCell className="text-right text-xs font-semibold text-foreground whitespace-nowrap">
+                              {formatCurrencyAmount(inv.pendingBalance, inv.currency)}
                             </TableCell>
                             <TableCell className="p-1.5 text-right">
                               <Input
@@ -994,7 +997,7 @@ export function PaymentsPage() {
               <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
                 <div className="flex justify-between text-sm font-bold text-emerald-950">
                   <span>Total Net Remittance:</span>
-                  <span>{currentAnnexure.currency} {currentAnnexure.totalNetAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span>{formatCurrencyAmount(currentAnnexure.totalNetAmount, currentAnnexure.currency)}</span>
                 </div>
                 <div className="text-xs text-emerald-900 font-medium">
                   <strong>Amount in Words:</strong> {currentAnnexure.netAmountInWords}

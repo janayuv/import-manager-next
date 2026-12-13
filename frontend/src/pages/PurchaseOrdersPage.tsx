@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/table';
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
+import { formatCurrencyAmount } from '@/lib/format';
 import { useDebounce } from '@/hooks/useDebounce';
 import { itemService, supplierService, type Item, type Supplier } from '@/services/master-service';
 import {
@@ -356,7 +357,9 @@ export function PurchaseOrdersPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-emerald-600">
-              {orders.reduce((acc, o) => acc + (o.advancePaid || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {orders
+                .reduce((acc, o) => acc + (o.advancePaid || 0), 0)
+                .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <p className="text-xs text-muted-foreground">Disbursed milestone advances</p>
           </CardContent>
@@ -369,7 +372,9 @@ export function PurchaseOrdersPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-orange-600">
-              {orders.reduce((acc, o) => acc + (o.advanceBalance || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {orders
+                .reduce((acc, o) => acc + (o.advanceBalance || 0), 0)
+                .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <p className="text-xs text-muted-foreground">Unpaid advance milestones</p>
           </CardContent>
@@ -436,7 +441,7 @@ export function PurchaseOrdersPage() {
                 <TableHead className="text-right">Advance Paid</TableHead>
                 <TableHead className="text-right">Advance Bal.</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead stickyActions className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -463,17 +468,17 @@ export function PurchaseOrdersPage() {
                         {po.paymentTermsPreset.replace(/_/g, '-')}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right font-medium">
-                      {po.currency} {po.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <TableCell className="text-right font-medium whitespace-nowrap">
+                      {formatCurrencyAmount(po.totalAmount, po.currency)}
                     </TableCell>
-                    <TableCell className="text-right text-xs text-muted-foreground">
-                      {po.currency} {po.advanceRequired.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <TableCell className="text-right text-xs text-muted-foreground whitespace-nowrap">
+                      {formatCurrencyAmount(po.advanceRequired, po.currency)}
                     </TableCell>
-                    <TableCell className="text-right text-xs font-semibold text-emerald-600">
-                      {po.currency} {po.advancePaid.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <TableCell className="text-right text-xs font-semibold text-emerald-600 whitespace-nowrap">
+                      {formatCurrencyAmount(po.advancePaid, po.currency)}
                     </TableCell>
-                    <TableCell className="text-right text-xs font-semibold text-orange-600">
-                      {po.currency} {po.advanceBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <TableCell className="text-right text-xs font-semibold text-orange-600 whitespace-nowrap">
+                      {formatCurrencyAmount(po.advanceBalance, po.currency)}
                     </TableCell>
                     <TableCell>{getStatusBadge(po.status)}</TableCell>
                     <TableCell className="text-right">
@@ -756,8 +761,8 @@ export function PurchaseOrdersPage() {
                               className="h-7 text-xs text-right"
                             />
                           </TableCell>
-                          <TableCell className="p-1.5 text-right font-medium text-xs">
-                            {currency} {lineTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          <TableCell className="p-1.5 text-right font-medium text-xs whitespace-nowrap">
+                            {formatCurrencyAmount(lineTotal, currency)}
                           </TableCell>
                           <TableCell className="p-1.5 text-center">
                             {lines.length > 1 && (
@@ -782,7 +787,7 @@ export function PurchaseOrdersPage() {
               </div>
 
               <div className="flex justify-end p-2 bg-muted/20 rounded font-semibold text-sm">
-                Total PO Value: {currency} {computedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                Total PO Value: {formatCurrencyAmount(computedTotal, currency)}
               </div>
             </div>
 
@@ -823,19 +828,19 @@ export function PurchaseOrdersPage() {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-muted/40 p-3 rounded-lg">
                 <div>
                   <span className="text-muted-foreground">Order Total:</span>
-                  <div className="text-sm font-bold">{viewPO.currency} {viewPO.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                  <div className="text-sm font-bold">{formatCurrencyAmount(viewPO.totalAmount, viewPO.currency)}</div>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Advance Required:</span>
-                  <div className="text-sm font-semibold text-blue-600">{viewPO.currency} {viewPO.advanceRequired.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                  <div className="text-sm font-semibold text-blue-600">{formatCurrencyAmount(viewPO.advanceRequired, viewPO.currency)}</div>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Advance Paid:</span>
-                  <div className="text-sm font-semibold text-emerald-600">{viewPO.currency} {viewPO.advancePaid.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                  <div className="text-sm font-semibold text-emerald-600">{formatCurrencyAmount(viewPO.advancePaid, viewPO.currency)}</div>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Advance Balance Due:</span>
-                  <div className="text-sm font-semibold text-orange-600">{viewPO.currency} {viewPO.advanceBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                  <div className="text-sm font-semibold text-orange-600">{formatCurrencyAmount(viewPO.advanceBalance, viewPO.currency)}</div>
                 </div>
               </div>
 
@@ -863,14 +868,14 @@ export function PurchaseOrdersPage() {
                           <TableCell className="font-semibold">{ms.milestoneName}</TableCell>
                           <TableCell><Badge variant="outline">{ms.stageType}</Badge></TableCell>
                           <TableCell className="text-right">{ms.percentage}%</TableCell>
-                          <TableCell className="text-right font-medium">
-                            {viewPO.currency} {ms.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          <TableCell className="text-right font-medium whitespace-nowrap">
+                            {formatCurrencyAmount(ms.amount, viewPO.currency)}
                           </TableCell>
-                          <TableCell className="text-right font-semibold text-emerald-600">
-                            {viewPO.currency} {ms.paidAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          <TableCell className="text-right font-semibold text-emerald-600 whitespace-nowrap">
+                            {formatCurrencyAmount(ms.paidAmount, viewPO.currency)}
                           </TableCell>
-                          <TableCell className="text-right font-semibold text-orange-600">
-                            {viewPO.currency} {ms.balanceAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          <TableCell className="text-right font-semibold text-orange-600 whitespace-nowrap">
+                            {formatCurrencyAmount(ms.balanceAmount, viewPO.currency)}
                           </TableCell>
                           <TableCell>
                             {ms.status === 'PAID' ? (

@@ -70,8 +70,9 @@ import { ContainerMovementDialog } from '@/components/shipment/ContainerMovement
 import { ShipmentInsuranceDialog } from '@/components/shipment/ShipmentInsuranceDialog';
 import { WarehouseDwellMonitor } from '@/components/shipment/WarehouseDwellMonitor';
 import { useAuth } from '@/contexts/AuthContext';
-import { useModuleSettings } from '@/contexts/ThemeContext';
+import { useDateFormat, useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import { formatCurrencyAmount, formatDateSetting } from '@/lib/format';
 import {
   insuranceService,
   type ShipmentInsuranceStatusSummary,
@@ -318,6 +319,7 @@ export function ShipmentsPage() {
   const canUnfreeze = hasPermission('role.write') || hasPermission('data.write');
 
   const { itemsPerPage: pageSize } = useModuleSettings('shipment');
+  const dateFormat = useDateFormat('shipment');
   const [searchParams, setSearchParams] = useSearchParams();
   const insuranceFilter = searchParams.get('insuranceFilter') === 'overdue' ? 'overdue' : '';
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
@@ -904,7 +906,9 @@ export function ShipmentsPage() {
         cell: ({ row }) => (
           <div>
             <div className="font-medium">{row.original.invoiceNumber}</div>
-            <div className="text-xs text-muted-foreground">{row.original.invoiceDate}</div>
+            <div className="text-xs text-muted-foreground whitespace-nowrap">
+              {formatDateSetting(row.original.invoiceDate, dateFormat, '—')}
+            </div>
           </div>
         ),
       },
@@ -912,8 +916,8 @@ export function ShipmentsPage() {
         accessorKey: 'invoiceValue',
         header: 'Value',
         cell: ({ row }) => (
-          <span className="font-mono text-xs">
-            {row.original.invoiceCurrency} {row.original.invoiceValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <span className="font-mono text-xs whitespace-nowrap">
+            {formatCurrencyAmount(row.original.invoiceValue, row.original.invoiceCurrency)}
           </span>
         ),
       },
@@ -944,7 +948,7 @@ export function ShipmentsPage() {
               </Badge>
               {row.original.dateOfDelivery ? (
                 <div className="text-[11px] text-muted-foreground mt-0.5 whitespace-nowrap">
-                  Delivered: {row.original.dateOfDelivery}
+                  Delivered: {formatDateSetting(row.original.dateOfDelivery, dateFormat)}
                 </div>
               ) : null}
             </div>
@@ -1668,7 +1672,7 @@ export function ShipmentsPage() {
               {table.getHeaderGroups().map((hg) => (
                 <TableRow key={hg.id}>
                   {hg.headers.map((header) => (
-                    <TableHead key={header.id}>
+                    <TableHead key={header.id} stickyActions={header.column.id === 'actions'}>
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
@@ -1734,8 +1738,14 @@ export function ShipmentsPage() {
                   )}
                 </DialogTitle>
                 <DialogDescription>
-                  {detail?.shipment.supplierName} • {detail?.shipment.invoiceCurrency}{' '}
-                  {detail?.shipment.invoiceValue.toLocaleString()} • Status: {detail?.shipment.status}
+                  {detail?.shipment.supplierName} •{' '}
+                  {detail
+                    ? formatCurrencyAmount(
+                        detail.shipment.invoiceValue,
+                        detail.shipment.invoiceCurrency,
+                      )
+                    : ''}{' '}
+                  • Status: {detail?.shipment.status}
                 </DialogDescription>
               </div>
               {detail && (
@@ -2001,7 +2011,8 @@ export function ShipmentsPage() {
                           <span className="font-mono font-semibold">{inv.id}</span>
                           <span className="text-muted-foreground ml-1.5">({inv.status})</span>
                           <span className="ml-2 font-mono text-muted-foreground">
-                            {inv.lineCount} line{inv.lineCount === 1 ? '' : 's'} • {inv.currency} {inv.computedTotal.toFixed(2)}
+                            {inv.lineCount} line{inv.lineCount === 1 ? '' : 's'} •{' '}
+                            {formatCurrencyAmount(inv.computedTotal, inv.currency)}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -2033,7 +2044,10 @@ export function ShipmentsPage() {
                     {(detail.boes ?? []).map((b) => (
                       <li key={b.id} className="flex justify-between rounded border border-border px-2 py-1">
                         <span>{b.beNumber} ({b.beDate})</span>
-                        <span>Duty: {b.dutyAmount.toLocaleString()} • {b.reconStatus}</span>
+                        <span>
+                          Duty: {formatCurrencyAmount(b.dutyAmount, 'INR', { showCurrency: 'none', minimumFractionDigits: 0, maximumFractionDigits: 0 })} •{' '}
+                          {b.reconStatus}
+                        </span>
                       </li>
                     ))}
                   </ul>

@@ -537,7 +537,7 @@ export function SecurityCenterPage() {
                     <TableHead>User</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
+                    <TableHead stickyActions className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

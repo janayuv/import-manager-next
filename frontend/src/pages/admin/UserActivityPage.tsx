@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Activity, RefreshCw } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,14 +19,28 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useDateFormat } from '@/contexts/ThemeContext';
+import { maskAuditSnapshot } from '@/lib/audit-mask';
+import { formatDateTimeIST } from '@/lib/format';
 import { auditService, type UserActivityEntry } from '@/services/audit-service';
 
 export function UserActivityPage() {
+  const dateFormat = useDateFormat();
   const [severity, setSeverity] = React.useState('ALL');
   const [entries, setEntries] = React.useState<UserActivityEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [pageSize, setPageSize] = React.useState(5);
   const [currentPage, setCurrentPage] = React.useState(1);
+  const [expandedRows, setExpandedRows] = React.useState<Record<string, boolean>>({});
+
+  const formatJsonPretty = (raw: string): string => {
+    if (!raw) return '-';
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      return raw;
+    }
+  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -117,34 +131,67 @@ export function UserActivityPage() {
                   </TableCell>
                 </TableRow>
               ) : (
-                pagedEntries.map((entry) => (
-                  <TableRow key={entry.id}>
-                    <TableCell className="font-mono text-xs">{entry.timestamp}</TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          entry.severity === 'CRITICAL'
-                            ? 'destructive'
-                            : entry.severity === 'WARNING'
-                              ? 'warning'
-                              : 'outline'
-                        }
-                      >
-                        {entry.severity}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{entry.userId}</TableCell>
-                    <TableCell className="font-mono text-xs">{entry.actionName}</TableCell>
-                    <TableCell className="text-xs">
-                      {entry.entityType}
-                      {entry.entityId ? `:${entry.entityId}` : ''}
-                    </TableCell>
-                    <TableCell>{entry.status}</TableCell>
-                    <TableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
-                      {entry.detailsJson}
-                    </TableCell>
-                  </TableRow>
-                ))
+                pagedEntries.map((entry) => {
+                  const rawDetails = entry.detailsJson || '-';
+                  const details = maskAuditSnapshot(rawDetails, { entityId: entry.entityId });
+                  const isExpanded = Boolean(expandedRows[entry.id]);
+                  return (
+                    <React.Fragment key={entry.id}>
+                      <TableRow>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {formatDateTimeIST(entry.timestamp, dateFormat)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              entry.severity === 'CRITICAL'
+                                ? 'destructive'
+                                : entry.severity === 'WARNING'
+                                  ? 'warning'
+                                  : 'outline'
+                            }
+                          >
+                            {entry.severity}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>{entry.userId}</TableCell>
+                        <TableCell className="font-mono text-xs">{entry.actionName}</TableCell>
+                        <TableCell className="text-xs">
+                          {entry.entityType}
+                          {entry.entityId ? `:${entry.entityId}` : ''}
+                        </TableCell>
+                        <TableCell>{entry.status}</TableCell>
+                        <TableCell className="max-w-xs font-mono text-xs text-muted-foreground">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRows((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                            }
+                            title={details}
+                            aria-expanded={isExpanded}
+                            className="flex w-full items-center gap-1 text-left hover:text-foreground cursor-pointer"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">{details}</span>
+                          </button>
+                        </TableCell>
+                      </TableRow>
+                      {isExpanded && (
+                        <TableRow className="bg-muted/30">
+                          <TableCell colSpan={7} className="p-3">
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-card p-2.5 font-mono text-xs text-foreground">
+                              {formatJsonPretty(details)}
+                            </pre>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </React.Fragment>
+                  );
+                })
               )}
             </TableBody>
           </Table>

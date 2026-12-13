@@ -145,7 +145,7 @@ export function ExpenseCatalogAndLedgerTabs({
                   <TableHead>GSTIN</TableHead>
                   <TableHead>State</TableHead>
                   <TableHead>Contact</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -256,7 +256,7 @@ export function ExpenseCatalogAndLedgerTabs({
                   <TableHead>IGST</TableHead>
                   <TableHead>TDS</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

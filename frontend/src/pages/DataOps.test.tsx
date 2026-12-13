@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { toast } from 'sonner';
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseBackupsPage } from '@/pages/DatabaseBackupsPage';
 import { RecycleBinPage } from '@/pages/RecycleBinPage';
@@ -553,5 +554,43 @@ describe('Stage 9 Data Ops Pages', () => {
     await waitFor(() => {
       expect(mockSaveSchedule).toHaveBeenCalled();
     });
+  });
+
+  it('defers googleDriveService.listBackups until Backups & Drive tab is opened and renders inline error on failure', async () => {
+    mockListDriveBackups.mockClear();
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const connectedDriveStatus = {
+      connected: true,
+      hasClientConfig: true,
+      folderName: 'ImportManagerBackups',
+      retentionLimit: 30,
+      accountEmail: 'test@example.com',
+    };
+    mockGetDriveStatus.mockResolvedValueOnce(connectedDriveStatus);
+    mockListDriveBackups.mockRejectedValueOnce(new Error('offline: dial tcp 127.0.0.1: timeout'));
+
+    render(
+      <MemoryRouter>
+        <DatabaseBackupsPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('4.4.2 community')).toBeInTheDocument();
+    });
+
+    // Must NOT call Drive ListBackups on initial page mount
+    expect(mockListDriveBackups).not.toHaveBeenCalled();
+
+    const backupTab = screen.getByRole('tab', { name: 'Backups & Drive' });
+    fireEvent.mouseDown(backupTab, { button: 0 });
+    fireEvent.click(backupTab);
+
+    await waitFor(() => {
+      expect(mockListDriveBackups).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/offline: dial tcp 127\.0\.0\.1: timeout/i)).toBeInTheDocument();
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 });

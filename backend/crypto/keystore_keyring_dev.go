@@ -27,7 +27,7 @@ func (s *WinCredKeyStore) getSecretFile(path, account string) (string, error) {
 		return "", err
 	}
 	val, ok := m[account]
-	if !ok || val == "" {
+	if !ok || strings.TrimSpace(val) == "" {
 		return "", ErrSecretNotFound
 	}
 	return val, nil

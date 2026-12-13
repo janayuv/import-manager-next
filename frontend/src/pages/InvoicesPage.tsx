@@ -33,6 +33,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import { formatCurrencyAmount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { itemService, type Item } from '@/services/master-service';
 import {
@@ -587,7 +588,7 @@ export function InvoicesPage() {
                 <TableHead>Line Sum</TableHead>
                 <TableHead>Shipment Value</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead stickyActions className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -615,12 +616,15 @@ export function InvoicesPage() {
                       </TableCell>
                       <TableCell>{inv.supplierName}</TableCell>
                       <TableCell>{inv.lineCount}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {inv.currency} {inv.computedTotal.toFixed(inv.invoiceTotalDecimals)}
+                      <TableCell className="font-mono text-xs whitespace-nowrap">
+                        {formatCurrencyAmount(inv.computedTotal, inv.currency, {
+                          minimumFractionDigits: inv.invoiceTotalDecimals,
+                          maximumFractionDigits: inv.invoiceTotalDecimals,
+                        })}
                       </TableCell>
-                      <TableCell className="font-mono text-xs">
+                      <TableCell className="font-mono text-xs whitespace-nowrap">
                         <span>
-                          {inv.currency} {inv.shipmentInvoiceValue.toFixed(2)}
+                          {formatCurrencyAmount(inv.shipmentInvoiceValue, inv.currency)}
                         </span>
                         {!matched && (
                           <Badge variant="warning" className="ml-2">
@@ -799,7 +803,7 @@ export function InvoicesPage() {
                     <TableHead>Unit Price</TableHead>
                     <TableHead>Line Total</TableHead>
                     <TableHead>BCD/SWS/IGST</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

@@ -1,6 +1,6 @@
-import { lazy, Suspense } from 'react';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Toaster } from 'sonner';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Toaster, toast } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
 import { IdleTimeoutWarningDialog } from '@/components/auth/IdleTimeoutWarningDialog';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
@@ -52,6 +52,25 @@ function PageFallback() {
   return <LoadingState label="Loading workspace module..." className="min-h-[300px]" />;
 }
 
+function RouteToastCleanup() {
+  const { pathname, search } = useLocation();
+  const prevRouteRef = useRef(`${pathname}${search}`);
+
+  useEffect(() => {
+    const nextRoute = `${pathname}${search}`;
+    if (prevRouteRef.current !== nextRoute) {
+      prevRouteRef.current = nextRoute;
+      for (const active of toast.getToasts?.() ?? []) {
+        if ('type' in active && active.type === 'error') {
+          toast.dismiss(active.id);
+        }
+      }
+    }
+  }, [pathname, search]);
+
+  return null;
+}
+
 function AuthenticatedRoutes() {
   const { loading, session } = useAuth();
 
@@ -70,6 +89,7 @@ function AuthenticatedRoutes() {
 
   return (
     <HashRouter>
+      <RouteToastCleanup />
       <ErrorBoundary fallbackTitle="Module Render Error">
         <Suspense fallback={<PageFallback />}>
           <Routes>

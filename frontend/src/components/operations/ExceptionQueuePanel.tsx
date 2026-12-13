@@ -34,6 +34,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { useModuleSettings } from '@/contexts/ThemeContext';
 import type { ExceptionCase } from '@/services/workflow-service';
 import {
   exceptionStatusBadgeVariant,
@@ -57,6 +58,8 @@ export function ExceptionQueuePanel({
   onTransition,
   onSelectCase,
 }: ExceptionQueuePanelProps) {
+  const { itemsPerPage: pageSize } = useModuleSettings('operationsCenter');
+  const [page, setPage] = React.useState(1);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'ACTIVE' | 'ALL' | string>('ACTIVE');
   const [priorityFilter, setPriorityFilter] = React.useState('ALL');
@@ -88,6 +91,17 @@ export function ExceptionQueuePanel({
       return true;
     });
   }, [exceptions, searchQuery, statusFilter, priorityFilter, typeFilter, slaFilter]);
+
+  React.useEffect(() => {
+    setPage(1);
+  }, [pageSize, searchQuery, statusFilter, priorityFilter, typeFilter, slaFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paged = React.useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, safePage, pageSize]);
 
   const hasFilters =
     searchQuery.trim() !== '' ||
@@ -256,11 +270,11 @@ export function ExceptionQueuePanel({
                   <TableHead>Assignee</TableHead>
                   <TableHead>SLA Window</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((ex) => {
+                {paged.map((ex) => {
                   const countdown = formatSlaCountdown(ex.slaDeadline, ex.status);
                   const isClosed = ex.status === 'RESOLVED' || ex.status === 'IGNORED';
                   const isBusy = busyCaseId === ex.id;
@@ -378,6 +392,33 @@ export function ExceptionQueuePanel({
                 })}
               </TableBody>
             </Table>
+          )}
+
+          {filtered.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground pt-4">
+              <span>
+                Showing {(safePage - 1) * pageSize + 1} to {Math.min(safePage * pageSize, filtered.length)} of{' '}
+                {filtered.length} exceptions (Page {safePage} of {totalPages})
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           )}
         </CardContent>
       </Card>

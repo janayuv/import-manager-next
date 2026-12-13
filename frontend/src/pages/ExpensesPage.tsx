@@ -58,8 +58,9 @@ import {
 } from '@/components/expenses/ExpenseLinesGrid';
 import { useAuth, useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { useModuleSettings } from '@/contexts/ThemeContext';
+import { useDateFormat, useModuleSettings } from '@/contexts/ThemeContext';
 import { downloadTextFile } from '@/lib/download';
+import { formatDateSetting } from '@/lib/format';
 import {
   EXPENSE_DRAFT_STORAGE_BASE,
   getUserScopedStorageKey,
@@ -141,6 +142,7 @@ export function ExpensesPage() {
   const canDelete = hasPermission('data.delete');
 
   const { itemsPerPage: expensePageSize } = useModuleSettings('expenses');
+  const dateFormat = useDateFormat('expenses');
   const [invoices, setInvoices] = React.useState<ExpenseInvoice[]>([]);
   const [invoicePage, setInvoicePage] = React.useState(1);
   const [itemizedPage, setItemizedPage] = React.useState(1);
@@ -1826,7 +1828,7 @@ export function ExpensesPage() {
                           .map((s) => ({
                             value: s.id,
                             label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
-                            sublabel: `${s.invoiceDate || ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
+                            sublabel: `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
                             keywords: `${s.invoiceNumber} ${s.supplierName} ${s.blAwbNumber || ''}`,
                           }))}
                       />
@@ -2395,7 +2397,7 @@ export function ExpensesPage() {
                           .map((s) => ({
                             value: s.id,
                             label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
-                            sublabel: `${s.invoiceDate || ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
+                            sublabel: `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
                             keywords: `${s.invoiceNumber} ${s.supplierName} ${s.blAwbNumber || ''}`,
                           }))}
                       />
@@ -2892,7 +2894,7 @@ export function ExpensesPage() {
                     <TableHead className="text-right">Invoice Total (INR)</TableHead>
                     <TableHead className="text-right">TDS (INR)</TableHead>
                     <TableHead className="text-right">Net Payable (INR)</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2945,7 +2947,8 @@ export function ExpensesPage() {
                                 )}
                               </div>
                               <div className="text-xs text-muted-foreground">
-                                {inv.invoiceDate} {inv.isVirtualReimbursement ? '· Reimbursement' : `· v${inv.version}`}
+                                {formatDateSetting(inv.invoiceDate, dateFormat, '—')}{' '}
+                                {inv.isVirtualReimbursement ? '· Reimbursement' : `· v${inv.version}`}
                               </div>
                             </TableCell>
                             <TableCell>
@@ -3392,7 +3395,7 @@ export function ExpensesPage() {
                     <TableHead className="text-right">TDS (INR)</TableHead>
                     <TableHead className="text-right">Net Payable (INR)</TableHead>
                     <TableHead>Remarks</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead stickyActions className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -3409,7 +3412,9 @@ export function ExpensesPage() {
                         <TableRow key={line.lineId}>
                           <TableCell>
                             <div className="font-medium">{line.invoiceNo}</div>
-                            <div className="text-xs text-muted-foreground">{line.invoiceDate}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {formatDateSetting(line.invoiceDate, dateFormat, '—')}
+                            </div>
                             {line.isPaidByClearingAgent && line.chaReimburseInvoiceNo && (
                               <div className="text-[10px] text-purple-600 dark:text-purple-400 font-medium">
                                 CHA Bill: {line.chaReimburseInvoiceNo}

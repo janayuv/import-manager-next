@@ -38,6 +38,7 @@ import {
 } from '@/components/boe/DeleteReconciledBoeDialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
+import { formatCurrencyAmount, formatINR } from '@/lib/format';
 import {
   boeSummaryService,
   type BOECalculationSummary,
@@ -251,7 +252,7 @@ export function ReconciledBOEPage() {
           <CardHeader className="pb-2">
             <CardDescription className="text-xs font-medium">Reconciled Duty (INR)</CardDescription>
             <CardTitle className="text-2xl font-bold text-foreground">
-              ₹{kpiMetrics.totalDuty.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              {formatINR(kpiMetrics.totalDuty, 0)}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground pt-0">
@@ -263,7 +264,7 @@ export function ReconciledBOEPage() {
           <CardHeader className="pb-2">
             <CardDescription className="text-xs font-medium">Assessable Value (INR)</CardDescription>
             <CardTitle className="text-2xl font-bold text-foreground">
-              ₹{kpiMetrics.totalAssessable.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              {formatINR(kpiMetrics.totalAssessable, 0)}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground pt-0">
@@ -337,7 +338,7 @@ export function ReconciledBOEPage() {
                   <TableHead className="text-right">Duty Paid (INR)</TableHead>
                   <TableHead className="text-center">Recon Variance</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -383,15 +384,27 @@ export function ReconciledBOEPage() {
                         </TableCell>
 
                         <TableCell className="text-right font-mono text-xs">
-                          {row.assessableTotal?.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 }) ?? 0}
+                          {formatCurrencyAmount(row.assessableTotal ?? 0, 'INR', {
+                            minimumFractionDigits: 0,
+                            maximumFractionDigits: 0,
+                            showCurrency: 'none',
+                          })}
                         </TableCell>
 
                         <TableCell className="text-right font-mono text-xs font-semibold text-primary">
-                          {row.customsDutyTotal?.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 }) ?? 0}
+                          {formatCurrencyAmount(row.customsDutyTotal ?? 0, 'INR', {
+                            minimumFractionDigits: 0,
+                            maximumFractionDigits: 0,
+                            showCurrency: 'none',
+                          })}
                         </TableCell>
 
                         <TableCell className="text-right font-mono text-xs font-medium">
-                          {row.dutyPaid?.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 }) ?? 0}
+                          {formatCurrencyAmount(row.dutyPaid ?? 0, 'INR', {
+                            minimumFractionDigits: 0,
+                            maximumFractionDigits: 0,
+                            showCurrency: 'none',
+                          })}
                         </TableCell>
 
                         <TableCell className="text-center">
@@ -406,7 +419,7 @@ export function ReconciledBOEPage() {
                               className="gap-1 text-[11px]"
                             >
                               <ShieldAlert className="h-3 w-3" />
-                              ₹{Math.abs(variance).toLocaleString()}
+                              {formatINR(Math.abs(variance), 0)}
                             </Badge>
                           )}
                         </TableCell>

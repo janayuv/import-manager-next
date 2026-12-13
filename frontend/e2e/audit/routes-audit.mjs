@@ -185,10 +185,11 @@ export async function runRoutesAudit(page, { baseUrl, outDir }) {
     );
   }
 
-  // Unauthenticated LoginPage at 1366x768 & 1920x1080
+  // Unauthenticated LoginPage at 1344x801, 1366x768 & 1920x1080
   unauthMode = true;
   currentRoute = 'login';
   for (const vp of [
+    { w: 1344, h: 801, label: '1344' },
     { w: 1366, h: 768, label: '1366' },
     { w: 1920, h: 1080, label: '1920' },
   ]) {
@@ -220,13 +221,14 @@ export async function runRoutesAudit(page, { baseUrl, outDir }) {
     }
   }
 
-  // Authenticated routes at 1366x768 & 1920x1080
+  // Authenticated routes at 1344x801, 1366x768 & 1920x1080
   unauthMode = false;
   await page.goto('about:blank');
   await page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(350);
 
   for (const vp of [
+    { w: 1344, h: 801, label: '1344' },
     { w: 1366, h: 768, label: '1366' },
     { w: 1920, h: 1080, label: '1920' },
   ]) {

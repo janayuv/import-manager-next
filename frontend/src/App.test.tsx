@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { toast } from 'sonner';
 import { applyThemeProfile, settingsService } from '@/services/dashboard-settings-service';
 import { securityService } from '@/services/security-service';
 
@@ -13,6 +14,7 @@ vi.mock('sonner', () => ({
     warning: vi.fn(),
     loading: vi.fn(),
     dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
   },
 }));
 
@@ -617,5 +619,45 @@ describe('Stage 3 Auth & Shell', () => {
     await waitFor(() => {
       expect(screen.getByText('Access Denied')).toBeInTheDocument();
     });
+  });
+
+  it('dismisses error toasts (without dismissing success toasts) on route change', async () => {
+    vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
+      needsSetup: false,
+      adminUsername: 'admin',
+      recoveryMode: false,
+      totpEnabled: false,
+    });
+    vi.mocked(securityService.getMySession).mockResolvedValue({
+      sessionId: 'sess-admin',
+      userId: 'admin',
+      username: 'admin',
+      role: 'administrator',
+      permissions: ['data.read', 'data.write'],
+      rememberMe: false,
+      createdAt: '',
+      lastActive: '',
+      expiresAt: '',
+    });
+    vi.mocked(toast.getToasts).mockReturnValue([
+      { id: 'err-1', type: 'error', title: 'Offline' },
+      { id: 'ok-1', type: 'success', title: 'Saved' },
+    ] as never);
+
+    window.location.hash = '#/';
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Good afternoon|Good morning|Good evening/i)).toBeInTheDocument();
+    });
+
+    vi.mocked(toast.dismiss).mockClear();
+    const targetLink = screen.getAllByRole('link', { name: /BOE Entry|Shipments/i })[0]!;
+    fireEvent.click(targetLink);
+
+    await waitFor(() => {
+      expect(toast.dismiss).toHaveBeenCalledWith('err-1');
+    });
+    expect(toast.dismiss).not.toHaveBeenCalledWith('ok-1');
   });
 });

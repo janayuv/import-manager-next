@@ -23,7 +23,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useDateFormat } from '@/contexts/ThemeContext';
 import { emitAppAction } from '@/lib/app-events';
+import { formatDateTimeIST } from '@/lib/format';
 import type { DashboardOverview } from '@/services/dashboard-settings-service';
 import { resolveAlertTarget } from './dashboard-utils';
 
@@ -43,6 +45,7 @@ export function CommunicationHubRow({
   onScanExceptions,
 }: CommunicationHubRowProps) {
   const navigate = useNavigate();
+  const dateFormat = useDateFormat();
   const recentFive = overview.recentActivity.slice(0, 5);
 
   return (
@@ -160,8 +163,8 @@ export function CommunicationHubRow({
                         {act.tableName} ({act.rowId})
                       </TableCell>
                       <TableCell className="text-xs">{act.userId}</TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
-                        {act.createdAt}
+                      <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+                        {formatDateTimeIST(act.createdAt, dateFormat)}
                       </TableCell>
                     </TableRow>
                   ))

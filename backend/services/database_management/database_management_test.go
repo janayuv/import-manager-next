@@ -263,3 +263,130 @@ func TestLegacyMigrationPlaintextAndEncryptedNonDestructiveParity(t *testing.T) 
 		t.Fatalf("expected encrypted right-key valid inspection, got %+v err=%v", rightKeyRes, err)
 	}
 }
+
+func TestBrowseTableMasksSecretsAndBlocksProtectedEdits(t *testing.T) {
+	rt := setupDBAdminEnv(t)
+	db := rt.DB.DB()
+
+	// Seed sensitive settings, a benign setting, a users row, and an audit_logs row
+	for _, kv := range [][2]string{
+		{"auth.totp_secret", "JBSWY3DPEHPK3PXP"},
+		{"auth.totp_recovery_codes", `["REC-1111","REC-2222"]`},
+		{"db_hard_delete_pin_hash", "$argon2id$v=19$pinhashsecret"},
+		{"ui.welcome_banner", "Import Operations Portal"},
+	} {
+		if _, err := db.Exec(`INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)`, kv[0], kv[1]); err != nil {
+			t.Fatalf("insert setting %s: %v", kv[0], err)
+		}
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL,
+			password_hash TEXT NOT NULL,
+			role TEXT NOT NULL,
+			is_active INTEGER NOT NULL DEFAULT 1
+		);
+		INSERT INTO users (id, username, password_hash, role, is_active) VALUES ('u-test-1', 'auditor', '$argon2id$usersecret999', 'viewer', 1);
+	`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO audit_logs (table_name, "tableName", row_id, action, user_id, before_json, after_json, metadata) VALUES ('app_settings', 'app_settings', 'auth.totp_secret', 'UPDATE', 'admin', '{}', '{"apiKey":"sk-or-v1-leaked999"}', '{"totpSecret":"JBSWY3DP"}')`); err != nil {
+		t.Fatalf("insert audit_logs: %v", err)
+	}
+
+	// 1. Overview stats uses real audit_logs table (not misspelled audit_log)
+	stats, err := rt.DatabaseManagement.GetOverviewStats()
+	if err != nil {
+		t.Fatalf("GetOverviewStats: %v", err)
+	}
+	if stats.TableCounts["audit_logs"] < 1 {
+		t.Fatalf("expected audit_logs count >= 1, got %+v", stats.TableCounts)
+	}
+
+	// 2. BrowseTable("app_settings") masks protected values and keeps benign settings readable
+	appRes, err := rt.DatabaseManagement.BrowseTable(models.BrowseTableRequest{TableName: "app_settings", Page: 1, PageSize: 200})
+	if err != nil {
+		t.Fatalf("BrowseTable(app_settings): %v", err)
+	}
+	seen := map[string]string{}
+	for _, r := range appRes.Rows {
+		k, _ := r["key"].(string)
+		v, _ := r["value"].(string)
+		seen[k] = v
+	}
+	for _, protKey := range []string{"auth.admin_password_hash", "auth.totp_secret", "auth.totp_recovery_codes", "db_hard_delete_pin_hash"} {
+		if got := seen[protKey]; got != "[REDACTED]" {
+			t.Fatalf("expected %s value '[REDACTED]', got %q", protKey, got)
+		}
+	}
+	if seen["ui.welcome_banner"] != "Import Operations Portal" {
+		t.Fatalf("expected benign setting preserved, got %q", seen["ui.welcome_banner"])
+	}
+
+	// Search must not probe protected app_settings values
+	probeRes, err := rt.DatabaseManagement.BrowseTable(models.BrowseTableRequest{TableName: "app_settings", Search: "JBSWY3DPEHPK3PXP", Page: 1, PageSize: 25})
+	if err != nil {
+		t.Fatalf("BrowseTable(app_settings probe): %v", err)
+	}
+	if len(probeRes.Rows) != 0 {
+		t.Fatalf("expected protected value search to return 0 rows, got %d", len(probeRes.Rows))
+	}
+
+	// 3. BrowseTable("users") masks password_hash and prevents hash search
+	userRes, err := rt.DatabaseManagement.BrowseTable(models.BrowseTableRequest{TableName: "users", Page: 1, PageSize: 25})
+	if err != nil || len(userRes.Rows) != 1 {
+		t.Fatalf("BrowseTable(users) failed: len=%d err=%v", len(userRes.Rows), err)
+	}
+	if userRes.Rows[0]["password_hash"] != "[REDACTED]" {
+		t.Fatalf("expected users.password_hash redacted, got %v", userRes.Rows[0]["password_hash"])
+	}
+	userProbe, err := rt.DatabaseManagement.BrowseTable(models.BrowseTableRequest{TableName: "users", Search: "usersecret999", Page: 1, PageSize: 25})
+	if err != nil {
+		t.Fatalf("BrowseTable(users probe): %v", err)
+	}
+	if len(userProbe.Rows) != 0 {
+		t.Fatalf("expected password_hash search to return 0 rows, got %d", len(userProbe.Rows))
+	}
+
+	// 4. BrowseTable("audit_logs") redacts JSON payloads
+	auditRes, err := rt.DatabaseManagement.BrowseTable(models.BrowseTableRequest{TableName: "audit_logs", Page: 1, PageSize: 25})
+	if err != nil || len(auditRes.Rows) < 1 {
+		t.Fatalf("BrowseTable(audit_logs) failed: len=%d err=%v", len(auditRes.Rows), err)
+	}
+	for _, r := range auditRes.Rows {
+		aft, _ := r["after_json"].(string)
+		meta, _ := r["metadata"].(string)
+		if strings.Contains(aft, "leaked999") || strings.Contains(meta, "JBSWY3DP") {
+			t.Fatalf("BrowseTable(audit_logs) leaked secret: after=%s meta=%s", aft, meta)
+		}
+	}
+
+	// 5. UpdateTableCell blocks protected app_settings & users edits server-side while allowing benign settings
+	for _, protKey := range []string{"auth.admin_password_hash", "auth.totp_secret", "auth.totp_recovery_codes", "db_hard_delete_pin_hash"} {
+		if err := rt.DatabaseManagement.UpdateTableCell(models.UpdateTableCellRequest{
+			TableName: "app_settings",
+			RowID:     protKey,
+			Column:    "value",
+			Value:     "tampered",
+		}); err == nil {
+			t.Fatalf("expected UpdateTableCell to reject protected setting %q", protKey)
+		}
+	}
+	if err := rt.DatabaseManagement.UpdateTableCell(models.UpdateTableCellRequest{
+		TableName: "users",
+		RowID:     "u-test-1",
+		Column:    "password_hash",
+		Value:     "tampered",
+	}); err == nil {
+		t.Fatalf("expected UpdateTableCell to reject users table edit")
+	}
+	if err := rt.DatabaseManagement.UpdateTableCell(models.UpdateTableCellRequest{
+		TableName: "app_settings",
+		RowID:     "ui.welcome_banner",
+		Column:    "value",
+		Value:     "Updated Portal",
+	}); err != nil {
+		t.Fatalf("expected UpdateTableCell to allow benign app_settings key, got: %v", err)
+	}
+}

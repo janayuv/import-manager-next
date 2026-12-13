@@ -70,6 +70,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { exportCEPASavingsExcel, exportCEPASavingsPdf } from '@/lib/cepa-export';
 import { downloadTextFile } from '@/lib/download';
+import { formatCompactINR, formatINR } from '@/lib/format';
 import { cepaService } from '@/services/cepa-service';
 import { supplierService, type Supplier } from '@/services/master-service';
 import type { CEPASavingsBOERow, CEPASavingsFilter, CEPASavingsReport } from '@/types/cepa';
@@ -84,11 +85,9 @@ const EMPTY_FILTER: CEPASavingsFilter = {
   search: '',
 };
 
-function formatINR(value: number): string {
-  return `₹${(value ?? 0).toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+function formatCompactWithTooltip(value: number | undefined | null): string {
+  const safe = value ?? 0;
+  return Math.abs(safe) >= 1e5 ? formatCompactINR(safe) : formatINR(safe);
 }
 
 export function CEPASavingsPage() {
@@ -469,11 +468,15 @@ export function CEPASavingsPage() {
                 <TrendingDown className="h-4 w-4 text-emerald-500" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                  {formatINR(k.totalSavings)}
+                <div
+                  className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 break-words tabular-nums"
+                  title={formatINR(k.totalSavings)}
+                >
+                  {formatCompactWithTooltip(k.totalSavings)}
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Std {formatINR(k.standardDutyTotal)} &rarr; CEPA {formatINR(k.cepaDutyTotal)}
+                <p className="mt-1 text-xs text-muted-foreground break-words">
+                  Std {formatCompactWithTooltip(k.standardDutyTotal)} &rarr; CEPA{' '}
+                  {formatCompactWithTooltip(k.cepaDutyTotal)}
                 </p>
               </CardContent>
             </Card>
@@ -484,9 +487,11 @@ export function CEPASavingsPage() {
                 <Layers className="h-4 w-4 text-primary" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatINR(k.bcdSavings)}</div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  BCD Saved + {formatINR(k.swsSavings)} SWS Saved
+                <div className="text-2xl font-bold break-words tabular-nums" title={formatINR(k.bcdSavings)}>
+                  {formatCompactWithTooltip(k.bcdSavings)}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground break-words">
+                  BCD Saved + {formatCompactWithTooltip(k.swsSavings)} SWS Saved
                 </p>
               </CardContent>
             </Card>
@@ -497,7 +502,12 @@ export function CEPASavingsPage() {
                 <Globe2 className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatINR(k.totalAssessableValue)}</div>
+                <div
+                  className="text-2xl font-bold break-words tabular-nums"
+                  title={formatINR(k.totalAssessableValue)}
+                >
+                  {formatCompactWithTooltip(k.totalAssessableValue)}
+                </div>
                 <p className="mt-1 text-xs text-muted-foreground">
                   Effective BCD: {k.effectiveStandardBcdRate.toFixed(2)}% &rarr;{' '}
                   <span className="font-semibold text-emerald-600 dark:text-emerald-400">
@@ -600,7 +610,7 @@ export function CEPASavingsPage() {
                       Distribution of BCD + SWS duty savings across FTAs / CEPAs.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent>
+                  <CardContent className="overflow-x-auto">
                     {report.byAgreement.length === 0 ? (
                       <p className="text-xs text-muted-foreground">No agreements recorded.</p>
                     ) : (
@@ -618,18 +628,31 @@ export function CEPASavingsPage() {
                         <TableBody>
                           {report.byAgreement.map((ag) => (
                             <TableRow key={ag.tradeAgreement}>
-                              <TableCell className="text-xs font-medium">{ag.tradeAgreement}</TableCell>
-                              <TableCell className="text-right font-mono text-xs">{ag.boeCount}</TableCell>
-                              <TableCell className="text-right font-mono text-xs">
-                                {formatINR(ag.bcdSavings)}
+                              <TableCell className="min-w-[150px] max-w-[230px] whitespace-normal text-xs font-medium leading-snug">
+                                {ag.tradeAgreement}
                               </TableCell>
-                              <TableCell className="text-right font-mono text-xs">
-                                {formatINR(ag.swsSavings)}
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {ag.boeCount}
                               </TableCell>
-                              <TableCell className="text-right font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                                {formatINR(ag.totalSavings)}
+                              <TableCell
+                                className="text-right font-mono text-xs tabular-nums whitespace-nowrap"
+                                title={formatINR(ag.bcdSavings)}
+                              >
+                                {formatCompactWithTooltip(ag.bcdSavings)}
                               </TableCell>
-                              <TableCell className="text-right font-mono text-xs">
+                              <TableCell
+                                className="text-right font-mono text-xs tabular-nums whitespace-nowrap"
+                                title={formatINR(ag.swsSavings)}
+                              >
+                                {formatCompactWithTooltip(ag.swsSavings)}
+                              </TableCell>
+                              <TableCell
+                                className="text-right font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap"
+                                title={formatINR(ag.totalSavings)}
+                              >
+                                {formatCompactWithTooltip(ag.totalSavings)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                 {ag.sharePercent.toFixed(1)}%
                               </TableCell>
                             </TableRow>
@@ -647,7 +670,7 @@ export function CEPASavingsPage() {
                       Top overseas suppliers generating CEPA BCD &amp; SWS duty benefits.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent>
+                  <CardContent className="overflow-x-auto">
                     {report.bySupplier.length === 0 ? (
                       <p className="text-xs text-muted-foreground">No suppliers recorded.</p>
                     ) : (
@@ -664,16 +687,26 @@ export function CEPASavingsPage() {
                         <TableBody>
                           {report.bySupplier.map((sup) => (
                             <TableRow key={`${sup.supplierId}-${sup.supplierName}`}>
-                              <TableCell className="text-xs font-medium">{sup.supplierName}</TableCell>
+                              <TableCell className="min-w-[140px] max-w-[220px] whitespace-normal text-xs font-medium leading-snug">
+                                {sup.supplierName}
+                              </TableCell>
                               <TableCell className="text-xs text-muted-foreground">
                                 {sup.countryOfOrigin || '—'}
                               </TableCell>
-                              <TableCell className="text-right font-mono text-xs">{sup.boeCount}</TableCell>
-                              <TableCell className="text-right font-mono text-xs">
-                                {formatINR(sup.bcdSavings)}
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {sup.boeCount}
                               </TableCell>
-                              <TableCell className="text-right font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                                {formatINR(sup.totalSavings)}
+                              <TableCell
+                                className="text-right font-mono text-xs tabular-nums whitespace-nowrap"
+                                title={formatINR(sup.bcdSavings)}
+                              >
+                                {formatCompactWithTooltip(sup.bcdSavings)}
+                              </TableCell>
+                              <TableCell
+                                className="text-right font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap"
+                                title={formatINR(sup.totalSavings)}
+                              >
+                                {formatCompactWithTooltip(sup.totalSavings)}
                               </TableCell>
                             </TableRow>
                           ))}
@@ -715,7 +748,7 @@ export function CEPASavingsPage() {
                               <TableHead className="text-right">BCD Saved</TableHead>
                               <TableHead className="text-right">SWS Saved</TableHead>
                               <TableHead className="text-right">Total Saved</TableHead>
-                              <TableHead className="text-right">Actions</TableHead>
+                              <TableHead stickyActions className="text-right">Actions</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
@@ -976,7 +1009,7 @@ export function CEPASavingsPage() {
                           <TableHead>Supplier / Invoice</TableHead>
                           <TableHead>Issue</TableHead>
                           <TableHead>Details</TableHead>
-                          <TableHead className="text-right">Action</TableHead>
+                          <TableHead stickyActions className="text-right">Action</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1052,7 +1085,7 @@ export function CEPASavingsPage() {
                             <TableHead>Suggested Agreement</TableHead>
                             <TableHead className="text-right">Assessable</TableHead>
                             <TableHead className="text-right">BCD Paid</TableHead>
-                            <TableHead className="text-right">Action</TableHead>
+                            <TableHead stickyActions className="text-right">Action</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>

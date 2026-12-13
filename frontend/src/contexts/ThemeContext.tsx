@@ -267,3 +267,12 @@ export function useModuleSettings(moduleKey: string) {
     profile: activeProfile,
   };
 }
+
+export function useDateFormat(moduleKey?: string): string {
+  const themeCtx = useOptionalTheme();
+  const activeProfile = themeCtx?.profile ?? readCachedProfile();
+  if (moduleKey && activeProfile?.modules?.[moduleKey]?.dateFormat) {
+    return activeProfile.modules[moduleKey].dateFormat;
+  }
+  return activeProfile?.dateFormat || DEFAULT_MODULE_SETTINGS.dateFormat;
+}

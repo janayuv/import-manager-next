@@ -513,7 +513,7 @@ export function RoDTEPScripsPage() {
                   <TableHead className="text-right font-semibold">Net Available</TableHead>
                   <TableHead className="text-center">Status</TableHead>
                   <TableHead className="text-center">Verification</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead stickyActions className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -741,7 +741,7 @@ export function RoDTEPScripsPage() {
                         <TableHead>Challan #</TableHead>
                         <TableHead className="text-right font-semibold">Amount (₹)</TableHead>
                         <TableHead className="text-right">Remaining Bal (₹)</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
+                        <TableHead stickyActions className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>

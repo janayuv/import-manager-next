@@ -13,6 +13,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
+import { formatCurrencyAmount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { DashboardOverview } from '@/services/dashboard-settings-service';
 import type { DashboardDerivedMetrics } from './dashboard-utils';
@@ -150,13 +151,19 @@ export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
           <CardContent className="space-y-2">
             <div className="flex items-baseline justify-between gap-2">
               <div className="text-xl font-bold tracking-tight text-foreground tabular-nums sm:text-2xl">
-                INR {k.totalImportValueInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                {formatCurrencyAmount(k.totalImportValueInr, 'INR', {
+                  minimumFractionDigits: 0,
+                  maximumFractionDigits: 0,
+                })}
               </div>
             </div>
             <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
               <span>
-                Customs Duty: INR{' '}
-                {k.totalCustomsDutyInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                Customs Duty:{' '}
+                {formatCurrencyAmount(k.totalCustomsDutyInr, 'INR', {
+                  minimumFractionDigits: 0,
+                  maximumFractionDigits: 0,
+                })}
               </span>
               <Badge variant="outline" className="text-[10px] tabular-nums">
                 {derived.effectiveDutyRatePct.toFixed(1)}%
@@ -181,15 +188,25 @@ export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="text-xl font-bold tracking-tight text-foreground tabular-nums">
-              INR {k.totalBasicExpensesInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              {formatCurrencyAmount(k.totalBasicExpensesInr, 'INR', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 0,
+              })}
             </div>
             <p className="text-xs text-muted-foreground tabular-nums">
-              Gross (incl. GST): INR{' '}
-              {k.totalGrossExpensesInr.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              Gross (incl. GST):{' '}
+              {formatCurrencyAmount(k.totalGrossExpensesInr, 'INR', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 0,
+              })}
             </p>
             <p className="text-[11px] font-medium text-muted-foreground tabular-nums">
-              GST Input Pool: INR{' '}
-              {derived.expenseGstInr.toLocaleString(undefined, { maximumFractionDigits: 0 })} ·{' '}
+              GST Input Pool:{' '}
+              {formatCurrencyAmount(derived.expenseGstInr, 'INR', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 0,
+              })}{' '}
+              ·{' '}
               {derived.expenseToImportPct.toFixed(1)}% of AV
             </p>
           </CardContent>

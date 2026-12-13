@@ -540,7 +540,7 @@ export function TransitShipmentsPage() {
       </div>
 
       {/* Overview KPI Cards with Shipment Status Breakdown Value and % */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 2xl:grid-cols-6">
         {/* Total Shipments */}
         <Card
           onClick={() => setStatusFilter('all')}
@@ -734,19 +734,19 @@ export function TransitShipmentsPage() {
         {/* Avg Planned Transit */}
         <Card className="border-border/60 shadow-xs">
           <CardHeader className="p-4 pb-2">
-            <CardDescription className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Avg Planned Transit
-              <Clock className="h-4 w-4 text-muted-foreground" />
+            <CardDescription className="flex items-center justify-between gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Avg Planned Transit</span>
+              <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
             </CardDescription>
-            <div className="flex items-baseline justify-between gap-1 pt-1">
-              <CardTitle className="text-2xl font-bold text-foreground">
+            <div className="flex flex-wrap items-baseline justify-between gap-1.5 pt-1">
+              <CardTitle className="text-2xl font-bold text-foreground whitespace-nowrap tabular-nums">
                 {report.summary.averagePlannedTransit > 0
                   ? `${report.summary.averagePlannedTransit} d`
                   : '—'}
               </CardTitle>
               <Badge
                 variant="outline"
-                className="border-border/80 bg-muted/50 font-mono text-xs font-medium text-muted-foreground"
+                className="shrink-0 whitespace-nowrap border-border/80 bg-muted/50 font-mono text-xs font-medium text-muted-foreground"
               >
                 ETA − ETD
               </Badge>
@@ -1033,7 +1033,7 @@ export function TransitShipmentsPage() {
                     </TableHead>
                     <TableHead className="font-bold text-center">Shipment Status</TableHead>
                     <TableHead className="font-bold">Remarks</TableHead>
-                    <TableHead className="text-right font-bold w-20">Actions</TableHead>
+                    <TableHead stickyActions className="text-right font-bold w-20">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1126,7 +1126,10 @@ export function TransitShipmentsPage() {
                         {/* 10. Remarks */}
                         <TableCell className="text-xs text-muted-foreground">
                           {item.remarks ? (
-                            <span className="truncate max-w-[180px] inline-block" title={item.remarks}>
+                            <span
+                              className="block min-w-[140px] max-w-[240px] whitespace-normal break-words leading-snug"
+                              title={item.remarks}
+                            >
                               {item.remarks}
                             </span>
                           ) : (

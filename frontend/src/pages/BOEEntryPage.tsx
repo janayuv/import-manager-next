@@ -630,19 +630,19 @@ export function BOEEntryPage() {
           {params && (
             <>
               {/* Core valuation grid */}
-              <div className="grid gap-4 md:grid-cols-6">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="exRate">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <Label htmlFor="exRate" className="leading-snug">
                       {params.invoiceCurrency?.trim()
                         ? `Exchange Rate (INR per ${params.invoiceCurrency.trim()})`
                         : 'Exchange Rate (INR)'}
                     </Label>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {params.cbicNotificationNumber && (
                         <Badge
                           variant="outline"
-                          className="text-[9px] px-1 py-0 text-primary border-primary/30 font-mono"
+                          className="shrink-0 whitespace-nowrap text-[9px] px-1 py-0 text-primary border-primary/30 font-mono"
                           title={`Statutory CBIC Notification: ${params.cbicNotificationNumber}`}
                         >
                           CBIC Statutory
@@ -652,7 +652,7 @@ export function BOEEntryPage() {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-5 px-1 text-[10px] text-muted-foreground hover:text-primary"
+                        className="h-5 shrink-0 whitespace-nowrap px-1 text-[10px] text-muted-foreground hover:text-primary"
                         onClick={() => void syncCbicRate(linkedBoe?.beDate)}
                         title={`Sync CBIC statutory exchange rate${
                           params.invoiceCurrency?.trim() ? ` for ${params.invoiceCurrency.trim()}` : ''

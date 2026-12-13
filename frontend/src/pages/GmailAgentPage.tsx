@@ -1237,14 +1237,14 @@ export function GmailAgentPage() {
               onValueChange={(v) => setQueueFilter(v as QueueFilter)}
               className="w-full"
             >
-              <TabsList className="grid w-full grid-cols-3">
-                <TabsTrigger value="NEEDS_ACTION" className="text-xs px-2">
+              <TabsList className="flex h-auto w-full flex-wrap items-center gap-1 p-1">
+                <TabsTrigger value="NEEDS_ACTION" className="flex-1 min-w-fit text-xs px-2 py-1">
                   Needs Action ({counts.needsActionTotal})
                 </TabsTrigger>
-                <TabsTrigger value="APPROVED" className="text-xs px-2">
+                <TabsTrigger value="APPROVED" className="flex-1 min-w-fit text-xs px-2 py-1">
                   Approved ({counts.approvedCount})
                 </TabsTrigger>
-                <TabsTrigger value="REJECTED_IGNORED" className="text-xs px-2">
+                <TabsTrigger value="REJECTED_IGNORED" className="flex-1 min-w-fit text-xs px-2 py-1">
                   Rejected / Ignored ({counts.rejectedCount + counts.ignoredCount})
                 </TabsTrigger>
               </TabsList>
