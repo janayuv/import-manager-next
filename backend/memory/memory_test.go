@@ -2,6 +2,7 @@ package memory_test
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -93,5 +94,140 @@ func TestMemoryManagerAutoTrimWatchdog(t *testing.T) {
 	mgr.SetAutoTrim(false)
 	if mgr.GetStats().AutoTrimEnabled {
 		t.Fatalf("expected AutoTrimEnabled to be false after toggle")
+	}
+}
+
+func TestSetAutoTrimDoesNotLeakGoroutines(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{AutoTrimEnabled: true})
+	defer mgr.Close()
+
+	time.Sleep(20 * time.Millisecond)
+	base := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		mgr.SetAutoTrim(false)
+		mgr.SetAutoTrim(true)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := runtime.NumGoroutine(); got > base+1 {
+		t.Fatalf("goroutines grew from %d to %d", base, got)
+	}
+}
+
+func TestGetStatsDoesNotResetIdleTimer(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{
+		AutoTrimEnabled:   false,
+		IdleTrimThreshold: 50 * time.Millisecond,
+	})
+	defer mgr.Close()
+
+	deadline := time.Now().Add(85 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		_ = mgr.GetStats()
+		time.Sleep(15 * time.Millisecond)
+	}
+	stats := mgr.GetStats()
+	if !stats.IsIdle {
+		t.Fatalf("expected IsIdle=true after polling GetStats past IdleTrimThreshold")
+	}
+	if runtime.GOOS == "windows" && stats.App.ProcessCount < 1 {
+		t.Fatalf("expected App.ProcessCount >= 1 on Windows, got %+v", stats.App)
+	}
+}
+
+func TestAutoTrimRateLimitAndReason(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{
+		AutoTrimEnabled: false,
+		MinTrimInterval: time.Hour,
+	})
+	defer mgr.Close()
+
+	res, ran := mgr.AutoTrim("minimise", true)
+	if !ran {
+		t.Fatalf("expected first AutoTrim to run")
+	}
+	if res.Reason != "minimise" {
+		t.Fatalf("expected Reason=minimise, got %q", res.Reason)
+	}
+
+	if _, ran2 := mgr.AutoTrim("minimise", true); ran2 {
+		t.Fatalf("expected second AutoTrim within MinTrimInterval to be skipped")
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{AutoTrimEnabled: true})
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+}
+
+func TestForceTrimIgnoresMinTrimInterval(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{
+		AutoTrimEnabled: false,
+		MinTrimInterval: time.Hour,
+	})
+	defer mgr.Close()
+
+	res1, ran := mgr.AutoTrim("minimise", true)
+	if !ran || res1.Reason != "minimise" {
+		t.Fatalf("expected initial AutoTrim to run with reason=minimise, got ran=%v reason=%q", ran, res1.Reason)
+	}
+
+	res2 := mgr.ForceTrim("sleep", true)
+	if res2.Reason != "sleep" {
+		t.Fatalf("expected ForceTrim to bypass MinTrimInterval and return reason=sleep, got %q", res2.Reason)
+	}
+	if got := mgr.GetStats().LastTrimReason; got != "sleep" {
+		t.Fatalf("expected LastTrimReason=sleep, got %q", got)
+	}
+}
+
+func TestWatchdogFiresOncePerIdlePeriod(t *testing.T) {
+	mgr := memory.NewManager(nil, nil, memory.Config{
+		AutoTrimEnabled:   true,
+		IdleTrimThreshold: 30 * time.Millisecond,
+		WatchdogInterval:  10 * time.Millisecond,
+		MinTrimInterval:   1 * time.Millisecond,
+	})
+	defer mgr.Close()
+
+	// Wait for the first idle trim to fire.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	var firstTrim time.Time
+	for time.Now().Before(deadline) {
+		st := mgr.GetStats()
+		if !st.LastTrimTime.IsZero() && st.LastTrimReason == "idle" {
+			firstTrim = st.LastTrimTime
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if firstTrim.IsZero() {
+		t.Fatalf("expected idle watchdog trim to fire within 500ms, got %+v", mgr.GetStats())
+	}
+
+	// Sleeping further without activity must NOT re-trigger idle trim.
+	time.Sleep(100 * time.Millisecond)
+	if got := mgr.GetStats().LastTrimTime; !got.Equal(firstTrim) {
+		t.Fatalf("expected idle trim once per idle period (%v), but ran again at %v", firstTrim, got)
+	}
+
+	// Simulate real user activity, then wait for a second idle period.
+	mgr.Touch()
+	deadline2 := time.Now().Add(500 * time.Millisecond)
+	var secondTrim time.Time
+	for time.Now().Before(deadline2) {
+		st := mgr.GetStats()
+		if st.LastTrimTime.After(firstTrim) && st.LastTrimReason == "idle" {
+			secondTrim = st.LastTrimTime
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if secondTrim.IsZero() {
+		t.Fatalf("expected idle trim to fire again after Touch() and new idle period")
 	}
 }

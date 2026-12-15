@@ -81,6 +81,11 @@ func (s *AppService) GetMemoryStats() (memory.Stats, error) {
 	return s.rt.Memory.GetMemoryStats()
 }
 
+// ReportActivity marks real user interaction from the frontend heartbeat to reset the idle timer.
+func (s *AppService) ReportActivity() {
+	s.rt.Memory.ReportActivity()
+}
+
 // TrimMemory requests immediate process working set release, database cache purge, and runtime GC.
 func (s *AppService) TrimMemory(aggressive bool) (memory.TrimResult, error) {
 	return s.rt.Memory.OptimizeMemory(aggressive)

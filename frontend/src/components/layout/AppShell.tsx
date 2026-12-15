@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Events } from '@wailsio/runtime';
-import { trimMemory } from '@/services/app-service';
+import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { gmailAgentService } from '@/services/gmail-agent-service';
 import { insuranceService } from '@/services/insurance-service';
 import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
@@ -305,25 +305,8 @@ export function AppShell() {
     });
   }, []);
 
-  // Premium desktop lifecycle memory management:
-  // Trigger proactive memory optimization when user minimizes or switches away
-  React.useEffect(() => {
-    let timer: number | null = null;
-    const handleVisibility = () => {
-      if (document.hidden) {
-        timer = window.setTimeout(() => {
-          void trimMemory(true);
-        }, 1200);
-      } else if (timer) {
-        window.clearTimeout(timer);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (timer) window.clearTimeout(timer);
-    };
-  }, []);
+  // Track user interactions for backend idle auto-trim without conflating background polling.
+  useActivityHeartbeat();
 
   React.useEffect(() => {
     if (!canReadData) {

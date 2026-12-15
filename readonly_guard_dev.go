@@ -42,6 +42,7 @@ var readOnlyAllowedMethods = map[string]bool{
 	"main.AppService.GetSystemHealthSummary": true,
 	"main.AppService.ListCompanies":          true,
 	"main.AppService.ListSchemaMigrations":   true,
+	"main.AppService.ReportActivity":         true,
 
 	// AI Service (local settings/key-hint read only; ListFreeModels/ListProviderModels contact external APIs)
 	"github.com/janayuv/import-manager-next/backend/services/ai.Service.GetSettings": true,
@@ -143,6 +144,7 @@ var readOnlyAllowedMethods = map[string]bool{
 
 	// Memory Service
 	"github.com/janayuv/import-manager-next/backend/services/memory.Service.GetMemoryStats": true,
+	"github.com/janayuv/import-manager-next/backend/services/memory.Service.ReportActivity": true,
 
 	// Mobile Sync ControlService
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync.ControlService.GetActiveDeviceCount": true,

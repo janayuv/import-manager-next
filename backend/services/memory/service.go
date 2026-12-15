@@ -35,8 +35,12 @@ func (s *Service) GetMemoryStats() (memory.Stats, error) {
 			return memory.Stats{}, err
 		}
 	}
-	s.manager.Touch()
 	return s.manager.GetStats(), nil
+}
+
+// ReportActivity marks real user interaction, resetting the idle auto-trim timer.
+func (s *Service) ReportActivity() {
+	s.manager.Touch()
 }
 
 // OptimizeMemory performs an immediate memory sweep (SQLite page cache release, Go GC,
@@ -65,13 +69,19 @@ func (s *Service) OptimizeMemory(aggressive bool) (memory.TrimResult, error) {
 			"SUCCESS",
 			"INFO",
 			map[string]any{
-				"workingSetBefore": res.WorkingSetBefore,
-				"workingSetAfter":  res.WorkingSetAfter,
-				"heapAllocBefore":  res.HeapAllocBefore,
-				"heapAllocAfter":   res.HeapAllocAfter,
-				"reclaimedBytes":   res.ReclaimedBytes,
-				"durationMs":       res.DurationMs,
-				"aggressive":       aggressive,
+				"reason":              res.Reason,
+				"workingSetBefore":    res.WorkingSetBefore,
+				"workingSetAfter":     res.WorkingSetAfter,
+				"privateBytesBefore":  res.PrivateBytesBefore,
+				"privateBytesAfter":   res.PrivateBytesAfter,
+				"heapAllocBefore":     res.HeapAllocBefore,
+				"heapAllocAfter":      res.HeapAllocAfter,
+				"workingSetReclaimed": res.WorkingSetReclaimed,
+				"privateReclaimed":    res.PrivateReclaimed,
+				"heapReclaimed":       res.HeapReclaimed,
+				"reclaimedBytes":      res.ReclaimedBytes,
+				"durationMs":          res.DurationMs,
+				"aggressive":          aggressive,
 			},
 		)
 	}

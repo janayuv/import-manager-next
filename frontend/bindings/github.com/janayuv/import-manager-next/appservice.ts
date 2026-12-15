@@ -143,6 +143,13 @@ export function OpenExternalURL(url: string): $CancellablePromise<void> {
 }
 
 /**
+ * ReportActivity marks real user interaction from the frontend heartbeat to reset the idle timer.
+ */
+export function ReportActivity(): $CancellablePromise<void> {
+    return $Call.ByID(108876333);
+}
+
+/**
  * RunIdempotentJobRecovery recovers a stuck background job.
  */
 export function RunIdempotentJobRecovery(jobID: string): $CancellablePromise<void> {

@@ -27,19 +27,45 @@ export function SystemToolsPage() {
   }, []);
 
   React.useEffect(() => {
-    void loadMemory();
-    const interval = window.setInterval(() => {
+    let intervalId: number | undefined;
+    const start = () => {
       void loadMemory();
-    }, 5000);
-    return () => window.clearInterval(interval);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+      intervalId = window.setInterval(() => {
+        void loadMemory();
+      }, 5000);
+    };
+    const stop = () => {
+      if (intervalId !== undefined) {
+        window.clearInterval(intervalId);
+        intervalId = undefined;
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        start();
+      }
+    };
+
+    if (!document.hidden) {
+      start();
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [loadMemory]);
 
   const handleOptimizeMemory = async () => {
     setBusy(true);
     try {
       const res = await trimMemory(true);
-      const reclaimedMB = (res.reclaimedBytes / (1024 * 1024)).toFixed(1);
-      toast.success(`Memory optimized: Reclaimed ${reclaimedMB} MB in ${res.durationMs}ms`);
+      const wsMB = (res.workingSetReclaimed / (1024 * 1024)).toFixed(1);
+      const privMB = (res.privateReclaimed / (1024 * 1024)).toFixed(1);
+      toast.success(`Backend working set −${wsMB} MB, private −${privMB} MB in ${res.durationMs}ms`);
       await loadMemory();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Memory optimization failed');
@@ -177,48 +203,84 @@ export function SystemToolsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-              <div className="rounded-lg border bg-muted/40 p-3">
-                <span className="text-xs text-muted-foreground block">OS Working Set (RAM)</span>
-                <span className="text-lg font-semibold font-mono">
-                  {memStats?.workingSetBytes ? (memStats.workingSetBytes / (1024 * 1024)).toFixed(1) + ' MB' : 'Active'}
-                </span>
-                <span className="text-[11px] text-muted-foreground block mt-0.5">
-                  Peak: {memStats?.peakWorkingSetBytes ? (memStats.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB' : '—'}
-                </span>
-              </div>
-              <div className="rounded-lg border bg-muted/40 p-3">
-                <span className="text-xs text-muted-foreground block">Go Runtime Heap</span>
-                <span className="text-lg font-semibold font-mono">
-                  {memStats?.heapAlloc ? (memStats.heapAlloc / (1024 * 1024)).toFixed(1) + ' MB' : 'Active'}
-                </span>
-                <span className="text-[11px] text-muted-foreground block mt-0.5">
-                  Limit: {memStats?.memoryLimitBytes ? (memStats.memoryLimitBytes / (1024 * 1024)).toFixed(0) + ' MB' : '512 MB'}
-                </span>
-              </div>
-              <div className="rounded-lg border bg-muted/40 p-3">
-                <span className="text-xs text-muted-foreground block">GC Cycles</span>
-                <span className="text-lg font-semibold font-mono">
-                  {memStats?.numGC ?? 0}
-                </span>
-                <span className="text-[11px] text-muted-foreground block mt-0.5">
-                  Auto-scavenged
-                </span>
-              </div>
-              <div className="rounded-lg border bg-muted/40 p-3">
-                <span className="text-xs text-muted-foreground block">Auto-Trim Policy</span>
-                <span className="text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-                  {memStats?.autoTrimEnabled !== false ? 'Enabled' : 'Paused'}
-                </span>
-                <span className="text-[11px] text-muted-foreground block mt-0.5">
-                  Minimize &amp; 3-min idle
-                </span>
-              </div>
-            </div>
+            {(() => {
+              const toMB = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+              const appTree = memStats?.app;
+              const usePrivateWS = (appTree?.totalPrivateWorkingSetBytes ?? 0) > 0;
+              const totalAppBytes = usePrivateWS
+                ? (appTree?.totalPrivateWorkingSetBytes ?? 0)
+                : (appTree?.totalPrivateBytes ?? 0) || (memStats?.privateUsageBytes ?? 0);
+              const webViewBytes = usePrivateWS
+                ? (appTree?.webViewPrivateWorkingSetBytes ?? 0)
+                : (appTree?.webViewPrivateBytes ?? 0);
+              const backendAppBytes =
+                totalAppBytes > webViewBytes
+                  ? totalAppBytes - webViewBytes
+                  : (memStats?.privateUsageBytes ?? 0);
+              const backendLabel = backendAppBytes > 0 ? `${toMB(backendAppBytes)} MB` : '—';
+              const processCount = appTree?.processCount ?? 0;
+              const unreadableCount = appTree?.unreadableCount ?? 0;
+              const unreadableSuffix = unreadableCount > 0 ? ` · ${unreadableCount} unreadable` : '';
+              const autoTrimEnabled = memStats?.autoTrimEnabled !== false;
+              const hasLastTrim =
+                Boolean(memStats?.lastTrimTime) && !memStats!.lastTrimTime.startsWith('0001-01-01');
+              const lastTrimLabel = hasLastTrim
+                ? `Last: ${new Date(memStats!.lastTrimTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · −${toMB(memStats?.lastTrimReclaimed ?? 0)} MB`
+                : 'Minimize & 3-min idle';
+
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                  <div className="rounded-lg border bg-muted/40 p-3">
+                    <span className="text-xs text-muted-foreground block">Total App Memory</span>
+                    <span className="text-lg font-semibold font-mono">
+                      {totalAppBytes > 0 ? `${toMB(totalAppBytes)} MB` : 'Active'}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground block mt-0.5">
+                      {processCount > 0
+                        ? `Backend ${backendLabel} · WebView2 ${toMB(webViewBytes)} MB (${processCount} proc${unreadableSuffix})`
+                        : `Backend + WebView2 tree${unreadableSuffix}`}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border bg-muted/40 p-3">
+                    <span className="text-xs text-muted-foreground block">Backend Working Set</span>
+                    <span className="text-lg font-semibold font-mono">
+                      {memStats?.workingSetBytes ? `${toMB(memStats.workingSetBytes)} MB` : 'Active'}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground block mt-0.5">
+                      Peak: {memStats?.peakWorkingSetBytes ? `${toMB(memStats.peakWorkingSetBytes)} MB` : '—'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border bg-muted/40 p-3">
+                    <span className="text-xs text-muted-foreground block">Go Runtime Heap</span>
+                    <span className="text-lg font-semibold font-mono">
+                      {memStats?.heapAlloc ? `${toMB(memStats.heapAlloc)} MB` : 'Active'}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground block mt-0.5">
+                      Limit: {memStats?.memoryLimitBytes ? (memStats.memoryLimitBytes / (1024 * 1024)).toFixed(0) + ' MB' : '512 MB'} · {memStats?.numGC ?? 0} GCs
+                    </span>
+                  </div>
+                  <div className="rounded-lg border bg-muted/40 p-3">
+                    <span className="text-xs text-muted-foreground block">Auto-Trim Policy</span>
+                    <span
+                      className={
+                        autoTrimEnabled
+                          ? 'text-lg font-semibold text-emerald-600 dark:text-emerald-400'
+                          : 'text-lg font-semibold text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      {autoTrimEnabled ? 'Enabled' : 'Paused'}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground block mt-0.5">
+                      {lastTrimLabel}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
               <p className="text-xs text-muted-foreground">
-                Optimizing executes SQLite <code className="font-mono text-foreground">PRAGMA shrink_memory</code>, sweeps runtime heap via Go GC, returns unmapped pages to Windows, and trims the process working set.
+                Optimizing executes SQLite <code className="font-mono text-foreground">PRAGMA shrink_memory</code>, sweeps runtime heap via Go GC, returns unmapped pages to Windows, and trims the Go backend working set; WebView2 (UI) memory is managed by Microsoft Edge.
               </p>
               <Button onClick={() => void handleOptimizeMemory()} disabled={busy} variant="default" className="shrink-0">
                 <Sparkles className="mr-2 h-4 w-4" />

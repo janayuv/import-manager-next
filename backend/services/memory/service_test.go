@@ -54,3 +54,32 @@ func TestMemoryServiceDirect(t *testing.T) {
 		t.Fatalf("SetAutoTrim failed: %v", err)
 	}
 }
+
+func TestMemoryServiceReportActivityVsGetStats(t *testing.T) {
+	cfg := memory.Config{
+		AutoTrimEnabled:   false,
+		IdleTrimThreshold: 50 * time.Millisecond,
+	}
+	mgr := memory.NewManager(nil, nil, cfg)
+	defer mgr.Close()
+
+	svc := memService.NewService(mgr, nil, nil)
+
+	time.Sleep(65 * time.Millisecond)
+	stats, err := svc.GetMemoryStats()
+	if err != nil {
+		t.Fatalf("GetMemoryStats failed: %v", err)
+	}
+	if !stats.IsIdle {
+		t.Fatalf("expected IsIdle=true when only GetMemoryStats was called")
+	}
+
+	svc.ReportActivity()
+	stats, err = svc.GetMemoryStats()
+	if err != nil {
+		t.Fatalf("GetMemoryStats after ReportActivity failed: %v", err)
+	}
+	if stats.IsIdle {
+		t.Fatalf("expected IsIdle=false immediately after ReportActivity")
+	}
+}

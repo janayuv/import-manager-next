@@ -99,6 +99,7 @@ vi.mock('@/services/security-service', () => ({
 }));
 
 vi.mock('@/services/app-service', () => ({
+  reportActivity: vi.fn().mockResolvedValue(undefined),
   trimMemory: vi.fn().mockResolvedValue(undefined),
   openExternalURL: vi.fn().mockResolvedValue(undefined),
   getAppStatusInfo: vi.fn().mockResolvedValue({

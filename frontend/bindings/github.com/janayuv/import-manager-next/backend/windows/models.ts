@@ -53,3 +53,55 @@ export class AppPaths {
         return new AppPaths($$parsedSource as Partial<AppPaths>);
     }
 }
+
+/**
+ * ProcessTreeMemory aggregates memory usage across the host process and all descendant processes (e.g., WebView2).
+ */
+export class ProcessTreeMemory {
+    "processCount": number;
+    "unreadableCount": number;
+    "webViewProcessCount": number;
+    "totalWorkingSetBytes": number;
+    "totalPrivateBytes": number;
+    "totalPrivateWorkingSetBytes": number;
+    "webViewPrivateWorkingSetBytes": number;
+    "webViewPrivateBytes": number;
+
+    /** Creates a new ProcessTreeMemory instance. */
+    constructor($$source: Partial<ProcessTreeMemory> = {}) {
+        if (!("processCount" in $$source)) {
+            this["processCount"] = 0;
+        }
+        if (!("unreadableCount" in $$source)) {
+            this["unreadableCount"] = 0;
+        }
+        if (!("webViewProcessCount" in $$source)) {
+            this["webViewProcessCount"] = 0;
+        }
+        if (!("totalWorkingSetBytes" in $$source)) {
+            this["totalWorkingSetBytes"] = 0;
+        }
+        if (!("totalPrivateBytes" in $$source)) {
+            this["totalPrivateBytes"] = 0;
+        }
+        if (!("totalPrivateWorkingSetBytes" in $$source)) {
+            this["totalPrivateWorkingSetBytes"] = 0;
+        }
+        if (!("webViewPrivateWorkingSetBytes" in $$source)) {
+            this["webViewPrivateWorkingSetBytes"] = 0;
+        }
+        if (!("webViewPrivateBytes" in $$source)) {
+            this["webViewPrivateBytes"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProcessTreeMemory instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProcessTreeMemory {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProcessTreeMemory($$parsedSource as Partial<ProcessTreeMemory>);
+    }
+}

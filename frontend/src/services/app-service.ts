@@ -73,10 +73,22 @@ export async function openExternalURL(url: string): Promise<void> {
   return AppBindings.OpenExternalURL(url);
 }
 
+export interface ProcessTreeMemory {
+  processCount: number;
+  unreadableCount: number;
+  webViewProcessCount: number;
+  totalWorkingSetBytes: number;
+  totalPrivateBytes: number;
+  totalPrivateWorkingSetBytes: number;
+  webViewPrivateWorkingSetBytes: number;
+  webViewPrivateBytes: number;
+}
+
 export interface MemoryStats {
   workingSetBytes: number;
   peakWorkingSetBytes: number;
   privateUsageBytes: number;
+  app: ProcessTreeMemory;
   heapAlloc: number;
   heapSys: number;
   heapIdle: number;
@@ -88,84 +100,97 @@ export interface MemoryStats {
   memoryLimitBytes: number;
   lastTrimTime: string;
   lastTrimReclaimed: number;
+  lastTrimReason: string;
   autoTrimEnabled: boolean;
   isIdle: boolean;
 }
 
 export interface TrimResult {
+  reason: string;
   workingSetBefore: number;
   workingSetAfter: number;
+  privateBytesBefore: number;
+  privateBytesAfter: number;
   heapAllocBefore: number;
   heapAllocAfter: number;
+  workingSetReclaimed: number;
+  privateReclaimed: number;
+  heapReclaimed: number;
   reclaimedBytes: number;
   durationMs: number;
   aggressive: boolean;
 }
 
+const emptyProcessTreeMemory = (): ProcessTreeMemory => ({
+  processCount: 0,
+  unreadableCount: 0,
+  webViewProcessCount: 0,
+  totalWorkingSetBytes: 0,
+  totalPrivateBytes: 0,
+  totalPrivateWorkingSetBytes: 0,
+  webViewPrivateWorkingSetBytes: 0,
+  webViewPrivateBytes: 0,
+});
+
+const emptyMemoryStats = (): MemoryStats => ({
+  workingSetBytes: 0,
+  peakWorkingSetBytes: 0,
+  privateUsageBytes: 0,
+  app: emptyProcessTreeMemory(),
+  heapAlloc: 0,
+  heapSys: 0,
+  heapIdle: 0,
+  heapInuse: 0,
+  heapReleased: 0,
+  stackInuse: 0,
+  numGC: 0,
+  lastGCTime: '',
+  memoryLimitBytes: 512 * 1024 * 1024,
+  lastTrimTime: '',
+  lastTrimReclaimed: 0,
+  lastTrimReason: '',
+  autoTrimEnabled: true,
+  isIdle: false,
+});
+
+const emptyTrimResult = (aggressive: boolean): TrimResult => ({
+  reason: '',
+  workingSetBefore: 0,
+  workingSetAfter: 0,
+  privateBytesBefore: 0,
+  privateBytesAfter: 0,
+  heapAllocBefore: 0,
+  heapAllocAfter: 0,
+  workingSetReclaimed: 0,
+  privateReclaimed: 0,
+  heapReclaimed: 0,
+  reclaimedBytes: 0,
+  durationMs: 0,
+  aggressive,
+});
+
 export async function getMemoryStats(): Promise<MemoryStats> {
   try {
     const stats = await AppBindings.GetMemoryStats();
-    return stats ?? {
-      workingSetBytes: 0,
-      peakWorkingSetBytes: 0,
-      privateUsageBytes: 0,
-      heapAlloc: 0,
-      heapSys: 0,
-      heapIdle: 0,
-      heapInuse: 0,
-      heapReleased: 0,
-      stackInuse: 0,
-      numGC: 0,
-      lastGCTime: '',
-      memoryLimitBytes: 512 * 1024 * 1024,
-      lastTrimTime: '',
-      lastTrimReclaimed: 0,
-      autoTrimEnabled: true,
-      isIdle: false,
-    };
+    return stats ?? emptyMemoryStats();
   } catch {
-    return {
-      workingSetBytes: 0,
-      peakWorkingSetBytes: 0,
-      privateUsageBytes: 0,
-      heapAlloc: 0,
-      heapSys: 0,
-      heapIdle: 0,
-      heapInuse: 0,
-      heapReleased: 0,
-      stackInuse: 0,
-      numGC: 0,
-      lastGCTime: '',
-      memoryLimitBytes: 512 * 1024 * 1024,
-      lastTrimTime: '',
-      lastTrimReclaimed: 0,
-      autoTrimEnabled: true,
-      isIdle: false,
-    };
+    return emptyMemoryStats();
+  }
+}
+
+export async function reportActivity(): Promise<void> {
+  try {
+    await AppBindings.ReportActivity();
+  } catch {
+    // Non-critical heartbeat
   }
 }
 
 export async function trimMemory(aggressive = true): Promise<TrimResult> {
   try {
     const res = await AppBindings.TrimMemory(aggressive);
-    return res ?? {
-      workingSetBefore: 0,
-      workingSetAfter: 0,
-      heapAllocBefore: 0,
-      heapAllocAfter: 0,
-      reclaimedBytes: 0,
-      durationMs: 0,
-      aggressive,
-    };
+    return res ?? emptyTrimResult(aggressive);
   } catch {
-    return {
-      workingSetBefore: 0,
-      workingSetAfter: 0,
-      heapAllocBefore: 0,
-      heapAllocAfter: 0,
-      reclaimedBytes: 0,
-      durationMs: 0,
-      aggressive,
-    };
+    return emptyTrimResult(aggressive);
   }
 }

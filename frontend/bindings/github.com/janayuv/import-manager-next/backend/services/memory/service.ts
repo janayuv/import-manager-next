@@ -44,6 +44,13 @@ export function OptimizeMemory(aggressive: boolean): $CancellablePromise<memory$
 }
 
 /**
+ * ReportActivity marks real user interaction, resetting the idle auto-trim timer.
+ */
+export function ReportActivity(): $CancellablePromise<void> {
+    return $Call.ByID(4052453210);
+}
+
+/**
  * SetAutoTrim configures whether background idle memory trimming is enabled.
  */
 export function SetAutoTrim(enabled: boolean): $CancellablePromise<void> {

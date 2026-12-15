@@ -5,6 +5,10 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "@wailsio/runtime";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as windows$0 from "../windows/models.js";
+
 /**
  * Manager orchestrates process, database, and runtime memory optimization.
  */
@@ -32,6 +36,7 @@ export class Stats {
     "workingSetBytes": number;
     "peakWorkingSetBytes": number;
     "privateUsageBytes": number;
+    "app": windows$0.ProcessTreeMemory;
     "heapAlloc": number;
     "heapSys": number;
     "heapIdle": number;
@@ -43,6 +48,7 @@ export class Stats {
     "memoryLimitBytes": number;
     "lastTrimTime": string;
     "lastTrimReclaimed": number;
+    "lastTrimReason": string;
     "autoTrimEnabled": boolean;
     "isIdle": boolean;
 
@@ -56,6 +62,9 @@ export class Stats {
         }
         if (!("privateUsageBytes" in $$source)) {
             this["privateUsageBytes"] = 0;
+        }
+        if (!("app" in $$source)) {
+            this["app"] = (new windows$0.ProcessTreeMemory());
         }
         if (!("heapAlloc" in $$source)) {
             this["heapAlloc"] = 0;
@@ -90,6 +99,9 @@ export class Stats {
         if (!("lastTrimReclaimed" in $$source)) {
             this["lastTrimReclaimed"] = 0;
         }
+        if (!("lastTrimReason" in $$source)) {
+            this["lastTrimReason"] = "";
+        }
         if (!("autoTrimEnabled" in $$source)) {
             this["autoTrimEnabled"] = false;
         }
@@ -104,7 +116,11 @@ export class Stats {
      * Creates a new Stats instance from a string or object.
      */
     static createFrom($$source: any = {}): Stats {
+        const $$createField3_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("app" in $$parsedSource) {
+            $$parsedSource["app"] = $$createField3_0($$parsedSource["app"]);
+        }
         return new Stats($$parsedSource as Partial<Stats>);
     }
 }
@@ -113,27 +129,51 @@ export class Stats {
  * TrimResult reports the memory savings after a trim operation.
  */
 export class TrimResult {
+    "reason": string;
     "workingSetBefore": number;
     "workingSetAfter": number;
+    "privateBytesBefore": number;
+    "privateBytesAfter": number;
     "heapAllocBefore": number;
     "heapAllocAfter": number;
+    "workingSetReclaimed": number;
+    "privateReclaimed": number;
+    "heapReclaimed": number;
     "reclaimedBytes": number;
     "durationMs": number;
     "aggressive": boolean;
 
     /** Creates a new TrimResult instance. */
     constructor($$source: Partial<TrimResult> = {}) {
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
         if (!("workingSetBefore" in $$source)) {
             this["workingSetBefore"] = 0;
         }
         if (!("workingSetAfter" in $$source)) {
             this["workingSetAfter"] = 0;
         }
+        if (!("privateBytesBefore" in $$source)) {
+            this["privateBytesBefore"] = 0;
+        }
+        if (!("privateBytesAfter" in $$source)) {
+            this["privateBytesAfter"] = 0;
+        }
         if (!("heapAllocBefore" in $$source)) {
             this["heapAllocBefore"] = 0;
         }
         if (!("heapAllocAfter" in $$source)) {
             this["heapAllocAfter"] = 0;
+        }
+        if (!("workingSetReclaimed" in $$source)) {
+            this["workingSetReclaimed"] = 0;
+        }
+        if (!("privateReclaimed" in $$source)) {
+            this["privateReclaimed"] = 0;
+        }
+        if (!("heapReclaimed" in $$source)) {
+            this["heapReclaimed"] = 0;
         }
         if (!("reclaimedBytes" in $$source)) {
             this["reclaimedBytes"] = 0;
@@ -156,3 +196,6 @@ export class TrimResult {
         return new TrimResult($$parsedSource as Partial<TrimResult>);
     }
 }
+
+// Private type creation functions
+const $$createType0 = windows$0.ProcessTreeMemory.createFrom;

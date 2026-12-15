@@ -165,22 +165,32 @@ func run() int {
 	windowPtr.Store(window)
 
 	// Premium desktop lifecycle memory management:
-	// Automatically trim process working set, purge SQLite cache, and free OS memory on minimize
+	// System-initiated trims use AutoTrim directly (no session/audit required, rate-limited).
 	window.OnWindowEvent(events.Common.WindowMinimise, func(e *application.WindowEvent) {
-		rt.Logger.Info("window minimized: executing background working set trim")
-		_, _ = rt.Memory.OptimizeMemory(true)
+		go func() {
+			if _, ran := rt.MemoryMgr.AutoTrim("minimise", true); ran {
+				rt.Logger.Info("window minimized: executing background working set trim")
+			}
+		}()
 	})
 
-	// Low memory pressure handling from Windows OS
+	window.OnWindowEvent(events.Common.WindowFocus, func(e *application.WindowEvent) {
+		rt.MemoryMgr.Touch()
+	})
+
+	// Low memory pressure handling from OS
 	app.Event.OnApplicationEvent(events.Common.LowMemory, func(e *application.ApplicationEvent) {
-		rt.Logger.Warn("system low memory detected: executing aggressive memory trim")
-		_, _ = rt.Memory.OptimizeMemory(true)
+		go func() {
+			if _, ran := rt.MemoryMgr.AutoTrim("low-memory", true); ran {
+				rt.Logger.Warn("system low memory detected: executed aggressive memory trim")
+			}
+		}()
 	})
 
-	// Sleep / Hibernate preparation
+	// Sleep / Hibernate preparation (synchronous & forced: always flush WAL before sleep)
 	app.Event.OnApplicationEvent(events.Common.SystemWillSleep, func(e *application.ApplicationEvent) {
 		rt.Logger.Info("system sleep detected: flushing database WAL and trimming memory")
-		_, _ = rt.Memory.OptimizeMemory(true)
+		rt.MemoryMgr.ForceTrim("sleep", true)
 	})
 
 	if err := app.Run(); err != nil {

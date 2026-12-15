@@ -104,8 +104,9 @@ export function SystemHealthPage() {
     setBusyAction('memory');
     try {
       const res = await trimMemory(true);
-      const reclaimedMB = (res.reclaimedBytes / (1024 * 1024)).toFixed(1);
-      toast.success(`Memory optimized: Reclaimed ${reclaimedMB} MB in ${res.durationMs}ms`);
+      const wsMB = (res.workingSetReclaimed / (1024 * 1024)).toFixed(1);
+      const privMB = (res.privateReclaimed / (1024 * 1024)).toFixed(1);
+      toast.success(`Backend working set −${wsMB} MB, private −${privMB} MB in ${res.durationMs}ms`);
       await loadHealth(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Memory trim failed');
@@ -252,7 +253,7 @@ export function SystemHealthPage() {
         {/* Card 3: Memory Footprint */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Process Memory</CardTitle>
+            <CardTitle className="text-sm font-medium">Backend Process Memory</CardTitle>
             <Server className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
