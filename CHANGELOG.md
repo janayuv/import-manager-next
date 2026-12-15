@@ -2,6 +2,11 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.13.2] - 2026-12-15
+
+### Fixed
+- **Email AI Inbox Container Matching Safeguards**: Prevented container-number fallback matching in `matchExistingShipment` from linking new emails to terminal (`delivered`, `completed`, `finalized`, `closed`, `cancelled`), frozen, or reconciled/`FINAL_COPY`-BOE shipments, or shipments with conflicting BL/AWB, invoice number, or supplier ID; updated `RecheckMasters` to clear and re-evaluate stale `"Matched by Container ..."` proposals that fail these eligibility checks.
+
 ## [2.13.1] - 2026-12-13
 
 ### Fixed
