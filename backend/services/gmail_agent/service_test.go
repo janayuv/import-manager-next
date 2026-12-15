@@ -3551,3 +3551,199 @@ func TestSaveAndGetConfig_AIProviderAndForwardsToExtractor(t *testing.T) {
 		t.Fatalf("expected provider=google model=gemini-2.5-pro forwarded to extractor, got provider=%q model=%q", capturedProvider, capturedModel)
 	}
 }
+
+func TestMatchShipment_ContainerDoesNotMatchTerminalFrozenOrConflictingShipments(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-INZI", "INZI Controls Co Limited")
+	seedTestSupplier(t, env.db, "SUP-OTHER", "Other Supplier Ltd")
+	seedTestItem(t, env.db, "ITM-INZI-1", "2003-1011", "Valve Body", "EA", "84818090", 5.0, "7.5", "10", "18")
+
+	// 1. Delivered & frozen shipment SHP-073 with container FYCU7097830, invoice ICKK-CHEN261008, BL LOGIBIN2610001
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, bl_awb_date, vessel_name, container_number, status, is_frozen
+		) VALUES (
+			'SHP-073', 'SUP-INZI', 'ICKK-CHEN261008', '2026-10-10', 'AUTOMOTIVE PARTS',
+			74441.38, 'USD', 'CIF', 'Sea', 'FCL',
+			'LOGIBIN2610001', '2026-10-22', 'WAN HAI 522', 'FYCU7097830', 'delivered', 1
+		)`); err != nil {
+		t.Fatalf("insert SHP-073: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-073-1', 'SHP-073', 'FYCU7097830', '20FT')`); err != nil {
+		t.Fatalf("insert CONT-073-1: %v", err)
+	}
+
+	// 2. Open in-transit shipment SHP-OPEN with container CONT-SHARED-1, invoice INV-OPEN-1, BL BL-OPEN-1
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, status, is_frozen
+		) VALUES (
+			'SHP-OPEN', 'SUP-INZI', 'INV-OPEN-1', '2026-11-18', 'AUTOMOTIVE PARTS',
+			12000.0, 'USD', 'CIF', 'Sea', 'LCL',
+			'BL-OPEN-1', 'in-transit', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-OPEN: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-OPEN-1', 'SHP-OPEN', 'CONT-SHARED-1', '40FT')`); err != nil {
+		t.Fatalf("insert CONT-OPEN-1: %v", err)
+	}
+
+	// 3. Reused container CONT-REUSED-1 appears on both an older delivered shipment and a newer in-transit shipment
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, status, is_frozen, created_at
+		) VALUES (
+			'SHP-REUSED-OLD', 'SUP-INZI', 'INV-REUSED-OLD', '2026-09-01', 'AUTOMOTIVE PARTS',
+			5000.0, 'USD', 'CIF', 'Sea', 'FCL',
+			'BL-REUSED-OLD', 'delivered', 0, '2026-09-01T00:00:00Z'
+		)`); err != nil {
+		t.Fatalf("insert SHP-REUSED-OLD: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-RO-1', 'SHP-REUSED-OLD', 'CONT-REUSED-1', '20FT')`); err != nil {
+		t.Fatalf("insert CONT-RO-1: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+			bl_awb_number, status, is_frozen, created_at
+		) VALUES (
+			'SHP-REUSED-NEW', 'SUP-INZI', 'INV-REUSED-NEW', '2026-11-25', 'AUTOMOTIVE PARTS',
+			8000.0, 'USD', 'CIF', 'Sea', 'FCL',
+			'', 'in-transit', 0, '2026-11-25T00:00:00Z'
+		)`); err != nil {
+		t.Fatalf("insert SHP-REUSED-NEW: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_containers (id, shipment_id, container_number, container_size_type)
+		VALUES ('CONT-RN-1', 'SHP-REUSED-NEW', 'CONT-REUSED-1', '20FT')`); err != nil {
+		t.Fatalf("insert CONT-RN-1: %v", err)
+	}
+
+	aiMock := &mockAIExtractor{}
+	env.svc.SetAIExtractor(aiMock)
+
+	// Case A: New shipment email mentions FYCU7097830, but has a different Invoice & BL than delivered/frozen SHP-073 -> must CREATE_SHIPMENT
+	seedTestStagedEmail(t, env.db, "EML-NEW-SHIP", "gm-new-ship", "New Shipment LOGIBIN2611005", "Pre-alert", "PENDING_PREP", "ATT-NS", "bl.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory:   "MIXED",
+			SupplierName:  "INZI CONTROLS CO.,LTD.",
+			InvoiceNumber: "ICKK-CHEN261117",
+			InvoiceDate:   "2026-11-20",
+			Currency:      "USD",
+			TotalValue:    67718.38,
+			BLAWBNumber:   "LOGIBIN2611005",
+			BLAWBDate:     "2026-11-20",
+			VesselName:    "INTERASIA INSPIRATION / W076",
+			Containers: []models.AIExtractedContainer{
+				{ContainerNumber: "FYCU7097830", ContainerSizeType: "20FT"},
+			},
+			Lines: []models.AIExtractedLogisticsLine{
+				{PartNumber: "2003-1011", Description: "Valve Body", Unit: "EA", Quantity: 100, UnitPrice: 5.0},
+			},
+			ModelUsed: "gemini-2.5-flash",
+		}, nil
+	}
+	dNew, err := env.svc.SubmitPreparedEmail("EML-NEW-SHIP", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-NS", ExtractedText: "Invoice ICKK-CHEN261117 BL LOGIBIN2611005", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-NEW-SHIP failed: %v", err)
+	}
+	if dNew.Summary.ProposalAction != "CREATE_SHIPMENT" || dNew.Summary.MatchedShipmentID != "" {
+		t.Fatalf("expected CREATE_SHIPMENT with no matched shipment for FYCU7097830 on new BL/Invoice, got action=%s matched=%q reason=%q", dNew.Summary.ProposalAction, dNew.Summary.MatchedShipmentID, dNew.Summary.MatchReason)
+	}
+
+	// Case B: Open shipment sharing container CONT-SHARED-1, but email has conflicting BL & Invoice -> must CREATE_SHIPMENT
+	seedTestStagedEmail(t, env.db, "EML-CONFLICT-OPEN", "gm-conf-open", "LCL HBL BL-OTHER-2", "LCL", "PENDING_PREP", "ATT-CO", "bl2.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory:   "MIXED",
+			SupplierName:  "INZI CONTROLS CO.,LTD.",
+			InvoiceNumber: "INV-OTHER-2",
+			BLAWBNumber:   "BL-OTHER-2",
+			Containers: []models.AIExtractedContainer{
+				{ContainerNumber: "CONT-SHARED-1", ContainerSizeType: "40FT"},
+			},
+			ModelUsed: "gemini-2.5-flash",
+		}, nil
+	}
+	dConflict, err := env.svc.SubmitPreparedEmail("EML-CONFLICT-OPEN", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-CO", ExtractedText: "BL-OTHER-2 INV-OTHER-2", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-CONFLICT-OPEN failed: %v", err)
+	}
+	if dConflict.Summary.ProposalAction != "CREATE_SHIPMENT" || dConflict.Summary.MatchedShipmentID != "" {
+		t.Fatalf("expected CREATE_SHIPMENT when BL & Invoice conflict on open container match, got action=%s matched=%q", dConflict.Summary.ProposalAction, dConflict.Summary.MatchedShipmentID)
+	}
+
+	// Case C: Container CONT-REUSED-1 exists on delivered SHP-REUSED-OLD and active SHP-REUSED-NEW (with empty BL);
+	// an arrival notice with only Container + matching/new BL must skip SHP-REUSED-OLD and match SHP-REUSED-NEW.
+	seedTestStagedEmail(t, env.db, "EML-REUSED-NEW", "gm-reused-new", "BL for CONT-REUSED-1", "Update", "PENDING_PREP", "ATT-RN", "an.pdf")
+	aiMock.handler = func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+		return models.AIExtractedLogisticsResult{
+			DocCategory: "BL_DETAILS",
+			BLAWBNumber: "BL-REUSED-NEW",
+			Containers: []models.AIExtractedContainer{
+				{ContainerNumber: "CONT-REUSED-1", ContainerSizeType: "20FT"},
+			},
+			ModelUsed: "gemini-2.5-flash",
+		}, nil
+	}
+	dReused, err := env.svc.SubmitPreparedEmail("EML-REUSED-NEW", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-RN", ExtractedText: "BL-REUSED-NEW CONT-REUSED-1", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail EML-REUSED-NEW failed: %v", err)
+	}
+	if dReused.Summary.ProposalAction != "UPDATE_SHIPMENT" || dReused.Summary.MatchedShipmentID != "SHP-REUSED-NEW" {
+		t.Fatalf("expected Container match to skip delivered SHP-REUSED-OLD and match SHP-REUSED-NEW, got action=%s matched=%q", dReused.Summary.ProposalAction, dReused.Summary.MatchedShipmentID)
+	}
+
+	// Case D: Stale pre-existing proposal falsely matched by Container to SHP-073 must be cleared on RecheckMasters.
+	seedTestStagedEmail(t, env.db, "EML-STALE-CONT", "gm-stale-cont", "Stale Container Match", "Body", "PROCESSED", "ATT-SC", "inv.pdf")
+	staleExtracted, _ := json.Marshal(models.GmailExtractedPayload{
+		DocCategory:   "MIXED",
+		SupplierName:  "INZI CONTROLS CO.,LTD.",
+		InvoiceNumber: "ICKK-CHEN261199",
+		BLAWBNumber:   "LOGIBIN2611099",
+		Containers:    []models.GmailExtractedContainer{{ContainerNumber: "FYCU7097830", ContainerSizeType: "20FT"}},
+		Lines:         []models.GmailExtractedLine{{PartNumber: "2003-1011", Description: "Valve Body", Unit: "EA", Quantity: 10, UnitPrice: 5.0}},
+	})
+	if _, err := env.db.Exec(`
+		INSERT INTO gmail_agent_proposals (
+			id, email_id, proposal_action, doc_category,
+			matched_shipment_id, match_reason, resolved_supplier_id,
+			extracted_json, diff_json, missing_masters_json,
+			approval_status, model_used, created_at, updated_at
+		) VALUES (
+			'PRP-STALE-CONT', 'EML-STALE-CONT', 'UPDATE_SHIPMENT', 'MIXED',
+			'SHP-073', 'Matched by Container FYCU7097830', 'SUP-INZI',
+			?, '{"matchedShipmentId":"SHP-073","blockedReason":"Shipment SHP-073 is frozen and locked against automated updates.","fields":[],"addContainers":[]}', '{}',
+			'PENDING_REVIEW', 'gemini-2.5-flash', '2026-12-14T12:00:00Z', '2026-12-14T12:00:00Z'
+		)`, string(staleExtracted)); err != nil {
+		t.Fatalf("insert stale proposal: %v", err)
+	}
+	rechecked, err := env.svc.RecheckMasters("PRP-STALE-CONT")
+	if err != nil {
+		t.Fatalf("RecheckMasters PRP-STALE-CONT failed: %v", err)
+	}
+	if rechecked.Summary.ProposalAction != "CREATE_SHIPMENT" || rechecked.Summary.MatchedShipmentID != "" || rechecked.Summary.MatchReason != "" || rechecked.Diff.BlockedReason != "" {
+		t.Fatalf("expected stale container match cleared to CREATE_SHIPMENT, got action=%s matched=%q reason=%q blocked=%q",
+			rechecked.Summary.ProposalAction, rechecked.Summary.MatchedShipmentID, rechecked.Summary.MatchReason, rechecked.Diff.BlockedReason)
+	}
+}

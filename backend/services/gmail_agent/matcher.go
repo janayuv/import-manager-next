@@ -613,19 +613,28 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string,
 			matched = &sh
 		}
 	}
+	if matched != nil {
+		var existingReason string
+		_ = db.QueryRowContext(ctx, `SELECT COALESCE(match_reason, '') FROM gmail_agent_proposals WHERE id = ?`, cleanID).Scan(&existingReason)
+		if strings.HasPrefix(existingReason, "Matched by Container ") {
+			eligible, eligErr := isEligibleContainerMatch(ctx, db, *matched, extracted, preSupplierID)
+			if eligErr != nil {
+				return models.GmailProposalDetail{}, gmailErr("validate existing container match", eligErr)
+			}
+			if !eligible {
+				matched = nil
+				existingReason = ""
+			}
+		}
+		matchReason = existingReason
+	}
 	if matched == nil {
 		matched, matchReason, err = matchExistingShipment(ctx, db, extracted, preSupplierID)
 		if err != nil {
 			return models.GmailProposalDetail{}, gmailErr("match existing shipment", err)
 		}
-	} else {
-		// Recompute matchReason if missing, or preserve existing reason.
-		var existingReason string
-		_ = db.QueryRowContext(ctx, `SELECT match_reason FROM gmail_agent_proposals WHERE id = ?`, cleanID).Scan(&existingReason)
-		matchReason = existingReason
-		if matchReason == "" {
-			matchReason = fmt.Sprintf("Matched shipment %s", matched.ID)
-		}
+	} else if matchReason == "" {
+		matchReason = fmt.Sprintf("Matched shipment %s", matched.ID)
 	}
 
 	proposalAction := deriveProposalAction(extracted.DocCategory, matched != nil)
@@ -1314,6 +1323,8 @@ func matchExistingShipment(
 	}
 
 	// 3. Container Number (via shipment_containers or legacy shipments.container_number)
+	// Guard against reused/consolidated containers: never match terminal, frozen/reconciled-BOE,
+	// or BL/Invoice/Supplier-conflicting shipments by container number alone.
 	if len(extracted.Containers) > 0 {
 		for _, cont := range extracted.Containers {
 			normCont := normalizeRef(cont.ContainerNumber)
@@ -1321,7 +1332,7 @@ func matchExistingShipment(
 				continue
 			}
 			rows, err := db.QueryContext(ctx, `
-				SELECT sc.shipment_id, sc.container_number, s.supplier_id
+				SELECT sc.shipment_id, sc.container_number
 				FROM shipment_containers sc
 				JOIN shipments s ON s.id = sc.shipment_id
 				WHERE sc.deleted_at IS NULL
@@ -1330,20 +1341,18 @@ func matchExistingShipment(
 			if err != nil {
 				return nil, "", fmt.Errorf("query shipment_containers for match: %w", err)
 			}
-			var matchedSID string
+			var candidateIDs []string
+			seenSID := make(map[string]struct{})
 			for rows.Next() {
-				var sid, cNum, supID string
-				if scanErr := rows.Scan(&sid, &cNum, &supID); scanErr != nil {
+				var sid, cNum string
+				if scanErr := rows.Scan(&sid, &cNum); scanErr != nil {
 					_ = rows.Close()
 					return nil, "", scanErr
 				}
 				if normalizeRef(cNum) == normCont {
-					if resolvedSupplierID != "" && supID == resolvedSupplierID {
-						matchedSID = sid
-						break
-					}
-					if matchedSID == "" {
-						matchedSID = sid
+					if _, seen := seenSID[sid]; !seen {
+						seenSID[sid] = struct{}{}
+						candidateIDs = append(candidateIDs, sid)
 					}
 				}
 			}
@@ -1353,10 +1362,24 @@ func matchExistingShipment(
 			}
 			_ = rows.Close()
 
-			if matchedSID != "" {
-				sh, shErr := loadActiveShipmentByID(ctx, db, matchedSID)
-				if shErr == nil {
-					return &sh, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+			if len(candidateIDs) > 0 {
+				var containerCandidates []matchedShipmentRecord
+				for _, sid := range candidateIDs {
+					sh, shErr := loadActiveShipmentByID(ctx, db, sid)
+					if errors.Is(shErr, sql.ErrNoRows) {
+						continue
+					}
+					if shErr != nil {
+						return nil, "", fmt.Errorf("load container candidate shipment %s: %w", sid, shErr)
+					}
+					containerCandidates = append(containerCandidates, sh)
+				}
+				best, eligErr := pickBestEligibleContainerMatch(ctx, db, containerCandidates, extracted, resolvedSupplierID)
+				if eligErr != nil {
+					return nil, "", eligErr
+				}
+				if best != nil {
+					return best, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
 				}
 			}
 
@@ -1365,26 +1388,111 @@ func matchExistingShipment(
 			if err != nil {
 				return nil, "", err
 			}
-			var legacyBest *matchedShipmentRecord
+			var legacyMatched []matchedShipmentRecord
 			for i := range legacyCandidates {
-				if normalizeRef(legacyCandidates[i].ContainerNo) == normCont {
-					if resolvedSupplierID != "" && legacyCandidates[i].SupplierID == resolvedSupplierID {
-						c := legacyCandidates[i]
-						return &c, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
-					}
-					if legacyBest == nil {
-						c := legacyCandidates[i]
-						legacyBest = &c
-					}
+				if containerSummaryMatches(legacyCandidates[i].ContainerNo, normCont) {
+					legacyMatched = append(legacyMatched, legacyCandidates[i])
 				}
 			}
-			if legacyBest != nil {
-				return legacyBest, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+			if len(legacyMatched) > 0 {
+				legacyBest, eligErr := pickBestEligibleContainerMatch(ctx, db, legacyMatched, extracted, resolvedSupplierID)
+				if eligErr != nil {
+					return nil, "", eligErr
+				}
+				if legacyBest != nil {
+					return legacyBest, fmt.Sprintf("Matched by Container %s", cont.ContainerNumber), nil
+				}
 			}
 		}
 	}
 
 	return nil, "", nil
+}
+
+func isTerminalShipmentStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "delivered", "completed", "finalized", "closed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func containerSummaryMatches(rawSummary, normTarget string) bool {
+	if normTarget == "" {
+		return false
+	}
+	if normalizeRef(rawSummary) == normTarget {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(rawSummary, func(r rune) bool {
+		return r == ',' || r == ';' || r == '/'
+	}) {
+		if normalizeRef(part) == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
+// isEligibleContainerMatch verifies that a shipment matched solely by container number is still open/mutable
+// and does not conflict with extracted supplier, BL/AWB, or commercial invoice references.
+func isEligibleContainerMatch(
+	ctx context.Context,
+	db *sql.DB,
+	sh matchedShipmentRecord,
+	extracted models.GmailExtractedPayload,
+	resolvedSupplierID string,
+) (bool, error) {
+	if sh.IsFrozen || isTerminalShipmentStatus(sh.Status) {
+		return false, nil
+	}
+	blockedReason, err := checkShipmentBlockedReason(ctx, db, sh)
+	if err != nil {
+		return false, err
+	}
+	if blockedReason != "" {
+		return false, nil
+	}
+	if resolvedSupplierID != "" && strings.TrimSpace(sh.SupplierID) != "" && strings.TrimSpace(sh.SupplierID) != resolvedSupplierID {
+		return false, nil
+	}
+	if extBL, shipBL := normalizeRef(extracted.BLAWBNumber), normalizeRef(sh.BLAWBNumber); extBL != "" && shipBL != "" && extBL != shipBL {
+		return false, nil
+	}
+	if extInv, shipInv := normalizeRef(extracted.InvoiceNumber), normalizeRef(sh.InvoiceNumber); extInv != "" && shipInv != "" && extInv != shipInv {
+		return false, nil
+	}
+	return true, nil
+}
+
+func pickBestEligibleContainerMatch(
+	ctx context.Context,
+	db *sql.DB,
+	candidates []matchedShipmentRecord,
+	extracted models.GmailExtractedPayload,
+	resolvedSupplierID string,
+) (*matchedShipmentRecord, error) {
+	var fallback *matchedShipmentRecord
+	for i := range candidates {
+		sh := candidates[i]
+		eligible, err := isEligibleContainerMatch(ctx, db, sh, extracted, resolvedSupplierID)
+		if err != nil {
+			return nil, err
+		}
+		if !eligible {
+			continue
+		}
+		if resolvedSupplierID != "" && sh.SupplierID == resolvedSupplierID {
+			c := sh
+			return &c, nil
+		}
+		if fallback == nil {
+			c := sh
+			fallback = &c
+		}
+	}
+	return fallback, nil
 }
 
 const shipmentSelectCols = `
