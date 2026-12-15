@@ -2,6 +2,12 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.13.3] - 2026-12-15
+
+### Fixed
+- **Email AI Inbox Approved Header Sync & Backfill**: Updated `ApproveProposal` to sync verified/edited header fields (`InvoiceNumber`, `InvoiceDate`, `BLAWBNumber`, `VesselName`, dates, containers, etc.) back into `extracted_json`, and updated `ListProposals` and `loadProposalDetail` to backfill missing `InvoiceNumber` / `BLAWBNumber` from the linked `approved_shipment_id` record so Review Queue cards always display accurate references.
+- **Email AI Inbox Duplicate Proposal Warnings & Pending Refresh**: Added `DuplicateWarning` detection (`annotateDuplicateWarnings`) across active proposals sharing the same shipment, Invoice#, or BL/AWB#, surfaced a **`Duplicate`** badge on Review Queue cards and an alert banner in the detail pane (`GmailAgentPage`), and automatically refreshed sibling pending proposals via `refreshOverlappingPendingProposals` when an overlapping proposal is approved.
+
 ## [2.13.2] - 2026-12-15
 
 ### Fixed
