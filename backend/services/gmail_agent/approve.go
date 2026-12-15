@@ -74,14 +74,16 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 	query := `
 		SELECT p.id, p.email_id, e.gmail_message_id, e.subject, e.from_header, e.forwarded_from, e.received_at,
 		       p.proposal_action, p.doc_category, p.approval_status,
-		       p.matched_shipment_id, p.match_reason,
+		       p.matched_shipment_id, COALESCE(p.approved_shipment_id, ''), p.match_reason,
 		       p.resolved_supplier_id, COALESCE(sup.supplier_name, ''),
+		       COALESCE(shp.invoice_number, ''), COALESCE(shp.bl_awb_number, ''),
 		       p.extracted_json, p.diff_json, p.missing_masters_json,
 		       (SELECT COUNT(*) FROM gmail_agent_attachments a WHERE a.email_id = p.email_id) AS attachment_count,
 		       p.model_used, p.created_at, p.updated_at
 		FROM gmail_agent_proposals p
 		INNER JOIN gmail_agent_emails e ON e.id = p.email_id
-		LEFT JOIN suppliers sup ON sup.id = p.resolved_supplier_id AND sup.deleted_at IS NULL`
+		LEFT JOIN suppliers sup ON sup.id = p.resolved_supplier_id AND sup.deleted_at IS NULL
+		LEFT JOIN shipments shp ON shp.id = p.approved_shipment_id AND shp.deleted_at IS NULL`
 	if whereClause != "" {
 		query += " WHERE " + whereClause
 	}
@@ -98,8 +100,11 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 		var (
 			item               models.GmailProposalSummary
 			matchedShipmentID  sql.NullString
+			approvedShipmentID string
 			resolvedSupplierID sql.NullString
 			resolvedSupName    sql.NullString
+			approvedInv        string
+			approvedBL         string
 			extractedRaw       string
 			diffRaw            string
 			missingRaw         string
@@ -107,8 +112,9 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 		if scanErr := rows.Scan(
 			&item.ID, &item.EmailID, &item.GmailMessageID, &item.Subject, &item.FromHeader, &item.ForwardedFrom, &item.ReceivedAt,
 			&item.ProposalAction, &item.DocCategory, &item.ApprovalStatus,
-			&matchedShipmentID, &item.MatchReason,
+			&matchedShipmentID, &approvedShipmentID, &item.MatchReason,
 			&resolvedSupplierID, &resolvedSupName,
+			&approvedInv, &approvedBL,
 			&extractedRaw, &diffRaw, &missingRaw,
 			&item.AttachmentCount,
 			&item.ModelUsed, &item.CreatedAt, &item.UpdatedAt,
@@ -116,6 +122,7 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 			return nil, gmailErr("scan proposal summary", scanErr)
 		}
 		item.MatchedShipmentID = matchedShipmentID.String
+		item.ApprovedShipmentID = strings.TrimSpace(approvedShipmentID)
 		item.ResolvedSupplierID = resolvedSupplierID.String
 		item.ResolvedSupplierName = resolvedSupName.String
 
@@ -126,6 +133,12 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 				item.InvoiceNumber = ext.InvoiceNumber
 				item.BLAWBNumber = ext.BLAWBNumber
 			}
+		}
+		if strings.TrimSpace(item.InvoiceNumber) == "" && strings.TrimSpace(approvedInv) != "" {
+			item.InvoiceNumber = strings.TrimSpace(approvedInv)
+		}
+		if strings.TrimSpace(item.BLAWBNumber) == "" && strings.TrimSpace(approvedBL) != "" {
+			item.BLAWBNumber = strings.TrimSpace(approvedBL)
 		}
 		if strings.TrimSpace(diffRaw) != "" {
 			var diff models.GmailProposalDiff
@@ -144,6 +157,7 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 	if err := rows.Err(); err != nil {
 		return nil, gmailErr("iterate proposal summaries", err)
 	}
+	annotateDuplicateWarnings(context.Background(), db, out)
 	return out, nil
 }
 
@@ -511,11 +525,13 @@ func (s *Service) ApproveProposal(in models.ApproveGmailProposalInput) (models.G
 			}
 		}
 
-		// Refresh stored extracted payload lines with Item Master HSN/rates/unitPrice so detail reflects truth.
+		// Refresh stored extracted payload headers and lines with verified approval inputs and Item Master data
+		// so both detail views and queue summary cards reflect the committed shipment truth.
 		var extracted models.GmailExtractedPayload
 		if strings.TrimSpace(extractedRaw) != "" {
 			_ = json.Unmarshal([]byte(extractedRaw), &extracted)
 		}
+		syncApprovedPayloadFields(&extracted, in, matchedSh, activeSupName)
 		if len(validatedLines) > 0 {
 			refreshed := make([]models.GmailExtractedLine, 0, len(validatedLines))
 			for _, vl := range validatedLines {
@@ -599,6 +615,8 @@ func (s *Service) ApproveProposal(in models.ApproveGmailProposalInput) (models.G
 		return models.GmailProposalDetail{}, err
 	}
 
+	s.refreshOverlappingPendingProposals(ctx, db, sess.UserID, cleanProposalID, approvedShipmentID, in.InvoiceNumber, in.BLAWBNumber)
+
 	s.emitEvent(eventGmailProposalsUpdated, map[string]any{
 		"proposalId":         cleanProposalID,
 		"emailId":            emailID,
@@ -607,6 +625,106 @@ func (s *Service) ApproveProposal(in models.ApproveGmailProposalInput) (models.G
 		"approvedInvoiceId":  approvedInvoiceID,
 	})
 	return loadProposalDetail(ctx, db, cleanProposalID)
+}
+
+func syncApprovedPayloadFields(
+	extracted *models.GmailExtractedPayload,
+	in models.ApproveGmailProposalInput,
+	matchedSh *matchedShipmentRecord,
+	activeSupName string,
+) {
+	if extracted == nil {
+		return
+	}
+	if strings.TrimSpace(extracted.SupplierName) == "" && strings.TrimSpace(activeSupName) != "" {
+		extracted.SupplierName = strings.TrimSpace(activeSupName)
+	}
+	setIfNonEmpty := func(dst *string, val, fallback string) {
+		if trimmed := strings.TrimSpace(val); trimmed != "" {
+			*dst = trimmed
+			return
+		}
+		if strings.TrimSpace(*dst) == "" && strings.TrimSpace(fallback) != "" {
+			*dst = strings.TrimSpace(fallback)
+		}
+	}
+	setDateIfNonEmpty := func(dst *string, val, fallback string) {
+		if trimmed := strings.TrimSpace(val); trimmed != "" {
+			if norm, err := validation.NormalizeDate(trimmed); err == nil && norm != "" {
+				*dst = norm
+			} else {
+				*dst = trimmed
+			}
+			return
+		}
+		if strings.TrimSpace(*dst) == "" && strings.TrimSpace(fallback) != "" {
+			*dst = strings.TrimSpace(fallback)
+		}
+	}
+
+	var fbInv, fbInvDate, fbBL, fbBLDate, fbVessel, fbFwd, fbCHA, fbDONum, fbDORel, fbDOSt, fbCat, fbInc, fbMode, fbType, fbStatus, fbCurr, fbETD, fbETA, fbRevETA, fbActETD, fbActETA string
+	if matchedSh != nil {
+		fbInv = matchedSh.InvoiceNumber
+		fbInvDate = matchedSh.InvoiceDate
+		fbBL = matchedSh.BLAWBNumber
+		fbBLDate = matchedSh.BLAWBDate
+		fbVessel = matchedSh.VesselName
+		fbFwd = matchedSh.ForwarderName
+		fbCHA = matchedSh.CHAName
+		fbDONum = matchedSh.DONumber
+		fbDORel = matchedSh.DOReleaseDate
+		fbDOSt = matchedSh.DOStatus
+		fbCat = matchedSh.GoodsCategory
+		fbInc = matchedSh.Incoterm
+		fbMode = matchedSh.ShipmentMode
+		fbType = matchedSh.ShipmentType
+		fbStatus = matchedSh.Status
+		fbCurr = matchedSh.Currency
+		fbETD = matchedSh.ETD
+		fbETA = matchedSh.ETA
+		fbRevETA = matchedSh.RevisedETA
+		fbActETD = matchedSh.ActualETD
+		fbActETA = matchedSh.ActualETA
+	}
+
+	setIfNonEmpty(&extracted.InvoiceNumber, in.InvoiceNumber, fbInv)
+	setDateIfNonEmpty(&extracted.InvoiceDate, in.InvoiceDate, fbInvDate)
+	setIfNonEmpty(&extracted.BLAWBNumber, in.BLAWBNumber, fbBL)
+	setDateIfNonEmpty(&extracted.BLAWBDate, in.BLAWBDate, fbBLDate)
+	setIfNonEmpty(&extracted.VesselName, in.VesselName, fbVessel)
+	setIfNonEmpty(&extracted.ForwarderName, in.ForwarderName, fbFwd)
+	setIfNonEmpty(&extracted.CHAName, in.CHAName, fbCHA)
+	setIfNonEmpty(&extracted.DONumber, in.DONumber, fbDONum)
+	setDateIfNonEmpty(&extracted.DOReleaseDate, in.DOReleaseDate, fbDORel)
+	setIfNonEmpty(&extracted.DOStatus, strings.ToUpper(strings.TrimSpace(in.DOStatus)), fbDOSt)
+	setIfNonEmpty(&extracted.GoodsCategory, in.GoodsCategory, fbCat)
+	setIfNonEmpty(&extracted.Incoterm, strings.ToUpper(strings.TrimSpace(in.Incoterm)), fbInc)
+	setIfNonEmpty(&extracted.ShipmentMode, in.ShipmentMode, fbMode)
+	setIfNonEmpty(&extracted.ShipmentType, in.ShipmentType, fbType)
+	if st, ok := normalizeAllowedShipmentStatus(in.Status); ok {
+		extracted.Status = st
+	} else {
+		setIfNonEmpty(&extracted.Status, in.Status, fbStatus)
+	}
+	setIfNonEmpty(&extracted.Currency, strings.ToUpper(strings.TrimSpace(in.Currency)), fbCurr)
+	setDateIfNonEmpty(&extracted.ETD, in.ETD, fbETD)
+	setDateIfNonEmpty(&extracted.ETA, in.ETA, fbETA)
+	setDateIfNonEmpty(&extracted.RevisedETA, in.RevisedETA, fbRevETA)
+	setDateIfNonEmpty(&extracted.ActualETD, in.ActualETD, fbActETD)
+	setDateIfNonEmpty(&extracted.ActualETA, in.ActualETA, fbActETA)
+
+	if in.InvoiceValue > 0 {
+		extracted.TotalValue = in.InvoiceValue
+	}
+	if in.GrossWeightKg > 0 {
+		extracted.GrossWeightKg = in.GrossWeightKg
+	}
+	if len(in.Containers) > 0 {
+		cleanConts, _ := normalizeProposalContainers(in.Containers, extracted.ShipmentType)
+		if len(cleanConts) > 0 {
+			extracted.Containers = cleanConts
+		}
+	}
 }
 
 func validateApproveLinesTx(ctx context.Context, tx *sql.Tx, lines []models.ApproveGmailInvoiceLineInput) ([]validatedApproveLine, error) {

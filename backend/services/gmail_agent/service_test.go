@@ -3747,3 +3747,219 @@ func TestMatchShipment_ContainerDoesNotMatchTerminalFrozenOrConflictingShipments
 			rechecked.Summary.ProposalAction, rechecked.Summary.MatchedShipmentID, rechecked.Summary.MatchReason, rechecked.Diff.BlockedReason)
 	}
 }
+
+func TestApproveProposal_SyncsEditedHeaderFieldsAndBackfillsListSummary(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-HDR", "INZI Controls Co Limited")
+
+	seedTestStagedEmail(t, env.db, "EML-HDR-1", "gm-hdr-1", "Fwd: Sea Import FESMAA2610163", "Body", "PENDING_PREP", "ATT-HDR-1", "bl.pdf")
+	aiMock := &mockAIExtractor{
+		handler: func(_ context.Context, _ models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error) {
+			return models.AIExtractedLogisticsResult{
+				DocCategory:  "BL_DETAILS",
+				SupplierName: "INZI Controls Co Limited",
+				BLAWBNumber:  "FESMAA2610163",
+				ModelUsed:    "gemini-2.5-flash",
+			}, nil
+		},
+	}
+	env.svc.SetAIExtractor(aiMock)
+
+	staged, err := env.svc.SubmitPreparedEmail("EML-HDR-1", []models.GmailPreparedAttachmentInput{
+		{AttachmentID: "ATT-HDR-1", ExtractedText: "BL FESMAA2610163", PrepStatus: "READY"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitPreparedEmail failed: %v", err)
+	}
+	if staged.Summary.InvoiceNumber != "" {
+		t.Fatalf("expected empty extracted invoiceNumber initially, got %q", staged.Summary.InvoiceNumber)
+	}
+
+	approved, err := env.svc.ApproveProposal(models.ApproveGmailProposalInput{
+		ProposalID:    staged.Summary.ID,
+		SupplierID:    "SUP-HDR",
+		InvoiceNumber: "ICKK-CHEN261099",
+		InvoiceDate:   "2026-10-20",
+		Currency:      "USD",
+		InvoiceValue:  12500.50,
+		BLAWBNumber:   "FESMAA2610163",
+		VesselName:    "MV VERIFIED",
+	})
+	if err != nil {
+		t.Fatalf("ApproveProposal failed: %v", err)
+	}
+	if approved.Summary.InvoiceNumber != "ICKK-CHEN261099" || approved.Extracted.InvoiceNumber != "ICKK-CHEN261099" {
+		t.Fatalf("expected approved summary and extracted invoiceNumber synced to 'ICKK-CHEN261099', got summary=%q extracted=%q",
+			approved.Summary.InvoiceNumber, approved.Extracted.InvoiceNumber)
+	}
+	if approved.Extracted.VesselName != "MV VERIFIED" || approved.Summary.ApprovedShipmentID == "" {
+		t.Fatalf("expected vesselName synced and approvedShipmentId populated, got vessel=%q shp=%q",
+			approved.Extracted.VesselName, approved.Summary.ApprovedShipmentID)
+	}
+
+	// Legacy approved proposal whose extracted_json lacked invoiceNumber must backfill from approved_shipment_id.
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, bl_awb_number, status, is_frozen
+		) VALUES (
+			'SHP-LEGACY-INV', 'SUP-HDR', 'LEGACY-INV-99', '2026-10-01', 'General',
+			5000.0, 'USD', 'CIF', 'BL-LEGACY-99', 'in-transit', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-LEGACY-INV: %v", err)
+	}
+	seedTestStagedEmail(t, env.db, "EML-LEGACY-1", "gm-legacy-1", "Legacy BL", "Body", "PROCESSED", "ATT-LEG-1", "bl.pdf")
+	if _, err := env.db.Exec(`
+		INSERT INTO gmail_agent_proposals (
+			id, email_id, proposal_action, doc_category, resolved_supplier_id,
+			extracted_json, diff_json, missing_masters_json,
+			approval_status, approved_shipment_id, created_at, updated_at
+		) VALUES (
+			'PRP-LEGACY-1', 'EML-LEGACY-1', 'CREATE_SHIPMENT', 'BL_DETAILS', 'SUP-HDR',
+			'{"docCategory":"BL_DETAILS","supplierName":"INZI Controls Co Limited","blAwbNumber":"BL-LEGACY-99"}', '{}', '{}',
+			'APPROVED', 'SHP-LEGACY-INV', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+		)`); err != nil {
+		t.Fatalf("insert PRP-LEGACY-1: %v", err)
+	}
+
+	list, err := env.svc.ListProposals("APPROVED")
+	if err != nil {
+		t.Fatalf("ListProposals APPROVED failed: %v", err)
+	}
+	byID := make(map[string]models.GmailProposalSummary, len(list))
+	for _, p := range list {
+		byID[p.ID] = p
+	}
+	if byID[staged.Summary.ID].InvoiceNumber != "ICKK-CHEN261099" {
+		t.Fatalf("expected ListProposals to show synced invoiceNumber 'ICKK-CHEN261099', got %q", byID[staged.Summary.ID].InvoiceNumber)
+	}
+	if byID["PRP-LEGACY-1"].InvoiceNumber != "LEGACY-INV-99" {
+		t.Fatalf("expected ListProposals to backfill legacy invoiceNumber 'LEGACY-INV-99', got %q", byID["PRP-LEGACY-1"].InvoiceNumber)
+	}
+}
+
+func TestListProposals_AnnotatesDuplicateProposalsAndRefreshesPendingOnApproval(t *testing.T) {
+	env := setupGmailEnv(t)
+	seedTestSupplier(t, env.db, "SUP-DUP", "INZI Controls Co Limited")
+
+	if _, err := env.db.Exec(`
+		INSERT INTO shipments (
+			id, supplier_id, invoice_number, invoice_date, goods_category,
+			invoice_value, invoice_currency, incoterm, bl_awb_number, status, is_frozen
+		) VALUES (
+			'SHP-DUP-1', 'SUP-DUP', 'ICKK-CHEN261117', '2026-11-17', 'AUTOMOTIVE PARTS',
+			67000.0, 'USD', 'CIF', 'LOGIBIN2611005', 'in-transit', 0
+		)`); err != nil {
+		t.Fatalf("insert SHP-DUP-1: %v", err)
+	}
+
+	dupExt, _ := json.Marshal(models.GmailExtractedPayload{
+		DocCategory:   "MIXED",
+		SupplierName:  "INZI Controls Co Limited",
+		InvoiceNumber: "ICKK-CHEN261117",
+		BLAWBNumber:   "LOGIBIN2611005",
+	})
+	for i, id := range []string{"PRP-DUP-1", "PRP-DUP-2"} {
+		emlID := fmt.Sprintf("EML-DUP-%d", i+1)
+		seedTestStagedEmail(t, env.db, emlID, fmt.Sprintf("gm-dup-%d", i+1), "Fwd: INZI ICKK-CHEN261117", "Body", "PROCESSED", fmt.Sprintf("ATT-DUP-%d", i+1), "doc.pdf")
+		if _, err := env.db.Exec(`
+			INSERT INTO gmail_agent_proposals (
+				id, email_id, proposal_action, doc_category, matched_shipment_id, resolved_supplier_id,
+				extracted_json, diff_json, missing_masters_json,
+				approval_status, approved_shipment_id, created_at, updated_at
+			) VALUES (?, ?, 'UPDATE_SHIPMENT', 'MIXED', 'SHP-DUP-1', 'SUP-DUP', ?, '{}', '{}', 'APPROVED', 'SHP-DUP-1', '2026-12-15T10:00:00Z', '2026-12-15T10:00:00Z')`,
+			id, emlID, string(dupExt),
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	// Rejected proposal with the same reference must NOT cause a duplicate warning on a unique active proposal.
+	seedTestStagedEmail(t, env.db, "EML-UNIQ-1", "gm-uniq-1", "Unique Active", "Body", "PROCESSED", "ATT-U1", "u1.pdf")
+	seedTestStagedEmail(t, env.db, "EML-REJ-DUP", "gm-rej-dup", "Rejected Duplicate", "Body", "PROCESSED", "ATT-R1", "r1.pdf")
+	uniqExt, _ := json.Marshal(models.GmailExtractedPayload{
+		DocCategory:   "MIXED",
+		SupplierName:  "INZI Controls Co Limited",
+		InvoiceNumber: "ICKK-UNIQUE-1",
+		BLAWBNumber:   "BL-UNIQUE-1",
+	})
+	if _, err := env.db.Exec(`
+		INSERT INTO gmail_agent_proposals (
+			id, email_id, proposal_action, doc_category, resolved_supplier_id,
+			extracted_json, diff_json, missing_masters_json, approval_status, created_at, updated_at
+		) VALUES
+		('PRP-UNIQ-1', 'EML-UNIQ-1', 'CREATE_SHIPMENT', 'MIXED', 'SUP-DUP', ?, '{}', '{}', 'PENDING_REVIEW', '2026-12-15T10:00:00Z', '2026-12-15T10:00:00Z'),
+		('PRP-REJ-DUP', 'EML-REJ-DUP', 'CREATE_SHIPMENT', 'MIXED', 'SUP-DUP', ?, '{}', '{}', 'REJECTED', '2026-12-15T10:00:00Z', '2026-12-15T10:00:00Z')`,
+		string(uniqExt), string(uniqExt),
+	); err != nil {
+		t.Fatalf("insert unique/rejected proposals: %v", err)
+	}
+
+	list, err := env.svc.ListProposals("ALL")
+	if err != nil {
+		t.Fatalf("ListProposals failed: %v", err)
+	}
+	byID := make(map[string]models.GmailProposalSummary, len(list))
+	for _, p := range list {
+		byID[p.ID] = p
+	}
+	if byID["PRP-DUP-1"].DuplicateWarning == "" || byID["PRP-DUP-2"].DuplicateWarning == "" {
+		t.Fatalf("expected DuplicateWarning on both duplicate UPDATE_SHIPMENT proposals, got p1=%q p2=%q",
+			byID["PRP-DUP-1"].DuplicateWarning, byID["PRP-DUP-2"].DuplicateWarning)
+	}
+	if byID["PRP-UNIQ-1"].DuplicateWarning != "" {
+		t.Fatalf("expected no DuplicateWarning when peer is REJECTED, got %q", byID["PRP-UNIQ-1"].DuplicateWarning)
+	}
+
+	detail, err := env.svc.GetProposalDetail("PRP-DUP-1")
+	if err != nil {
+		t.Fatalf("GetProposalDetail failed: %v", err)
+	}
+	if detail.Summary.DuplicateWarning == "" {
+		t.Fatalf("expected GetProposalDetail Summary.DuplicateWarning to be populated")
+	}
+
+	// Two pending CREATE_SHIPMENT proposals for the same new shipment: approving the first refreshes the second to UPDATE_SHIPMENT.
+	pendingExt, _ := json.Marshal(models.GmailExtractedPayload{
+		DocCategory:   "MIXED",
+		SupplierName:  "INZI Controls Co Limited",
+		InvoiceNumber: "ICKK-NEW-777",
+		InvoiceDate:   "2026-12-10",
+		BLAWBNumber:   "BL-NEW-777",
+		VesselName:    "MV NEW 777",
+	})
+	for i, id := range []string{"PRP-CR-1", "PRP-CR-2"} {
+		emlID := fmt.Sprintf("EML-CR-%d", i+1)
+		seedTestStagedEmail(t, env.db, emlID, fmt.Sprintf("gm-cr-%d", i+1), "Fwd: ICKK-NEW-777", "Body", "PROCESSED", fmt.Sprintf("ATT-CR-%d", i+1), "inv.pdf")
+		if _, err := env.db.Exec(`
+			INSERT INTO gmail_agent_proposals (
+				id, email_id, proposal_action, doc_category, resolved_supplier_id,
+				extracted_json, diff_json, missing_masters_json, approval_status, created_at, updated_at
+			) VALUES (?, ?, 'CREATE_SHIPMENT', 'MIXED', 'SUP-DUP', ?, '{}', '{}', 'PENDING_REVIEW', '2026-12-15T11:00:00Z', '2026-12-15T11:00:00Z')`,
+			id, emlID, string(pendingExt),
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	approvedCR1, err := env.svc.ApproveProposal(models.ApproveGmailProposalInput{
+		ProposalID:    "PRP-CR-1",
+		SupplierID:    "SUP-DUP",
+		InvoiceNumber: "ICKK-NEW-777",
+		InvoiceDate:   "2026-12-10",
+		BLAWBNumber:   "BL-NEW-777",
+		VesselName:    "MV NEW 777",
+	})
+	if err != nil {
+		t.Fatalf("ApproveProposal PRP-CR-1 failed: %v", err)
+	}
+
+	refreshedCR2, err := env.svc.GetProposalDetail("PRP-CR-2")
+	if err != nil {
+		t.Fatalf("GetProposalDetail PRP-CR-2 failed: %v", err)
+	}
+	if refreshedCR2.Summary.ProposalAction != "UPDATE_SHIPMENT" || refreshedCR2.Summary.MatchedShipmentID != approvedCR1.ApprovedShipmentID {
+		t.Fatalf("expected sibling pending proposal refreshed to UPDATE_SHIPMENT on %s, got action=%s matched=%q",
+			approvedCR1.ApprovedShipmentID, refreshedCR2.Summary.ProposalAction, refreshedCR2.Summary.MatchedShipmentID)
+	}
+}

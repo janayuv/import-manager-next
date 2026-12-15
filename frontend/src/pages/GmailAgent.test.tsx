@@ -1941,4 +1941,29 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
     expect((screen.getByLabelText('Container line 1') as HTMLInputElement).value).toBe('MSCU9998887');
     expect((screen.getByLabelText('Container line 2') as HTMLInputElement).value).toBe('MSCU9998887');
   });
+
+  it('displays duplicate badge in queue and warning banner in detail pane when duplicateWarning is present', async () => {
+    const summary = makeSummary({
+      id: 'PRP-DUP-UI',
+      approvalStatus: 'APPROVED',
+      proposalAction: 'UPDATE_SHIPMENT',
+      invoiceNumber: 'ICKK-CHEN261117',
+      blAwbNumber: 'LOGIBIN2611005',
+      duplicateWarning: 'Duplicate UPDATE_SHIPMENT: 2 proposals target INV ICKK-CHEN261117 / BL LOGIBIN2611005',
+    });
+    vi.mocked(gmailAgentService.listProposals).mockResolvedValue([summary]);
+    vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(
+      makeDetail({
+        summary,
+        approvedShipmentId: 'SHP-088',
+      }),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText('Duplicate')).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Duplicate UPDATE_SHIPMENT: 2 proposals target INV ICKK-CHEN261117 \/ BL LOGIBIN2611005/i),
+    ).toBeInTheDocument();
+  });
 });

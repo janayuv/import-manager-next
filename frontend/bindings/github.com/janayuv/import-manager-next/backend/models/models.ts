@@ -8613,6 +8613,7 @@ export class GmailProposalSummary {
      */
     "approvalStatus": string;
     "matchedShipmentId"?: string;
+    "approvedShipmentId"?: string;
     "matchReason"?: string;
     "resolvedSupplierId"?: string;
     "resolvedSupplierName"?: string;
@@ -8621,6 +8622,7 @@ export class GmailProposalSummary {
     "blAwbNumber"?: string;
     "hasMissingMasters": boolean;
     "blockedReason"?: string;
+    "duplicateWarning"?: string;
     "attachmentCount": number;
     "modelUsed"?: string;
     "createdAt": string;

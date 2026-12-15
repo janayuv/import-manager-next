@@ -552,6 +552,18 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string,
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	return s.recheckProposalCore(ctx, db, sess.UserID, cleanID, preferredSupplierID, editedLines, true)
+}
+
+func (s *Service) recheckProposalCore(
+	ctx context.Context,
+	db *sql.DB,
+	actorUserID string,
+	cleanID string,
+	preferredSupplierID string,
+	editedLines []models.ApproveGmailInvoiceLineInput,
+	emitAndAudit bool,
+) (models.GmailProposalDetail, error) {
 	var (
 		emailID            string
 		docCategory        string
@@ -560,7 +572,7 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string,
 		extractedRaw       string
 		approvalStatus     string
 	)
-	err = db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 		SELECT email_id, doc_category, matched_shipment_id, resolved_supplier_id, extracted_json, approval_status
 		FROM gmail_agent_proposals
 		WHERE id = ?`, cleanID,
@@ -705,20 +717,73 @@ func (s *Service) recheckMastersInternal(proposalID, preferredSupplierID string,
 		return models.GmailProposalDetail{}, gmailErr("persist rechecked proposal", err)
 	}
 
-	if s.audit != nil {
-		_ = s.audit.RecordTableAudit("gmail_agent", cleanID, "RECHECK_MASTERS", sess.UserID, nil, map[string]any{
+	if emitAndAudit {
+		if s.audit != nil {
+			_ = s.audit.RecordTableAudit("gmail_agent", cleanID, "RECHECK_MASTERS", actorUserID, nil, map[string]any{
+				"approvalStatus": nextApproval,
+				"hasMissing":     missingAlert.HasMissing,
+				"supplierId":     resolvedSupID,
+			}, nil)
+		}
+		s.emitEvent(eventGmailProposalsUpdated, map[string]any{
+			"proposalId":     cleanID,
+			"emailId":        emailID,
 			"approvalStatus": nextApproval,
-			"hasMissing":     missingAlert.HasMissing,
-			"supplierId":     resolvedSupID,
-		}, nil)
+		})
 	}
-	s.emitEvent(eventGmailProposalsUpdated, map[string]any{
-		"proposalId":     cleanID,
-		"emailId":        emailID,
-		"approvalStatus": nextApproval,
-	})
 
 	return loadProposalDetail(ctx, db, cleanID)
+}
+
+func (s *Service) refreshOverlappingPendingProposals(
+	ctx context.Context,
+	db *sql.DB,
+	actorUserID string,
+	approvedProposalID string,
+	approvedShipmentID string,
+	invNumber string,
+	blNumber string,
+) {
+	if db == nil {
+		return
+	}
+	normInv := normalizeRef(invNumber)
+	normBL := normalizeRef(blNumber)
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, COALESCE(matched_shipment_id, ''), extracted_json
+		FROM gmail_agent_proposals
+		WHERE id <> ?
+		  AND approval_status IN (?, ?)`,
+		approvedProposalID, approvalPendingReview, approvalNeedsMasterData,
+	)
+	if err != nil {
+		return
+	}
+	var toRefresh []string
+	for rows.Next() {
+		var pid, matchedSID, extRaw string
+		if scanErr := rows.Scan(&pid, &matchedSID, &extRaw); scanErr != nil {
+			continue
+		}
+		overlaps := approvedShipmentID != "" && strings.TrimSpace(matchedSID) == approvedShipmentID
+		if !overlaps && strings.TrimSpace(extRaw) != "" {
+			var ext models.GmailExtractedPayload
+			if json.Unmarshal([]byte(extRaw), &ext) == nil {
+				if (normInv != "" && normalizeRef(ext.InvoiceNumber) == normInv) ||
+					(normBL != "" && normalizeRef(ext.BLAWBNumber) == normBL) {
+					overlaps = true
+				}
+			}
+		}
+		if overlaps {
+			toRefresh = append(toRefresh, pid)
+		}
+	}
+	_ = rows.Close()
+
+	for _, pid := range toRefresh {
+		_, _ = s.recheckProposalCore(ctx, db, actorUserID, pid, "", nil, false)
+	}
 }
 
 func (s *Service) extractAndStageProposal(
@@ -2297,6 +2362,8 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		matchedShipmentID  sql.NullString
 		resolvedSupplierID sql.NullString
 		resolvedSupName    sql.NullString
+		approvedInv        string
+		approvedBL         string
 		extractedRaw       string
 		diffRaw            string
 		missingRaw         string
@@ -2307,6 +2374,7 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		       p.proposal_action, p.doc_category, p.approval_status,
 		       p.matched_shipment_id, p.match_reason,
 		       p.resolved_supplier_id, COALESCE(sup.supplier_name, ''),
+		       COALESCE(shp.invoice_number, ''), COALESCE(shp.bl_awb_number, ''),
 		       p.model_used, p.created_at, p.updated_at,
 		       e.snippet, e.body_text, e.processing_status, e.error_message,
 		       p.extracted_json, p.diff_json, p.missing_masters_json,
@@ -2314,6 +2382,7 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		FROM gmail_agent_proposals p
 		INNER JOIN gmail_agent_emails e ON e.id = p.email_id
 		LEFT JOIN suppliers sup ON sup.id = p.resolved_supplier_id AND sup.deleted_at IS NULL
+		LEFT JOIN shipments shp ON shp.id = p.approved_shipment_id AND shp.deleted_at IS NULL
 		WHERE p.id = ?`, strings.TrimSpace(proposalID),
 	).Scan(
 		&detail.Summary.ID, &detail.Summary.EmailID, &detail.Summary.GmailMessageID,
@@ -2321,6 +2390,7 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		&detail.Summary.ProposalAction, &detail.Summary.DocCategory, &detail.Summary.ApprovalStatus,
 		&matchedShipmentID, &detail.Summary.MatchReason,
 		&resolvedSupplierID, &resolvedSupName,
+		&approvedInv, &approvedBL,
 		&detail.Summary.ModelUsed, &detail.Summary.CreatedAt, &detail.Summary.UpdatedAt,
 		&detail.Snippet, &detail.BodyText, &detail.ProcessingStatus, &detail.ErrorMessage,
 		&extractedRaw, &diffRaw, &missingRaw,
@@ -2334,6 +2404,7 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 	}
 
 	detail.Summary.MatchedShipmentID = matchedShipmentID.String
+	detail.Summary.ApprovedShipmentID = strings.TrimSpace(detail.ApprovedShipmentID)
 	detail.Summary.ResolvedSupplierID = resolvedSupplierID.String
 	detail.Summary.ResolvedSupplierName = resolvedSupName.String
 
@@ -2370,9 +2441,19 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 
 	detail.Summary.ExtractedSupplier = detail.Extracted.SupplierName
 	detail.Summary.InvoiceNumber = detail.Extracted.InvoiceNumber
+	if strings.TrimSpace(detail.Summary.InvoiceNumber) == "" && strings.TrimSpace(approvedInv) != "" {
+		detail.Summary.InvoiceNumber = strings.TrimSpace(approvedInv)
+	}
 	detail.Summary.BLAWBNumber = detail.Extracted.BLAWBNumber
+	if strings.TrimSpace(detail.Summary.BLAWBNumber) == "" && strings.TrimSpace(approvedBL) != "" {
+		detail.Summary.BLAWBNumber = strings.TrimSpace(approvedBL)
+	}
 	detail.Summary.HasMissingMasters = detail.MissingMasters.HasMissing
 	detail.Summary.BlockedReason = detail.Diff.BlockedReason
+
+	single := []models.GmailProposalSummary{detail.Summary}
+	annotateDuplicateWarnings(ctx, db, single)
+	detail.Summary = single[0]
 
 	attRows, err := db.QueryContext(ctx, `
 		SELECT id, email_id, filename, mime_type, size_bytes, extracted_text, prep_status, prep_error,
@@ -2407,4 +2488,141 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 	detail.Summary.AttachmentCount = len(atts)
 
 	return detail, nil
+}
+
+type activeProposalRef struct {
+	ID             string
+	ProposalAction string
+	ApprovalStatus string
+	ShipmentID     string
+	SupplierID     string
+	NormInv        string
+	RawInv         string
+	NormBL         string
+	RawBL          string
+}
+
+func suppliersCompatibleForDup(a, b string) bool {
+	sa := strings.TrimSpace(a)
+	sb := strings.TrimSpace(b)
+	return sa == "" || sb == "" || sa == sb
+}
+
+func annotateDuplicateWarnings(ctx context.Context, db *sql.DB, summaries []models.GmailProposalSummary) {
+	if db == nil || len(summaries) == 0 {
+		return
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT p.id, p.proposal_action, p.approval_status,
+		       COALESCE(NULLIF(TRIM(p.approved_shipment_id), ''), COALESCE(p.matched_shipment_id, '')),
+		       COALESCE(p.resolved_supplier_id, ''),
+		       COALESCE(shp.invoice_number, ''), COALESCE(shp.bl_awb_number, ''),
+		       p.extracted_json
+		FROM gmail_agent_proposals p
+		LEFT JOIN shipments shp ON shp.id = p.approved_shipment_id AND shp.deleted_at IS NULL
+		WHERE p.approval_status NOT IN (?, ?)`,
+		approvalRejected, approvalIgnored,
+	)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	var active []activeProposalRef
+	for rows.Next() {
+		var (
+			rec        activeProposalRef
+			shpInv     string
+			shpBL      string
+			extRaw     string
+		)
+		if scanErr := rows.Scan(
+			&rec.ID, &rec.ProposalAction, &rec.ApprovalStatus,
+			&rec.ShipmentID, &rec.SupplierID,
+			&shpInv, &shpBL, &extRaw,
+		); scanErr != nil {
+			continue
+		}
+		rec.ShipmentID = strings.TrimSpace(rec.ShipmentID)
+		rec.SupplierID = strings.TrimSpace(rec.SupplierID)
+		if strings.TrimSpace(extRaw) != "" {
+			var ext models.GmailExtractedPayload
+			if json.Unmarshal([]byte(extRaw), &ext) == nil {
+				rec.RawInv = strings.TrimSpace(ext.InvoiceNumber)
+				rec.RawBL = strings.TrimSpace(ext.BLAWBNumber)
+			}
+		}
+		if rec.RawInv == "" {
+			rec.RawInv = strings.TrimSpace(shpInv)
+		}
+		if rec.RawBL == "" {
+			rec.RawBL = strings.TrimSpace(shpBL)
+		}
+		rec.NormInv = normalizeRef(rec.RawInv)
+		rec.NormBL = normalizeRef(rec.RawBL)
+		active = append(active, rec)
+	}
+	if len(active) < 2 {
+		return
+	}
+
+	for i := range summaries {
+		s := &summaries[i]
+		if s.ApprovalStatus == approvalRejected || s.ApprovalStatus == approvalIgnored || s.ProposalAction == proposalActionNoAction {
+			continue
+		}
+		effShipID := strings.TrimSpace(s.ApprovedShipmentID)
+		if effShipID == "" {
+			effShipID = strings.TrimSpace(s.MatchedShipmentID)
+		}
+		normInv := normalizeRef(s.InvoiceNumber)
+		normBL := normalizeRef(s.BLAWBNumber)
+
+		peerCount := 0
+		hasApprovedPeer := false
+		for _, peer := range active {
+			if peer.ID == s.ID || peer.ProposalAction == proposalActionNoAction {
+				continue
+			}
+			sameShipment := effShipID != "" && peer.ShipmentID == effShipID
+			sameRef := suppliersCompatibleForDup(s.ResolvedSupplierID, peer.SupplierID) &&
+				((normInv != "" && peer.NormInv == normInv) || (normBL != "" && peer.NormBL == normBL))
+
+			isDup := false
+			if peer.ProposalAction == s.ProposalAction && (sameShipment || sameRef) {
+				isDup = true
+			} else if s.ProposalAction == proposalActionCreate && s.ApprovalStatus != approvalApproved && peer.ApprovalStatus == approvalApproved && sameRef {
+				isDup = true
+			}
+			if isDup {
+				peerCount++
+				if peer.ApprovalStatus == approvalApproved {
+					hasApprovedPeer = true
+				}
+			}
+		}
+		if peerCount == 0 {
+			continue
+		}
+
+		var refParts []string
+		if inv := strings.TrimSpace(s.InvoiceNumber); inv != "" {
+			refParts = append(refParts, "INV "+inv)
+		}
+		if bl := strings.TrimSpace(s.BLAWBNumber); bl != "" {
+			refParts = append(refParts, "BL "+bl)
+		}
+		if len(refParts) == 0 && effShipID != "" {
+			refParts = append(refParts, "Shipment "+effShipID)
+		}
+		refDesc := strings.Join(refParts, " / ")
+		if refDesc == "" {
+			refDesc = "the same shipment"
+		}
+		msg := fmt.Sprintf("Duplicate %s: %d active proposals target %s", s.ProposalAction, peerCount+1, refDesc)
+		if s.ApprovalStatus != approvalApproved && hasApprovedPeer {
+			msg += " (one is already approved)"
+		}
+		s.DuplicateWarning = msg
+	}
 }

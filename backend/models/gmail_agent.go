@@ -201,6 +201,7 @@ type GmailProposalSummary struct {
 	DocCategory          string `json:"docCategory"`    // PRE_ALERT | UPCOMING_SHIPMENT | COMMERCIAL_INVOICE | BL_DETAILS | MIXED | UNRELATED
 	ApprovalStatus       string `json:"approvalStatus"` // PENDING_REVIEW | NEEDS_MASTER_DATA | APPROVED | REJECTED | IGNORED
 	MatchedShipmentID    string `json:"matchedShipmentId,omitempty"`
+	ApprovedShipmentID   string `json:"approvedShipmentId,omitempty"`
 	MatchReason          string `json:"matchReason,omitempty"`
 	ResolvedSupplierID   string `json:"resolvedSupplierId,omitempty"`
 	ResolvedSupplierName string `json:"resolvedSupplierName,omitempty"`
@@ -209,6 +210,7 @@ type GmailProposalSummary struct {
 	BLAWBNumber          string `json:"blAwbNumber,omitempty"`
 	HasMissingMasters    bool   `json:"hasMissingMasters"`
 	BlockedReason        string `json:"blockedReason,omitempty"`
+	DuplicateWarning     string `json:"duplicateWarning,omitempty"`
 	AttachmentCount      int    `json:"attachmentCount"`
 	ModelUsed            string `json:"modelUsed,omitempty"`
 	CreatedAt            string `json:"createdAt"`

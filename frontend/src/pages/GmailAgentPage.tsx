@@ -1289,6 +1289,15 @@ export function GmailAgentPage() {
                       <Badge variant="outline" className="text-[10px]">
                         {p.proposalAction}
                       </Badge>
+                      {p.duplicateWarning && (
+                        <Badge
+                          variant="outline"
+                          title={p.duplicateWarning}
+                          className="border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px]"
+                        >
+                          Duplicate
+                        </Badge>
+                      )}
                       {p.invoiceNumber && (
                         <span className="font-mono text-muted-foreground">INV: {p.invoiceNumber}</span>
                       )}
@@ -1476,6 +1485,22 @@ export function GmailAgentPage() {
                       Shipment Protected (Frozen / Reconciled BOE)
                     </div>
                     <p className="text-foreground">{blockedReason}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Duplicate / Overlapping Proposal Warning Banner */}
+              {detail.summary.duplicateWarning && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-xs"
+                >
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-sm text-foreground">
+                      Overlapping / Duplicate Proposal Detected
+                    </div>
+                    <p className="text-muted-foreground">{detail.summary.duplicateWarning}</p>
                   </div>
                 </div>
               )}
