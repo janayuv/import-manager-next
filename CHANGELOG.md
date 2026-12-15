@@ -2,6 +2,15 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.13.4] - 2026-12-15
+
+### Fixed
+- **Full Process-Tree Memory Reporting (`GetProcessTreeMemory`)**: Added Windows descendant process-tree measurement (`import-manager.exe` + `msedgewebview2.exe` children via `CreateToolhelp32Snapshot`, `PROCESS_MEMORY_COUNTERS_EX2` private working set / commit, and `PROCESS_QUERY_LIMITED_INFORMATION` fallback) and surfaced **Total App Memory** (`Backend + WebView2`) with unreadable-process warnings in **System Tools** (`SystemToolsPage`).
+- **Memory Manager Concurrency, Idle Watchdog & Sleep WAL Flush**:
+  - Removed `Touch()` from `GetMemoryStats()`, added a throttled frontend `useActivityHeartbeat` (`ReportActivity`), and paused **System Tools** polling while the window is hidden (`document.hidden`).
+  - Replaced `startWatchdog` respawns with a single lifetime `watchdog()` goroutine using configurable `WatchdogInterval` (default 20 s) so non-aggressive idle trims run once per idle period, and protected shared `db`/`lastActivity` access under mutexes.
+  - Added `ForceTrim` for `SystemWillSleep` so database WAL checkpoints are never skipped by `MinTrimInterval`, routed `WindowMinimise` / `LowMemory` through rate-limited `AutoTrim` off the UI/session path, and removed the duplicate `document.hidden` `trimMemory(true)` handler from `AppShell`.
+
 ## [2.13.3] - 2026-12-15
 
 ### Fixed

@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "2.13.3",
-		"product_version": "2.13.3"
+		"file_version": "2.13.4",
+		"product_version": "2.13.4"
 	},
 	"info": {
 		"0409": {
-			"FileVersion": "2.13.3",
-			"ProductVersion": "2.13.3",
+			"FileVersion": "2.13.4",
+			"ProductVersion": "2.13.4",
 			"CompanyName": "Janayuv",
 			"FileDescription": "Import Manager Next Generation ERP",
 			"LegalCopyright": "© 2026 Janayuv",
