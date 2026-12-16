@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -186,7 +187,15 @@ func NewTallyClient(serverURL string, readTimeout, writeTimeout time.Duration, o
 					return nil, fmt.Errorf("blocked connection to disallowed IP %s", ip.String())
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(targetIPs[0].String(), port))
+			var lastErr error
+			for _, ip := range targetIPs {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
 		},
 	}
 
@@ -289,6 +298,9 @@ func (c *TallyClient) GetLoadedCompanies(ctx context.Context) ([]models.TallyLoa
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTDLExportError(respBytes); err != nil {
+		return nil, err
+	}
 
 	var parsed struct {
 		Body struct {
@@ -361,6 +373,9 @@ func (c *TallyClient) FetchLedgers(ctx context.Context, companyName string) ([]m
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTDLExportError(respBytes); err != nil {
+		return nil, err
+	}
 
 	var parsed struct {
 		Body struct {
@@ -431,6 +446,9 @@ func (c *TallyClient) FetchVoucherTypes(ctx context.Context, companyName string)
 
 	respBytes, err := c.postXML(ctx, reqXML, c.readTimeout)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkTDLExportError(respBytes); err != nil {
 		return nil, err
 	}
 
@@ -516,6 +534,9 @@ func (c *TallyClient) FetchPendingBills(ctx context.Context, companyName, ledger
 
 	respBytes, err := c.postXML(ctx, reqXML, c.readTimeout)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkTDLExportError(respBytes); err != nil {
 		return nil, err
 	}
 
@@ -631,6 +652,9 @@ func (c *TallyClient) FindExistingVoucher(
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTDLExportError(respBytes); err != nil {
+		return nil, err
+	}
 
 	var parsed struct {
 		Body struct {
@@ -730,6 +754,56 @@ func (c *TallyClient) postXML(ctx context.Context, payload []byte, timeout time.
 		return nil, fmt.Errorf("Tally HTTP status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return body, nil
+}
+
+// checkTDLExportError detects HTTP 200 Tally export failures signaled via <LINEERROR> or
+// <STATUS>0</STATUS> without collection data so callers never mistake an error for empty results.
+func checkTDLExportError(respBytes []byte) error {
+	trimmed := bytes.TrimSpace(respBytes)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("empty Tally export response")
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(trimmed))
+	var lineErrors []string
+	var statusVal string
+	var hasStatus bool
+	var hasCollection bool
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("invalid Tally export XML: %w", err)
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(start.Name.Local)) {
+		case "LINEERROR":
+			if val, ok := readElementText(dec, start); ok && val != "" {
+				lineErrors = append(lineErrors, val)
+			}
+		case "STATUS":
+			if val, ok := readElementText(dec, start); ok {
+				statusVal = val
+				hasStatus = true
+			}
+		case "COLLECTION":
+			hasCollection = true
+		}
+	}
+
+	if len(lineErrors) > 0 {
+		return fmt.Errorf("Tally export error: %s", strings.Join(lineErrors, "; "))
+	}
+	if hasStatus && statusVal == "0" && !hasCollection {
+		return fmt.Errorf("Tally export failed with STATUS=0 and no collection data")
+	}
+	return nil
 }
 
 func marshalTDLExport(env tdlExportEnvelope) ([]byte, error) {

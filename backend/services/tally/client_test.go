@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -419,5 +420,74 @@ func TestClient_MockHTTP_CollectionsAndTimeout(t *testing.T) {
 	}
 	if _, err := redirClient.GetLoadedCompanies(ctx); err == nil {
 		t.Fatalf("expected redirect to metadata IP to be blocked")
+	}
+}
+
+func TestClient_TDLExportLineError(t *testing.T) {
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "application/xml")
+		if strings.Contains(body, "ImpMgrLedgers") {
+			_, _ = w.Write([]byte(`<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>0</STATUS></HEADER><BODY><DATA></DATA></BODY></ENVELOPE>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>0</STATUS></HEADER><BODY><DATA><LINEERROR>Company 'Missing Co' is not loaded</LINEERROR></DATA></BODY></ENVELOPE>`))
+	}))
+	defer errSrv.Close()
+
+	client, err := NewTallyClient(errSrv.URL, time.Second, time.Second)
+	if err != nil {
+		t.Fatalf("NewTallyClient failed: %v", err)
+	}
+
+	ctx := context.Background()
+	found, err := client.FindExistingVoucher(ctx, "Missing Co", "2026-04-01", "2027-03-31", "Purchase", "IMPMGR-1", "INV-1", 1000)
+	if err == nil || found != nil {
+		t.Fatalf("expected FindExistingVoucher to return error on <LINEERROR>, got found=%+v err=%v", found, err)
+	}
+	if !strings.Contains(err.Error(), "Company 'Missing Co' is not loaded") {
+		t.Fatalf("expected error to include LINEERROR text, got: %v", err)
+	}
+
+	if _, err := client.FetchLedgers(ctx, "Missing Co"); err == nil {
+		t.Fatalf("expected FetchLedgers to fail when STATUS=0 with no collection data")
+	}
+}
+
+func TestClient_MultiIPFallback(t *testing.T) {
+	// httptest.NewServer listens on IPv4 127.0.0.1 only (not ::1).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>
+			<COMPANY NAME="Fallback Co"><NAME>Fallback Co</NAME><GUID>guid-fb</GUID></COMPANY>
+		</COLLECTION></DATA></BODY></ENVELOPE>`))
+	}))
+	defer srv.Close()
+
+	parsedURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	hostURL := "http://tally-localhost:" + parsedURL.Port()
+
+	client, err := NewTallyClient(
+		hostURL,
+		2*time.Second,
+		2*time.Second,
+		WithHostLookup(func(host string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("::1"), net.ParseIP("127.0.0.1")}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewTallyClient(multi-IP) failed: %v", err)
+	}
+
+	companies, err := client.GetLoadedCompanies(context.Background())
+	if err != nil {
+		t.Fatalf("expected multi-IP DialContext fallback from ::1 to 127.0.0.1 to succeed, got: %v", err)
+	}
+	if len(companies) != 1 || companies[0].GUID != "guid-fb" {
+		t.Fatalf("unexpected companies from fallback server: %+v", companies)
 	}
 }
