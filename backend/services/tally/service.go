@@ -670,7 +670,9 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 
 	where := []string{
 		"s.deleted_at IS NULL",
-		"(EXISTS (SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL) OR COALESCE(s.boe_id, '') != '')",
+		`(EXISTS (SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL)
+		  OR COALESCE(s.boe_id, '') != ''
+		  OR EXISTS (SELECT 1 FROM tally_voucher_logs tvl WHERE tvl.shipment_id = s.id AND tvl.status IN ('PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT', 'XML_EXPORTED')))`,
 	}
 	var args []any
 	if q := strings.TrimSpace(search); q != "" {
@@ -783,17 +785,15 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			row.BOELogID = boeLog.ID
 		}
 
-		if hasInputs {
-			if diffLog, dErr := findDriftBaselineLog(db, sr.sh.ID, EntryKindInvoice); dErr == nil && diffLog != nil && diffLog.SourceHash != "" && diffLog.SourceHash != currentHash {
-				row.InvoiceChangedAfterPush = true
-				row.ChangedAfterPush = true
-				row.DriftDiffs = append(row.DriftDiffs, computeSourceDriftDiffs(EntryKindInvoice, *diffLog, currentInputs, currentHash)...)
-			}
-			if diffLog, dErr := findDriftBaselineLog(db, sr.sh.ID, EntryKindBOE); dErr == nil && diffLog != nil && diffLog.SourceHash != "" && diffLog.SourceHash != currentHash {
-				row.BOEChangedAfterPush = true
-				row.ChangedAfterPush = true
-				row.DriftDiffs = append(row.DriftDiffs, computeSourceDriftDiffs(EntryKindBOE, *diffLog, currentInputs, currentHash)...)
-			}
+		if invChanged, invDiffs := evaluateKindDrift(db, sr.sh.ID, EntryKindInvoice, ctx, boe, currentInputs, currentHash, hasInputs); invChanged {
+			row.InvoiceChangedAfterPush = true
+			row.ChangedAfterPush = true
+			row.DriftDiffs = append(row.DriftDiffs, invDiffs...)
+		}
+		if boeChanged, boeDiffs := evaluateKindDrift(db, sr.sh.ID, EntryKindBOE, ctx, boe, currentInputs, currentHash, hasInputs); boeChanged {
+			row.BOEChangedAfterPush = true
+			row.ChangedAfterPush = true
+			row.DriftDiffs = append(row.DriftDiffs, boeDiffs...)
 		}
 
 		out = append(out, row)
@@ -1290,6 +1290,10 @@ func (s *Service) VerifyPushStatus(logID string) (models.TallyVerifyResult, erro
 		return models.TallyVerifyResult{}, fmt.Errorf("cannot verify log %q in status %q (only UNKNOWN, INCIDENT, or XML_EXPORTED can be verified)", logRow.ID, logRow.Status)
 	}
 
+	if err := checkConflictingActivePushLock(db, logRow.ShipmentID, logRow.EntryKind, logRow.ID); err != nil {
+		return models.TallyVerifyResult{}, err
+	}
+
 	settings, err := loadTallySettings(db)
 	if err != nil {
 		return models.TallyVerifyResult{}, err
@@ -1334,6 +1338,9 @@ func (s *Service) VerifyPushStatus(logID string) (models.TallyVerifyResult, erro
 		res.Message = fmt.Sprintf("Verified in Tally: found voucher #%s (MasterID %s)", existing.VoucherNumber, existing.MasterID)
 
 		err = transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
+			if cErr := checkConflictingActivePushLock(tx, logRow.ShipmentID, logRow.EntryKind, logRow.ID); cErr != nil {
+				return cErr
+			}
 			if _, uErr := tx.Exec(`
 				UPDATE tally_voucher_logs
 				SET status = 'PUSHED',
@@ -2181,6 +2188,83 @@ func findDriftBaselineLog(db *sql.DB, shipmentID, entryKind string) (*models.Tal
 		return nil, err
 	}
 	return &l, nil
+}
+
+type sqlRowQueryer interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func checkConflictingActivePushLock(q sqlRowQueryer, shipmentID, entryKind, excludeLogID string) error {
+	var conflictID, conflictStatus string
+	err := q.QueryRow(`
+		SELECT id, status
+		FROM tally_voucher_logs
+		WHERE shipment_id = ? AND entry_kind = ? AND id != ?
+		  AND status IN ('PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT')
+		ORDER BY pushed_at DESC, rowid DESC
+		LIMIT 1`, shipmentID, entryKind, excludeLogID,
+	).Scan(&conflictID, &conflictStatus)
+	if err == nil {
+		return fmt.Errorf(
+			"voucher already has an active push lock (log %s, status %s); cannot verify log %s into PUSHED",
+			conflictID, conflictStatus, excludeLogID,
+		)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check active push lock: %w", err)
+	}
+	return nil
+}
+
+func evaluateKindDrift(
+	db *sql.DB,
+	shipmentID, entryKind string,
+	ctx models.BOECalculationContext,
+	boe *models.BOEDetail,
+	currentInputs VoucherSourceInputs,
+	currentHash string,
+	hasInputs bool,
+) (bool, []models.TallyDriftDiff) {
+	diffLog, err := findDriftBaselineLog(db, shipmentID, entryKind)
+	if err != nil || diffLog == nil || diffLog.SourceHash == "" {
+		return false, nil
+	}
+	if hasInputs {
+		if diffLog.SourceHash == currentHash {
+			return false, nil
+		}
+		return true, computeSourceDriftDiffs(entryKind, *diffLog, currentInputs, currentHash)
+	}
+
+	var pushed VoucherSourceInputs
+	_ = json.Unmarshal([]byte(diffLog.SourceSnapshotJSON), &pushed)
+
+	var diffs []models.TallyDriftDiff
+	if !ctx.HasSaved {
+		diffs = append(diffs, models.TallyDriftDiff{
+			EntryKind:    entryKind,
+			Field:        "boeCalculation",
+			PushedValue:  firstNonEmpty(pushed.BOECalcID, diffLog.BOECalcID, "Reconciled"),
+			CurrentValue: "Deleted / Missing",
+		})
+	}
+	if boe == nil {
+		diffs = append(diffs, models.TallyDriftDiff{
+			EntryKind:    entryKind,
+			Field:        "boeLink",
+			PushedValue:  firstNonEmpty(pushed.BENumber, diffLog.BOEID, "Linked"),
+			CurrentValue: "Unlinked / Deleted",
+		})
+	}
+	if len(diffs) == 0 {
+		diffs = append(diffs, models.TallyDriftDiff{
+			EntryKind:    entryKind,
+			Field:        "sourceHash",
+			PushedValue:  diffLog.SourceHash,
+			CurrentValue: "Unavailable",
+		})
+	}
+	return true, diffs
 }
 
 func computeCurrentSourceInputsBestEffort(ctx models.BOECalculationContext, boe *models.BOEDetail) (VoucherSourceInputs, string, bool) {

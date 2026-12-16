@@ -928,3 +928,116 @@ func TestSyncMastersAndAuditTrail(t *testing.T) {
 		t.Fatalf("expected >=4 tally audit_logs rows, got %d (err=%v)", auditCount, err)
 	}
 }
+
+func TestVerifyPushStatus_XMLExportedConflictWithActivePushed(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	// 1. Export XML (XML_EXPORTED) without importing it into Tally
+	xmlRes, err := env.svc.ExportVoucherXML(env.defaultPushReq(tally.EntryKindInvoice))
+	if err != nil {
+		t.Fatalf("ExportVoucherXML failed: %v", err)
+	}
+
+	// 2. Push live (PUSHED) while Tally does not yet have the XML voucher
+	pushRes, err := env.svc.PushVoucher(env.defaultPushReq(tally.EntryKindInvoice))
+	if err != nil || pushRes.Status != "PUSHED" {
+		t.Fatalf("live PushVoucher failed: res=%+v err=%v", pushRes, err)
+	}
+
+	// 3. Tally now contains the live PUSHED voucher under the same REMOTEID
+	mockCfg.mu.Lock()
+	mockCfg.existingVouchers = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>9001</MASTERID>
+			<VOUCHERNUMBER>PUR/26-27/001</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+			<DATE>20261216</DATE>
+			<REFERENCE>CNF-2610-03/08.10.26</REFERENCE>
+			<REMOTEID>` + pushRes.RemoteID + `</REMOTEID>
+			<AMOUNT>-1507369.00</AMOUNT>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	// 4. VerifyPushStatus on the superseded XML_EXPORTED log must return a clear active-lock error (not SQLite UNIQUE error)
+	_, verErr := env.svc.VerifyPushStatus(xmlRes.LogID)
+	if verErr == nil {
+		t.Fatalf("expected VerifyPushStatus on superseded XML_EXPORTED log to fail when active PUSHED log exists")
+	}
+	if strings.Contains(verErr.Error(), "UNIQUE constraint") {
+		t.Fatalf("expected clean domain conflict message, got raw SQLite error: %v", verErr)
+	}
+	if !strings.Contains(verErr.Error(), "active push lock") || !strings.Contains(verErr.Error(), pushRes.LogID) {
+		t.Fatalf("expected active push lock conflict naming %s, got: %v", pushRes.LogID, verErr)
+	}
+}
+
+func TestDriftDetection_AfterBOECalcDeleteAndBOEUnlink(t *testing.T) {
+	// Subcase A: unlinking BOE after push surfaces ChangedAfterPush + boeLink diff
+	envUnlink := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	envUnlink.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	if res, err := envUnlink.svc.PushVoucher(envUnlink.defaultPushReq(tally.EntryKindBOE)); err != nil || res.Status != "PUSHED" {
+		t.Fatalf("push BOE failed: res=%+v err=%v", res, err)
+	}
+	if _, err := envUnlink.db.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ?`, envUnlink.shipmentID); err != nil {
+		t.Fatalf("unlink shipment boe_id: %v", err)
+	}
+	if _, err := envUnlink.db.Exec(`UPDATE boe_calculations SET boe_id = NULL WHERE shipment_id = ?`, envUnlink.shipmentID); err != nil {
+		t.Fatalf("unlink boe_calculations boe_id: %v", err)
+	}
+
+	rowsUnlink, err := envUnlink.svc.ListEligibleShipments("")
+	if err != nil || len(rowsUnlink) != 1 {
+		t.Fatalf("ListEligibleShipments after unlink failed: len=%d err=%v", len(rowsUnlink), err)
+	}
+	if !rowsUnlink[0].ChangedAfterPush || !rowsUnlink[0].BOEChangedAfterPush {
+		t.Fatalf("expected ChangedAfterPush=true and BOEChangedAfterPush=true after BOE unlink, got %+v", rowsUnlink[0])
+	}
+	hasBOELinkDiff := false
+	for _, d := range rowsUnlink[0].DriftDiffs {
+		if d.Field == "boeLink" {
+			hasBOELinkDiff = true
+			break
+		}
+	}
+	if !hasBOELinkDiff {
+		t.Fatalf("expected boeLink DriftDiff after BOE unlink, got %+v", rowsUnlink[0].DriftDiffs)
+	}
+
+	// Subcase B: soft-deleting boe_calculations AND unlinking shipment boe_id still surfaces row + ChangedAfterPush
+	envDel := setupTestEnv(t, "COMP-1")
+	envDel.configureDefaultSettingsAndMappings(srv.URL, true)
+	if res, err := envDel.svc.PushVoucher(envDel.defaultPushReq(tally.EntryKindInvoice)); err != nil || res.Status != "PUSHED" {
+		t.Fatalf("push INVOICE failed: res=%+v err=%v", res, err)
+	}
+	if _, err := envDel.db.Exec(`UPDATE boe_calculations SET deleted_at = '2026-12-16T12:00:00Z' WHERE id = ?`, envDel.boeCalcID); err != nil {
+		t.Fatalf("soft-delete boe_calculations: %v", err)
+	}
+	if _, err := envDel.db.Exec(`UPDATE shipments SET boe_id = NULL WHERE id = ?`, envDel.shipmentID); err != nil {
+		t.Fatalf("clear shipment boe_id: %v", err)
+	}
+
+	rowsDel, err := envDel.svc.ListEligibleShipments("")
+	if err != nil || len(rowsDel) != 1 {
+		t.Fatalf("ListEligibleShipments after calc delete failed: len=%d err=%v", len(rowsDel), err)
+	}
+	if !rowsDel[0].ChangedAfterPush || !rowsDel[0].InvoiceChangedAfterPush {
+		t.Fatalf("expected ChangedAfterPush=true and InvoiceChangedAfterPush=true after calc delete, got %+v", rowsDel[0])
+	}
+	hasCalcDiff := false
+	for _, d := range rowsDel[0].DriftDiffs {
+		if d.Field == "boeCalculation" {
+			hasCalcDiff = true
+			break
+		}
+	}
+	if !hasCalcDiff {
+		t.Fatalf("expected boeCalculation DriftDiff after calc soft-delete, got %+v", rowsDel[0].DriftDiffs)
+	}
+}
