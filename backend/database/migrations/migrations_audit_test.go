@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 31 {
-		t.Fatalf("expected 31 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 32 {
+		t.Fatalf("expected 32 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -51,9 +51,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 180 tables, 1 view
-	if len(tables) != 180 {
-		t.Errorf("expected exactly 180 tables, got %d", len(tables))
+	// Verify exact count: 186 tables, 1 view
+	if len(tables) != 186 {
+		t.Errorf("expected exactly 186 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -475,8 +475,8 @@ func TestMigration0030_OpenCoverInsuranceSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 31 {
-		t.Fatalf("expected version 31, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 30 {
+		t.Fatalf("expected at least version 30, got %d", res.CurrentVersion)
 	}
 	var count int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='shipment_insurance_intimations'`).Scan(&count); err != nil || count != 1 {

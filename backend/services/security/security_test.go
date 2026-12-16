@@ -33,9 +33,9 @@ func setupSecurityDB(t *testing.T, recoveryMode bool) (*security.Service, *conne
 	return security.NewService(mgr.DB(), recoveryMode, aud), mgr, aud
 }
 
-func TestRBACMatrix25PermissionsAndAliases(t *testing.T) {
-	if len(security.AllPermissions) != 25 {
-		t.Fatalf("expected 25 canonical permissions, got %d", len(security.AllPermissions))
+func TestRBACMatrix26PermissionsAndAliases(t *testing.T) {
+	if len(security.AllPermissions) != 26 {
+		t.Fatalf("expected 26 canonical permissions, got %d", len(security.AllPermissions))
 	}
 	matrix := security.GetRoleMatrix()
 	if len(matrix) != 4 {
@@ -76,7 +76,7 @@ func TestAuthSetupLockoutPasswordHistoryAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteAdminSetup failed: %v", err)
 	}
-	if sess.Username != "Jana" || sess.Role != "administrator" || len(sess.Permissions) != 25 {
+	if sess.Username != "Jana" || sess.Role != "administrator" || len(sess.Permissions) != 26 {
 		t.Fatalf("unexpected setup session: %+v", sess)
 	}
 

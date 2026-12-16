@@ -19,7 +19,7 @@ var AllRoles = []Role{
 	RoleViewer,
 }
 
-// Permission constants matching the canonical 25 Import Manager permissions.
+// Permission constants matching the canonical 26 Import Manager permissions.
 const (
 	PermDataRead               = "data.read"
 	PermDataWrite              = "data.write"
@@ -46,6 +46,7 @@ const (
 	PermSecurityChangePassword = "security.change_password"
 	PermSecuritySessionRead    = "security.session_read"
 	PermSecurityLockoutManage  = "security.lockout_manage"
+	PermTallyPush              = "tally.push"
 )
 
 var AllPermissions = []string{
@@ -74,6 +75,7 @@ var AllPermissions = []string{
 	PermSecurityChangePassword,
 	PermSecuritySessionRead,
 	PermSecurityLockoutManage,
+	PermTallyPush,
 }
 
 var managerPermissions = map[string]bool{
@@ -92,6 +94,7 @@ var managerPermissions = map[string]bool{
 	PermAutomationOpsCenter:   true,
 	PermAutomationSystemAgent: true,
 	PermSecuritySessionRead:   true,
+	PermTallyPush:             true,
 }
 
 var operatorPermissions = map[string]bool{
@@ -144,7 +147,7 @@ func NormalizePermission(raw string) (string, bool) {
 	return "", false
 }
 
-// RoleHasPermission checks the canonical 4x25 RBAC matrix.
+// RoleHasPermission checks the canonical 4x26 RBAC matrix.
 func RoleHasPermission(role Role, perm string) bool {
 	canonPerm, ok := NormalizePermission(perm)
 	if !ok {
@@ -181,7 +184,7 @@ type RoleMatrixRow struct {
 	Permissions []string `json:"permissions"`
 }
 
-// GetRoleMatrix returns the complete 4-role x 25-permission matrix.
+// GetRoleMatrix returns the complete 4-role x 26-permission matrix.
 func GetRoleMatrix() []RoleMatrixRow {
 	rows := make([]RoleMatrixRow, 0, len(AllRoles))
 	for _, r := range AllRoles {
