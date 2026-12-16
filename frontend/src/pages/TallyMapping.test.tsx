@@ -296,6 +296,73 @@ describe('TallyMappingPage', () => {
     });
   });
 
+  it('persists modified serverUrl before invoking syncFromTally when clicking Test & Sync from Tally, and skips saving if testConnection fails', async () => {
+    const callOrder: string[] = [];
+    vi.mocked(tallyService.testConnection).mockImplementation(async (serverUrl = '') => {
+      callOrder.push(`test:${serverUrl}`);
+      return {
+        connected: true,
+        serverUrl,
+        loadedCompanies: [],
+        message: 'Connected',
+      };
+    });
+    vi.mocked(tallyService.saveSettings).mockImplementation(async (input) => {
+      callOrder.push(`save:${input.serverUrl}`);
+      return { ...defaultSettings, ...input };
+    });
+    vi.mocked(tallyService.syncFromTally).mockImplementation(async () => {
+      callOrder.push('sync');
+      return {
+        ledgerCount: 7,
+        voucherTypeCount: 2,
+        loadedCompanies: [],
+        syncedAt: '2026-12-16T11:00:00Z',
+        message: 'Synced',
+      };
+    });
+
+    renderPage();
+
+    const serverUrlInput = await screen.findByLabelText(/Tally Server URL/i);
+    fireEvent.change(serverUrlInput, { target: { value: 'http://192.168.1.50:9000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Test & Sync from Tally/i }));
+
+    await waitFor(() => {
+      expect(tallyService.syncFromTally).toHaveBeenCalledTimes(1);
+    });
+
+    expect(tallyService.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverUrl: 'http://192.168.1.50:9000',
+      }),
+    );
+    expect(callOrder).toEqual([
+      'test:http://192.168.1.50:9000',
+      'save:http://192.168.1.50:9000',
+      'sync',
+    ]);
+
+    // If testConnection fails for a new URL, do not overwrite saved settings or sync
+    vi.clearAllMocks();
+    vi.mocked(tallyService.testConnection).mockResolvedValue({
+      connected: false,
+      serverUrl: 'http://192.168.1.99:9000',
+      loadedCompanies: [],
+      message: 'Connection refused',
+    });
+
+    fireEvent.change(serverUrlInput, { target: { value: 'http://192.168.1.99:9000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Test & Sync from Tally/i }));
+
+    await waitFor(() => {
+      expect(tallyService.testConnection).toHaveBeenCalledWith('http://192.168.1.99:9000', 10);
+    });
+    expect(tallyService.saveSettings).not.toHaveBeenCalled();
+    expect(tallyService.syncFromTally).not.toHaveBeenCalled();
+  });
+
   it('displays bill-wise warning badges when mapped Supplier or Customs Duty Advance has isBillwiseOn === false (with no manual override toggle) and warns on Manual voucher numbering', async () => {
     renderPage();
 

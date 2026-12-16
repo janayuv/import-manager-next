@@ -225,6 +225,7 @@ export function TallyMappingPage() {
   const [pushInProgressDuringSwitch, setPushInProgressDuringSwitch] = React.useState(false);
 
   const [settingsForm, setSettingsForm] = React.useState<TallySettingsInput>(DEFAULT_SETTINGS_INPUT);
+  const [savedSettings, setSavedSettings] = React.useState<TallySettingsInput>(DEFAULT_SETTINGS_INPUT);
   const [lastSyncedAt, setLastSyncedAt] = React.useState('');
   const [cachedMasters, setCachedMasters] = React.useState<TallyCachedMasters>({
     ledgers: [],
@@ -325,7 +326,9 @@ export function TallyMappingPage() {
       }
 
       if (settingsRes.status === 'fulfilled') {
-        setSettingsForm(settingsToInput(settingsRes.value));
+        const normalized = settingsToInput(settingsRes.value);
+        setSettingsForm(normalized);
+        setSavedSettings(normalized);
         setLastSyncedAt(settingsRes.value.lastSyncedAt || '');
       }
 
@@ -482,6 +485,33 @@ export function TallyMappingPage() {
         toast.error(conn.message || 'Unable to connect to Tally Prime.');
         return;
       }
+      const needsConnectionPersist =
+        settingsForm.serverUrl.trim() !== savedSettings.serverUrl.trim() ||
+        settingsForm.readTimeoutSec !== savedSettings.readTimeoutSec ||
+        settingsForm.tallyCompanyName.trim() !== savedSettings.tallyCompanyName.trim() ||
+        settingsForm.tallyCompanyGuid.trim() !== savedSettings.tallyCompanyGuid.trim();
+      if (needsConnectionPersist) {
+        const saved = await tallyService.saveSettings({
+          ...savedSettings,
+          serverUrl: settingsForm.serverUrl,
+          readTimeoutSec: settingsForm.readTimeoutSec,
+          tallyCompanyName: settingsForm.tallyCompanyName,
+          tallyCompanyGuid: settingsForm.tallyCompanyGuid,
+          livePushEnabled: isAdmin
+            ? settingsForm.livePushEnabled
+            : savedSettings.livePushEnabled,
+        });
+        const normalized = settingsToInput(saved);
+        setSavedSettings(normalized);
+        setSettingsForm((prev) => ({
+          ...prev,
+          serverUrl: normalized.serverUrl,
+          readTimeoutSec: normalized.readTimeoutSec,
+          tallyCompanyName: normalized.tallyCompanyName,
+          tallyCompanyGuid: normalized.tallyCompanyGuid,
+          livePushEnabled: normalized.livePushEnabled,
+        }));
+      }
       const syncRes = await tallyService.syncFromTally();
       if (syncRes.loadedCompanies && syncRes.loadedCompanies.length > 0) {
         setLoadedCompanies(syncRes.loadedCompanies);
@@ -555,8 +585,13 @@ export function TallyMappingPage() {
     if (!canEdit) return;
     setSavingSettings(true);
     try {
-      const saved = await tallyService.saveSettings(settingsForm);
-      setSettingsForm(settingsToInput(saved));
+      const saved = await tallyService.saveSettings({
+        ...settingsForm,
+        livePushEnabled: isAdmin ? settingsForm.livePushEnabled : savedSettings.livePushEnabled,
+      });
+      const normalized = settingsToInput(saved);
+      setSettingsForm(normalized);
+      setSavedSettings(normalized);
       if (saved.lastSyncedAt) {
         setLastSyncedAt(saved.lastSyncedAt);
       }
