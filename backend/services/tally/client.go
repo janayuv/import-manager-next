@@ -753,7 +753,7 @@ func (c *TallyClient) postXML(ctx context.Context, payload []byte, timeout time.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("Tally HTTP status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return body, nil
+	return sanitizeTallyXML(body), nil
 }
 
 // checkTDLExportError detects HTTP 200 Tally export failures signaled via <LINEERROR> or

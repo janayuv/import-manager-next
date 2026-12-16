@@ -2,13 +2,16 @@ package tally
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/validation"
@@ -251,7 +254,7 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 // ParseImportResponse parses Tally Prime's Import Data XML response across both <RESPONSE>
 // and <ENVELOPE>...<IMPORTRESULT> variants and applies strict create-only outcome rules.
 func ParseImportResponse(body []byte) (TallyImportOutcome, error) {
-	trimmed := bytes.TrimSpace(body)
+	trimmed := bytes.TrimSpace(sanitizeTallyXML(body))
 	if len(trimmed) == 0 {
 		return TallyImportOutcome{}, fmt.Errorf("empty Tally XML response")
 	}
@@ -393,4 +396,77 @@ func toTallyYYYYMMDD(raw string) (string, error) {
 		return "", err
 	}
 	return t.Format("20060102"), nil
+}
+
+var (
+	numericCharRefPattern = regexp.MustCompile(`&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));`)
+	utf16DeclPattern      = regexp.MustCompile(`(?i)(<\?xml[^>]*encoding\s*=\s*["'])UTF-16(?:LE|BE)?(["'][^>]*\?>)`)
+)
+
+func isValidXMLChar(r rune) bool {
+	return r == 0x09 || r == 0x0A || r == 0x0D ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
+}
+
+// sanitizeTallyXML normalizes UTF-16 Tally XML payloads to UTF-8 and strips XML 1.0
+// illegal control characters (such as Tally's U+0004 / &#4; marker) both as raw bytes
+// and as numeric character references so Go's strict XML decoder parses Tally exports reliably.
+func sanitizeTallyXML(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	b := raw
+	// Strip UTF-8 BOM or decode UTF-16 BOM.
+	if bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}) {
+		b = b[3:]
+	} else if bytes.HasPrefix(b, []byte{0xFF, 0xFE}) {
+		b = decodeTallyUTF16(b[2:], binary.LittleEndian)
+		b = utf16DeclPattern.ReplaceAll(b, []byte(`${1}UTF-8${2}`))
+	} else if bytes.HasPrefix(b, []byte{0xFE, 0xFF}) {
+		b = decodeTallyUTF16(b[2:], binary.BigEndian)
+		b = utf16DeclPattern.ReplaceAll(b, []byte(`${1}UTF-8${2}`))
+	}
+
+	// Remove illegal XML 1.0 numeric character references (e.g. &#4;, &#x04;).
+	b = numericCharRefPattern.ReplaceAllFunc(b, func(match []byte) []byte {
+		sub := numericCharRefPattern.FindSubmatch(match)
+		if len(sub) < 3 {
+			return match
+		}
+		var code uint64
+		var err error
+		if len(sub[1]) > 0 {
+			code, err = strconv.ParseUint(string(sub[1]), 16, 32)
+		} else {
+			code, err = strconv.ParseUint(string(sub[2]), 10, 32)
+		}
+		if err != nil {
+			return match
+		}
+		if !isValidXMLChar(rune(code)) {
+			return nil
+		}
+		return match
+	})
+
+	// Strip raw illegal XML 1.0 control bytes/runes while preserving valid UTF-8 runes.
+	s := strings.Map(func(r rune) rune {
+		if !isValidXMLChar(r) {
+			return -1
+		}
+		return r
+	}, string(b))
+	return []byte(s)
+}
+
+func decodeTallyUTF16(data []byte, order binary.ByteOrder) []byte {
+	n := len(data) / 2
+	u16 := make([]uint16, 0, n)
+	for i := 0; i+1 < len(data); i += 2 {
+		u16 = append(u16, order.Uint16(data[i:i+2]))
+	}
+	return []byte(string(utf16.Decode(u16)))
 }

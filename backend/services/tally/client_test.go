@@ -491,3 +491,67 @@ func TestClient_MultiIPFallback(t *testing.T) {
 		t.Fatalf("unexpected companies from fallback server: %+v", companies)
 	}
 }
+
+func TestClient_SanitizeTallyControlChars(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		switch {
+		case strings.Contains(body, "ImpMgrLedgers"):
+			// Real Tally responses frequently contain &#4; (U+0004), &#x04;, and raw 0x04 control bytes.
+			payload := "<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>" +
+				"<LEDGER NAME=\"CNF Co., LTD.\x04\"><NAME>CNF Co., LTD.&#4;</NAME><PARENT>&#4; Sundry Creditors&#x04;</PARENT><ISBILLWISEON>Yes</ISBILLWISEON></LEDGER>" +
+				"<LEDGER NAME=\"Cash&#x0B;Drawer\"><NAME>CashDrawer\tOK</NAME><PARENT>&#4; Cash-in-Hand</PARENT><ISBILLWISEON>No</ISBILLWISEON></LEDGER>" +
+				"</COLLECTION></DATA></BODY></ENVELOPE>"
+			_, _ = w.Write([]byte(payload))
+		case strings.Contains(body, "IMPORTDATA"):
+			_, _ = w.Write([]byte("<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><LASTVCHID>901&#4;</LASTVCHID></RESPONSE>"))
+		default:
+			_, _ = w.Write([]byte("<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION/></DATA></BODY></ENVELOPE>"))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewTallyClient(srv.URL, 2*time.Second, 2*time.Second)
+	if err != nil {
+		t.Fatalf("NewTallyClient failed: %v", err)
+	}
+
+	ledgers, err := client.FetchLedgers(context.Background(), "Inzi Controls India Ltd (24-26)")
+	if err != nil {
+		t.Fatalf("expected FetchLedgers with U+0004 / &#4; control chars to succeed, got: %v", err)
+	}
+	if len(ledgers) != 2 {
+		t.Fatalf("expected 2 sanitized ledgers, got %d (%+v)", len(ledgers), ledgers)
+	}
+	if ledgers[0].Name != "CNF Co., LTD." || ledgers[0].ParentGroup != "Sundry Creditors" || !ledgers[0].IsBillwiseOn {
+		t.Fatalf("unexpected sanitized ledger[0]: %+v", ledgers[0])
+	}
+	if ledgers[1].Name != "CashDrawer\tOK" || ledgers[1].ParentGroup != "Cash-in-Hand" {
+		t.Fatalf("expected valid tab char preserved and control chars stripped on ledger[1]: %+v", ledgers[1])
+	}
+
+	outcome, err := client.SendCreateVoucher(context.Background(), []byte(`<ENVELOPE><BODY><IMPORTDATA/></BODY></ENVELOPE>`))
+	if err != nil {
+		t.Fatalf("expected SendCreateVoucher with &#4; in response to parse cleanly, got: %v", err)
+	}
+	if !outcome.Success || outcome.MasterID != "901" {
+		t.Fatalf("unexpected outcome after sanitization: %+v", outcome)
+	}
+
+	// Verify UTF-16LE BOM + encoding="UTF-16" + &#4; sanitization directly.
+	utf16XML := `<?xml version="1.0" encoding="UTF-16"?><RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><LASTVCHID>902&#4;</LASTVCHID></RESPONSE>`
+	var utf16Bytes []byte
+	utf16Bytes = append(utf16Bytes, 0xFF, 0xFE)
+	for _, r := range utf16XML {
+		utf16Bytes = append(utf16Bytes, byte(r), byte(r>>8))
+	}
+	utf16Outcome, err := ParseImportResponse(utf16Bytes)
+	if err != nil {
+		t.Fatalf("expected UTF-16LE response with &#4; to parse cleanly, got: %v", err)
+	}
+	if !utf16Outcome.Success || utf16Outcome.MasterID != "902" {
+		t.Fatalf("unexpected UTF-16LE outcome: %+v", utf16Outcome)
+	}
+}
