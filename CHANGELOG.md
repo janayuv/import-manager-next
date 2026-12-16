@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.14.0] - 2026-12-16
+
+### Added
+- **Tally Prime Integration (Invoice Entry, BOE Entry, Safety Gate & Name Mapping)**:
+  - **Voucher Preview & Push Gate (`/tally-push`, `TallyPushPage`, `TallyVoucherPreviewDialog`)**: Paginated Shipment Voucher Queue (`10`/`20`/`50`/`100` rows per page, search, status/drift filters, and **Preview for Tally** deep-link from `ReconciledBOEPage`) with Excel-style Accounting (`As Voucher`) previews for **1. Invoice Entry (`Purchase`)** (`round(InvoiceValue × BOEExchangeRate)` via single-round `pkg/finance/money`) and **2. BOE Entry (`Import Purchases`)** (`IGST Receivable (IMPORT)`, `Customs Duty Paid(Raw Matl)`, `Customs Duty Advance` using gross `CustomsDutyTotal`, omitting `0`-INR lines in XML), defaulting Voucher Date to Delivery Date with editable Date, Refs, and KRW/JPY `/100` Narration.
+  - **Tally Name Mapping & Settings (`/tally-mapping`, `TallyMappingPage`, `TallyAuditLogTab`)**: Per-company SQLCipher schema (`0032_tally_prime_integration.sql`) storing Tally HTTP URL (loopback & private LAN only), Company GUID lock, Books Lock Date, Voucher/Duty Ledgers, `New Ref`/`Agst Ref` rules, Supplier & Goods Category mappings, read-only Tally master/company sync (`sanitizeTallyXML` stripping `U+0004` / `&#4;` control markers & UTF-16 BOMs), and immutable Push History / Audit Log tab.
+  - **Multi-Layer Tally Data Safety**: Create-only XML (`ACTION="Create"`), pre-HTTP `PUSHING` DB lock (`idx_tally_active_push`), `UNKNOWN` timeout recovery + `Verify in Tally`, `INCIDENT` lock on `ALTERED > 0`, 5-point server-side pre-flight checks, Phase 1a (`XML_EXPORTED`) → Phase 1b (`live_push_enabled`, Administrator-only) gate, service-level `BeginDBSwitch`/`SetDB` serialization, `tally.ControlService` RPC facade, `tally.push` RBAC permission, `readonly_guard` coverage, and Recycle Bin / integrity FK dependency registration.
+
 ## [2.13.4] - 2026-12-15
 
 ### Fixed
