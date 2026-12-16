@@ -23,6 +23,14 @@ import * as models$0 from "../../models/models.js";
 import * as $models from "./models.js";
 
 /**
+ * BeginDBSwitch waits for any active Tally push or operation to complete and blocks new
+ * calls until SetDB rebinds the service to the new company database.
+ */
+export function BeginDBSwitch(): $CancellablePromise<void> {
+    return $Call.ByID(1516993215);
+}
+
+/**
  * ExportVoucherXML runs offline-only safety checks, builds Create-only Tally XML, and logs XML_EXPORTED.
  */
 export function ExportVoucherXML(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyXMLResult> {

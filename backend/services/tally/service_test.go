@@ -1041,3 +1041,85 @@ func TestDriftDetection_AfterBOECalcDeleteAndBOEUnlink(t *testing.T) {
 		t.Fatalf("expected boeCalculation DriftDiff after calc soft-delete, got %+v", rowsDel[0].DriftDiffs)
 	}
 }
+
+func TestBeginDBSwitch_WaitsForPushAndRejectsNewCalls(t *testing.T) {
+	env1 := setupTestEnv(t, "COMP-1")
+	env2 := setupTestEnv(t, "COMP-2")
+
+	mockCfg := newDefaultMockTally()
+	mockCfg.importStartedCh = make(chan struct{})
+	mockCfg.importReleaseCh = make(chan struct{})
+	srv := startMockTallyServer(t, mockCfg)
+	env1.configureDefaultSettingsAndMappings(srv.URL, true)
+	env2.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	invReq := env1.defaultPushReq(tally.EntryKindInvoice)
+	boeReq := env1.defaultPushReq(tally.EntryKindBOE)
+
+	pushDone := make(chan struct{})
+	var pushRes models.TallyPushResult
+	var pushErr error
+	go func() {
+		defer close(pushDone)
+		pushRes, pushErr = env1.svc.PushVoucher(invReq)
+	}()
+
+	select {
+	case <-mockCfg.importStartedCh:
+	case <-pushDone:
+		t.Fatalf("PushVoucher exited before Import Data HTTP call: res=%+v err=%v", pushRes, pushErr)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for PushVoucher to reach Import Data HTTP call")
+	}
+
+	// BeginDBSwitch must block while PushVoucher holds s.mu
+	beginDone := make(chan struct{})
+	go func() {
+		defer close(beginDone)
+		env1.svc.BeginDBSwitch()
+	}()
+
+	select {
+	case <-beginDone:
+		t.Fatalf("BeginDBSwitch returned while PushVoucher was still holding mutex")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Release HTTP response -> PushVoucher finishes on COMP-1 DB, then BeginDBSwitch acquires mu and sets switching=true
+	close(mockCfg.importReleaseCh)
+	<-pushDone
+	<-beginDone
+
+	if pushErr != nil || pushRes.Status != "PUSHED" {
+		t.Fatalf("expected COMP-1 push to succeed before switch, got res=%+v err=%v", pushRes, pushErr)
+	}
+
+	// While switching=true (between BeginDBSwitch and SetDB), mutating/push calls must be rejected
+	if _, err := env1.svc.PushVoucher(boeReq); err == nil || !strings.Contains(err.Error(), "Waiting for company switch to finish") {
+		t.Fatalf("expected PushVoucher during switch to fail with waiting message, got %v", err)
+	}
+	if _, err := env1.svc.PushBothVouchers(invReq, boeReq); err == nil || !strings.Contains(err.Error(), "Waiting for company switch to finish") {
+		t.Fatalf("expected PushBothVouchers during switch to fail with waiting message, got %v", err)
+	}
+	if _, err := env1.svc.VerifyPushStatus(pushRes.LogID); err == nil || !strings.Contains(err.Error(), "Waiting for company switch to finish") {
+		t.Fatalf("expected VerifyPushStatus during switch to fail with waiting message, got %v", err)
+	}
+	if err := env1.svc.ResetPushLock(pushRes.LogID, "test"); err == nil || !strings.Contains(err.Error(), "Waiting for company switch to finish") {
+		t.Fatalf("expected ResetPushLock during switch to fail with waiting message, got %v", err)
+	}
+	if _, err := env1.svc.ExportVoucherXML(boeReq); err == nil || !strings.Contains(err.Error(), "Waiting for company switch to finish") {
+		t.Fatalf("expected ExportVoucherXML during switch to fail with waiting message, got %v", err)
+	}
+
+	// SetDB clears switching=false and rebinds to COMP-2
+	env1.svc.SetDB(env2.db, "COMP-2")
+
+	// Operations resume on COMP-2's DB
+	xmlRes, err := env1.svc.ExportVoucherXML(env2.defaultPushReq(tally.EntryKindInvoice))
+	if err != nil {
+		t.Fatalf("expected ExportVoucherXML on COMP-2 to succeed after SetDB, got %v", err)
+	}
+	if !strings.Contains(xmlRes.RemoteID, "COMP-2") {
+		t.Fatalf("expected COMP-2 remoteId after SetDB, got %q", xmlRes.RemoteID)
+	}
+}

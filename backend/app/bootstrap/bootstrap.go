@@ -389,6 +389,12 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 		return nil, fmt.Errorf("target company database integrity check failed: %v", err)
 	}
 
+	// Pause new Tally operations and wait for any in-flight push BEFORE RebindServices
+	// mutates r.BOEEntry, r.Security, r.Audit, or closes oldDB.
+	if r.Tally != nil {
+		r.Tally.BeginDBSwitch()
+	}
+
 	oldDB := r.DB
 	r.DB = newMgr
 	r.Config.Paths.DatabasePath = targetPath

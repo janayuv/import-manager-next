@@ -82,6 +82,7 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 	// Exhaustive classification check for every exported method on *tally.Service.
 	const tallyPkgPrefix = "github.com/janayuv/import-manager-next/backend/services/tally.Service."
 	tallyReadOnlyBlockedMethods := map[string]bool{
+		tallyPkgPrefix + "BeginDBSwitch":            true,
 		tallyPkgPrefix + "SetClientOptions":         true,
 		tallyPkgPrefix + "SetDB":                    true,
 		tallyPkgPrefix + "RecoverInterruptedPushes": true,
@@ -256,6 +257,7 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		{"tally.SaveSettings", fnv32a(tallyPkgPrefix + "SaveSettings")},
 		{"tally.SaveMappings", fnv32a(tallyPkgPrefix + "SaveMappings")},
 		{"tally.SetDB", fnv32a(tallyPkgPrefix + "SetDB")},
+		{"tally.BeginDBSwitch", fnv32a(tallyPkgPrefix + "BeginDBSwitch")},
 		{"tally.RecoverInterruptedPushes", fnv32a(tallyPkgPrefix + "RecoverInterruptedPushes")},
 		{"tally.SetClientOptions", fnv32a(tallyPkgPrefix + "SetClientOptions")},
 	}

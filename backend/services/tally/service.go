@@ -30,10 +30,13 @@ const (
 	maxTimeoutSeconds          = 120
 )
 
+var errWaitingForCompanySwitch = errors.New("Waiting for company switch to finish")
+
 // Service orchestrates Tally Prime master sync, name mapping, preview construction,
 // 5-check pre-flight safety verification, offline XML export, and concurrency-safe live voucher pushes.
 type Service struct {
 	mu                sync.Mutex
+	switching         bool
 	pushInProgress    atomic.Bool
 	db                *sql.DB
 	companyID         string
@@ -81,11 +84,20 @@ func (s *Service) IsPushInProgress() bool {
 	return s.pushInProgress.Load()
 }
 
+// BeginDBSwitch waits for any active Tally push or operation to complete and blocks new
+// calls until SetDB rebinds the service to the new company database.
+func (s *Service) BeginDBSwitch() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.switching = true
+}
+
 // SetDB rebinds the service to an active company database handle and company ID after waiting
 // for any in-flight Tally push to complete, and recovers any stuck PUSHING rows to UNKNOWN.
 func (s *Service) SetDB(db *sql.DB, companyID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.switching = false
 	s.db = db
 	cid := strings.TrimSpace(companyID)
 	if cid == "" && s.companyIDProvider != nil {
@@ -95,9 +107,6 @@ func (s *Service) SetDB(db *sql.DB, companyID string) {
 		cid = defaultCompanyID
 	}
 	s.companyID = cid
-	if s.boeEntry != nil && db != nil {
-		s.boeEntry.SetDB(db)
-	}
 	if db != nil {
 		_ = s.recoverInterruptedPushesLocked(db)
 	}
@@ -172,12 +181,15 @@ func (s *Service) requirePerm(perm string) (security.SessionInfo, error) {
 
 // GetSettings returns the singleton Tally Prime configuration for the active company.
 func (s *Service) GetSettings() (models.TallySettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallySettings{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return models.TallySettings{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallySettings{}, errors.New("database is not initialized")
 	}
@@ -187,13 +199,16 @@ func (s *Service) GetSettings() (models.TallySettings, error) {
 // SaveSettings validates and updates Tally Prime integration settings inside a transaction with audit logging.
 // Toggling live_push_enabled requires the Administrator role.
 func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallySettings{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallySettings{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallySettings{}, errors.New("database is not initialized")
 	}
@@ -317,12 +332,15 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 
 // GetMappings returns all configured supplier-to-ledger and goods-category-to-purchase-ledger mappings.
 func (s *Service) GetMappings() (models.TallyMappingsBundle, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyMappingsBundle{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return models.TallyMappingsBundle{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallyMappingsBundle{}, errors.New("database is not initialized")
 	}
@@ -331,13 +349,16 @@ func (s *Service) GetMappings() (models.TallyMappingsBundle, error) {
 
 // SaveMappings persists supplier and goods-category Tally ledger mappings inside a transaction with audit logging.
 func (s *Service) SaveMappings(in models.TallyMappingsInput) (models.TallyMappingsBundle, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyMappingsBundle{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallyMappingsBundle{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallyMappingsBundle{}, errors.New("database is not initialized")
 	}
@@ -418,12 +439,15 @@ func (s *Service) SaveMappings(in models.TallyMappingsInput) (models.TallyMappin
 
 // GetCachedMasters returns cached Tally ledgers and voucher types synced into SQLCipher.
 func (s *Service) GetCachedMasters() (models.TallyCachedMasters, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyCachedMasters{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return models.TallyCachedMasters{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallyCachedMasters{}, errors.New("database is not initialized")
 	}
@@ -450,18 +474,23 @@ func (s *Service) GetCachedMasters() (models.TallyCachedMasters, error) {
 
 // TestConnection tests read-only XML-over-HTTP connectivity against Tally Prime and lists loaded companies.
 func (s *Service) TestConnection(serverURL string, readTimeoutSec int) (models.TallyConnectionResult, error) {
+	s.mu.Lock()
+	if s.switching {
+		s.mu.Unlock()
+		return models.TallyConnectionResult{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermTallyPush); err != nil {
+		s.mu.Unlock()
 		return models.TallyConnectionResult{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
+		s.mu.Unlock()
 		return models.TallyConnectionResult{}, errors.New("database is not initialized")
 	}
-
 	settings, err := loadTallySettings(db)
 	if err != nil {
+		s.mu.Unlock()
 		return models.TallyConnectionResult{}, err
 	}
 	if strings.TrimSpace(serverURL) != "" {
@@ -470,8 +499,8 @@ func (s *Service) TestConnection(serverURL string, readTimeoutSec int) (models.T
 	if readTimeoutSec > 0 {
 		settings.ReadTimeoutSec = clampTimeout(readTimeoutSec, defaultReadTimeoutSeconds)
 	}
-
 	client, err := s.newTallyClient(settings)
+	s.mu.Unlock()
 	if err != nil {
 		return models.TallyConnectionResult{}, err
 	}
@@ -496,13 +525,16 @@ func (s *Service) TestConnection(serverURL string, readTimeoutSec int) (models.T
 // SyncFromTally fetches loaded companies, Ledgers, and VoucherTypes read-only from Tally Prime
 // and refreshes the local SQLCipher cache tables.
 func (s *Service) SyncFromTally() (models.TallySyncResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallySyncResult{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallySyncResult{}, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return models.TallySyncResult{}, errors.New("database is not initialized")
 	}
@@ -609,12 +641,15 @@ func (s *Service) SyncFromTally() (models.TallySyncResult, error) {
 
 // ListPushLogs returns tally_voucher_logs entries for shipmentID (or recent logs if shipmentID is empty).
 func (s *Service) ListPushLogs(shipmentID string) ([]models.TallyVoucherLog, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return nil, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -658,12 +693,15 @@ func queryPushLogs(db *sql.DB, shipmentID string) ([]models.TallyVoucherLog, err
 // ListEligibleShipments lists shipments with BOE calculations/links alongside eligibility,
 // push statuses, and post-push source-hash drift diffs.
 func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return nil, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
 	db := s.db
-	s.mu.Unlock()
 	if db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -804,11 +842,14 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 
 // PreviewShipmentVouchers builds both Invoice Entry and BOE Entry previews alongside eligibility and logs.
 func (s *Service) PreviewShipmentVouchers(shipmentID string) (models.TallyShipmentPreviews, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyShipmentPreviews{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermDataRead); err != nil {
 		return models.TallyShipmentPreviews{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	db := s.db
 	compID := s.resolveCompanyIDLocked()
 	if db == nil {
@@ -861,18 +902,20 @@ func (s *Service) PreviewShipmentVouchers(shipmentID string) (models.TallyShipme
 
 // RunSafetyCheck runs the full 5-check pre-flight safety suite (advisory) for a voucher push request.
 func (s *Service) RunSafetyCheck(req models.TallyPushRequest) (models.TallySafetyReport, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallySafetyReport{}, errWaitingForCompanySwitch
+	}
 	if _, err := s.requirePerm(security.PermTallyPush); err != nil {
 		return models.TallySafetyReport{}, err
 	}
-	s.mu.Lock()
 	db := s.db
 	compID := s.resolveCompanyIDLocked()
 	if db == nil {
-		s.mu.Unlock()
 		return models.TallySafetyReport{}, errors.New("database is not initialized")
 	}
 	preloaded, err := s.prepareSafetyInputsLocked(db, compID, req)
-	s.mu.Unlock()
 	if err != nil {
 		return models.TallySafetyReport{}, err
 	}
@@ -886,13 +929,16 @@ func (s *Service) RunSafetyCheck(req models.TallyPushRequest) (models.TallySafet
 
 // ExportVoucherXML runs offline-only safety checks, builds Create-only Tally XML, and logs XML_EXPORTED.
 func (s *Service) ExportVoucherXML(req models.TallyPushRequest) (models.TallyXMLResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyXMLResult{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallyXMLResult{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	db := s.db
 	compID := s.resolveCompanyIDLocked()
 	if db == nil {
@@ -975,13 +1021,16 @@ func (s *Service) ExportVoucherXML(req models.TallyPushRequest) (models.TallyXML
 // PushVoucher re-runs all 5 live pre-flight checks under the service mutex, guards transmission
 // with a pre-HTTP PUSHING transaction, and records the Tally outcome on the captured company DB.
 func (s *Service) PushVoucher(req models.TallyPushRequest) (models.TallyPushResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyPushResult{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallyPushResult{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.pushInProgress.Store(true)
 	defer s.pushInProgress.Store(false)
 
@@ -993,13 +1042,16 @@ func (s *Service) PushVoucher(req models.TallyPushRequest) (models.TallyPushResu
 // PushBothVouchers executes INVOICE then BOE sequentially under the service mutex, reporting
 // each voucher's outcome independently without cross-voucher rollback.
 func (s *Service) PushBothVouchers(invoiceReq, boeReq models.TallyPushRequest) (models.TallyPushBothResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyPushBothResult{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallyPushBothResult{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.pushInProgress.Store(true)
 	defer s.pushInProgress.Store(false)
 
@@ -1268,13 +1320,16 @@ func (s *Service) pushVoucherLocked(
 // VerifyPushStatus queries live Tally by REMOTEID for an UNKNOWN, INCIDENT, or XML_EXPORTED log
 // and resolves it to PUSHED (if found) or FAILED (if absent).
 func (s *Service) VerifyPushStatus(logID string) (models.TallyVerifyResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyVerifyResult{}, errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return models.TallyVerifyResult{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	db := s.db
 	if db == nil {
 		return models.TallyVerifyResult{}, errors.New("database is not initialized")
@@ -1407,6 +1462,11 @@ func (s *Service) VerifyPushStatus(logID string) (models.TallyVerifyResult, erro
 // ResetPushLock confirms the voucher is absent in live Tally by REMOTEID and transitions
 // a PUSHED or INCIDENT log row to RESET (preserving the immutable audit trail).
 func (s *Service) ResetPushLock(logID, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return errWaitingForCompanySwitch
+	}
 	sess, err := s.requirePerm(security.PermTallyPush)
 	if err != nil {
 		return err
@@ -1416,8 +1476,6 @@ func (s *Service) ResetPushLock(logID, reason string) error {
 		return errors.New("reset reason is required")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	db := s.db
 	if db == nil {
 		return errors.New("database is not initialized")
@@ -1722,8 +1780,8 @@ func (s *Service) loadContextAndMasters(db *sql.DB, shipmentID string) (models.B
 
 	var calcCtx models.BOECalculationContext
 	var err error
-	if s.boeEntry != nil {
-		calcCtx, err = s.boeEntry.LoadShipmentContext(sid)
+	if s.sec != nil {
+		calcCtx, err = boe_entry.NewService(db, s.sec, s.audit).LoadShipmentContext(sid)
 		if err != nil {
 			return models.BOECalculationContext{}, nil, models.Supplier{}, models.TallySettings{}, err
 		}
