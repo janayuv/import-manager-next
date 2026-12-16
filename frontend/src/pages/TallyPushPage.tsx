@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/table';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useModuleSettings } from '@/contexts/ThemeContext';
 import {
   tallyService,
   type TallyPushQueueRow,
@@ -140,6 +141,11 @@ export function TallyPushPage() {
 
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<QueueStatusFilter>('ALL');
+
+  const { itemsPerPage: pageSizeSetting } = useModuleSettings('tallyPush');
+  const [pageSizeOverride, setPageSizeOverride] = React.useState<number | null>(null);
+  const pageSize = pageSizeOverride ?? (pageSizeSetting > 0 ? pageSizeSetting : 10);
+  const [currentPage, setCurrentPage] = React.useState(1);
 
   const [previewShipmentId, setPreviewShipmentId] = React.useState<string | null>(
     queryShipmentId || null,
@@ -256,6 +262,18 @@ export function TallyPushPage() {
       }
     });
   }, [rows, search, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const pagedRows = React.useMemo(
+    () => filteredRows.slice(startIndex, startIndex + pageSize),
+    [filteredRows, startIndex, pageSize],
+  );
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, pageSize]);
 
   const metrics = React.useMemo(() => {
     let readyCount = 0;
@@ -476,7 +494,7 @@ export function TallyPushPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredRows.map((row) => {
+                      {pagedRows.map((row) => {
                         const invMeta = getEntryStatusMeta(
                           row.invoiceStatus,
                           row.invoiceVoucherNumber,
@@ -600,6 +618,55 @@ export function TallyPushPage() {
                       })}
                     </TableBody>
                   </Table>
+                </div>
+              )}
+
+              {filteredRows.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 text-sm text-muted-foreground">
+                  <span>
+                    Showing {startIndex + 1}–{startIndex + pagedRows.length} of{' '}
+                    {filteredRows.length} shipments (Page {safePage} of {totalPages})
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 text-xs">
+                      <span>Rows per page</span>
+                      <select
+                        aria-label="Rows per page"
+                        value={String(pageSize)}
+                        onChange={(e) => {
+                          const next = Number.parseInt(e.target.value, 10);
+                          setPageSizeOverride(Number.isFinite(next) && next > 0 ? next : 10);
+                        }}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      >
+                        {[...new Set([10, 20, 50, 100, pageSize])].sort((a, b) => a - b).map((opt) => (
+                          <option key={opt} value={String(opt)}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               )}
             </CardContent>

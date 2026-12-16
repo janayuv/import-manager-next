@@ -947,4 +947,57 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
     const previewLink = await screen.findByRole('link', { name: /Preview for Tally/i });
     expect(previewLink).toHaveAttribute('href', '/tally-push?shipmentId=SHP-2026-001');
   });
+
+  it('paginates Shipment Voucher Queue and supports Next/Previous and rows-per-page changes', async () => {
+    const baseRow = queueFixtures[0]!;
+    const manyRows: TallyPushQueueRow[] = Array.from({ length: 25 }, (_, i) => {
+      const idx = String(i + 1).padStart(2, '0');
+      return {
+        ...baseRow,
+        shipmentId: `SHP-PAGE-${idx}`,
+        invoiceNumber: `INV-PAGE-${idx}`,
+        beNumber: `4800${idx}`,
+      };
+    });
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue(manyRows);
+
+    renderTallyPush();
+
+    expect(
+      await screen.findByText(/Showing 1–10 of 25 shipments \(Page 1 of 3\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('INV-PAGE-01')).toBeInTheDocument();
+    expect(screen.getByText('INV-PAGE-10')).toBeInTheDocument();
+    expect(screen.queryByText('INV-PAGE-11')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(
+      await screen.findByText(/Showing 11–20 of 25 shipments \(Page 2 of 3\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('INV-PAGE-11')).toBeInTheDocument();
+    expect(screen.queryByText('INV-PAGE-01')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Previous$/i }));
+    expect(
+      await screen.findByText(/Showing 1–10 of 25 shipments \(Page 1 of 3\)/i),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Rows per page/i), { target: { value: '20' } });
+    expect(
+      await screen.findByText(/Showing 1–20 of 25 shipments \(Page 1 of 2\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('INV-PAGE-20')).toBeInTheDocument();
+    expect(screen.queryByText('INV-PAGE-21')).not.toBeInTheDocument();
+
+    // Searching resets page back to 1 and filters across all 25 rows (not just current page).
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(screen.getByText(/Page 2 of 2/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Search invoice/i), {
+      target: { value: 'INV-PAGE-05' },
+    });
+    expect(
+      await screen.findByText(/Showing 1–1 of 1 shipments \(Page 1 of 1\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('INV-PAGE-05')).toBeInTheDocument();
+  });
 });
