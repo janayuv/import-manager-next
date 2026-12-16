@@ -28,6 +28,7 @@ import {
   KeyRound,
   Landmark,
   LayoutDashboard,
+  Link2,
   ListChecks,
   LogOut,
   Mail,
@@ -38,6 +39,7 @@ import {
   Receipt,
   Scale,
   Search,
+  Send,
   Settings,
   Shield,
   ShieldAlert,
@@ -63,7 +65,9 @@ import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
 import { LoadingState, StatusBanner } from '@/components/ui/state-view';
 import { CompanySwitcher } from '@/components/company/CompanySwitcher';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { subscribeAppActions } from '@/lib/app-events';
+import { tallyService } from '@/services/tally-service';
 import { cn } from '@/lib/utils';
 
 interface NavItem {
@@ -77,6 +81,7 @@ interface NavItem {
 interface NavGroup {
   id: string;
   title: string;
+  desktopOnly?: boolean;
   items: NavItem[];
 }
 
@@ -140,6 +145,15 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/suppliers', label: 'Suppliers', icon: Users },
       { to: '/items', label: 'Item Master', icon: Box },
+    ],
+  },
+  {
+    id: 'tally-prime',
+    title: 'Tally Prime',
+    desktopOnly: true,
+    items: [
+      { to: '/tally-push', label: 'Tally Voucher Push', icon: Send, permission: 'data.read' },
+      { to: '/tally-mapping', label: 'Tally Name Mapping', icon: Link2, permission: 'data.read' },
     ],
   },
   {
@@ -214,6 +228,8 @@ function isNavItemActive(pathname: string, to: string): boolean {
 export function AppShell() {
   const location = useLocation();
   const { session, setupStatus, hasPermission, logout } = useAuth();
+  const { isSwitching } = useCompany();
+  const [tallyPushWaiting, setTallyPushWaiting] = React.useState(false);
   const [sidebarHidden, setSidebarHidden] = React.useState<boolean>(() => readInitialSidebarHidden());
   const [expandedGroups, setExpandedGroups] = React.useState<Record<string, boolean>>(() =>
     readInitialExpandedGroups(),
@@ -307,6 +323,25 @@ export function AppShell() {
 
   // Track user interactions for backend idle auto-trim without conflating background polling.
   useActivityHeartbeat();
+
+  React.useEffect(() => {
+    if (!isSwitching) {
+      setTallyPushWaiting(false);
+      return;
+    }
+    let active = true;
+    void tallyService
+      .isPushInProgress()
+      .then((busy) => {
+        if (active) setTallyPushWaiting(Boolean(busy));
+      })
+      .catch(() => {
+        if (active) setTallyPushWaiting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSwitching]);
 
   React.useEffect(() => {
     if (!canReadData) {
@@ -430,6 +465,7 @@ export function AppShell() {
           </div>
         )}
         {NAV_GROUPS.map((group) => {
+          if (group.desktopOnly && navScope === 'mobile') return null;
           const visibleItems = group.items.filter(
             (item) => !item.permission || hasPermission(item.permission),
           );
@@ -668,6 +704,14 @@ export function AppShell() {
             title="Emergency Recovery Mode Active (--recovery)"
             description="Use Sign-In Recovery Tools only for local administration recovery."
             action={<Badge variant="warning">Recovery</Badge>}
+          />
+        )}
+        {isSwitching && tallyPushWaiting && (
+          <StatusBanner
+            variant="warning"
+            className="rounded-none border-x-0 border-t-0 px-4 sm:px-6 py-2 text-xs"
+            title="Waiting for Tally push to finish"
+            description="A live Tally voucher push is completing before switching company databases."
           />
         )}
 

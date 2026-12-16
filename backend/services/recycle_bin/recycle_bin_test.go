@@ -360,3 +360,99 @@ func TestRetentionPolicyOverviewBatchAndMultiPassExpiry(t *testing.T) {
 		t.Fatalf("expected audit history entries, got %d err=%v", len(hist), err)
 	}
 }
+
+func TestTallyForeignKeysReturnStructuredDependencyBlocks(t *testing.T) {
+	rt := setupRecycleEnv(t)
+	db := rt.DB.DB()
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Tally Purge Guard Vendor",
+		Country:      "Japan",
+		Email:        "tally@purge.jp",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	shp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-TALLY-PRG-1",
+		InvoiceDate:     "2026-10-20",
+		GoodsCategory:   "Electronics",
+		InvoiceValue:    8000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "FOB",
+		ShipmentMode:    "AIR",
+		ShipmentType:    "STANDARD",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		INSERT INTO tally_supplier_mappings (id, supplier_id, tally_ledger_name, updated_at, updated_by)
+		VALUES ('tsm-1', ?, 'Tally Purge Guard Vendor', '2026-12-16T10:00:00Z', 'admin')`, sup.ID,
+	); err != nil {
+		t.Fatalf("insert tally_supplier_mappings: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO tally_voucher_logs (
+			id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+			primary_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at
+		) VALUES (
+			'tvl-1', ?, 'INVOICE', 'Purchase', '2026-10-20', 650000,
+			'INV-TALLY-PRG-1/20.10.26', 'Being goods imported', 'IMPMGR-test-tvl-1',
+			'XML_EXPORTED', '<ENVELOPE/>', 'admin', '2026-12-16T10:00:00Z'
+		)`, shp.ID,
+	); err != nil {
+		t.Fatalf("insert tally_voucher_logs: %v", err)
+	}
+
+	// Soft-delete shipment first, then supplier
+	if _, err := db.Exec(`UPDATE shipments SET deleted_at = '2026-12-16T11:00:00Z', deleted_by = 'admin' WHERE id = ?`, shp.ID); err != nil {
+		t.Fatalf("soft-delete shipment: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE suppliers SET deleted_at = '2026-12-16T11:00:00Z', deleted_by = 'admin' WHERE id = ?`, sup.ID); err != nil {
+		t.Fatalf("soft-delete supplier: %v", err)
+	}
+
+	// Purging shipment with a tally_voucher_logs row must return structured DEPENDENCY block (not raw SQLite FK error)
+	shpPurge, err := rt.RecycleBin.PermanentlyDeleteRecords("shipments", []string{shp.ID})
+	if err != nil {
+		t.Fatalf("PermanentlyDeleteRecords(shipments) returned error: %v", err)
+	}
+	if !shpPurge.Blocked || shpPurge.ErrorCode != "DEPENDENCY" || !strings.HasPrefix(shpPurge.Message, "DEPENDENCY:") {
+		t.Fatalf("expected structured DEPENDENCY block for shipment purge, got %+v", shpPurge)
+	}
+	if len(shpPurge.Dependencies) != 1 || shpPurge.Dependencies[0].ChildTable != "tally_voucher_logs" || shpPurge.Dependencies[0].ForeignKey != "shipment_id" {
+		t.Fatalf("expected tally_voucher_logs.shipment_id dependency, got %+v", shpPurge.Dependencies)
+	}
+
+	// Cascade purge on shipment must also return DEPENDENCY block because tally_voucher_logs is non-soft-deletable
+	shpCascade, err := rt.RecycleBin.PurgeWithDeletedChildren("shipments", []string{shp.ID})
+	if err != nil {
+		t.Fatalf("PurgeWithDeletedChildren(shipments) returned error: %v", err)
+	}
+	if !shpCascade.Blocked || shpCascade.ErrorCode != "DEPENDENCY" {
+		t.Fatalf("expected DEPENDENCY block on cascade purge of shipment with tally_voucher_logs, got %+v", shpCascade)
+	}
+
+	// Purging supplier with a tally_supplier_mappings row (and soft-deleted shipment) must include tally_supplier_mappings
+	supPurge, err := rt.RecycleBin.PermanentlyDeleteRecords("suppliers", []string{sup.ID})
+	if err != nil {
+		t.Fatalf("PermanentlyDeleteRecords(suppliers) returned error: %v", err)
+	}
+	if !supPurge.Blocked || supPurge.ErrorCode != "DEPENDENCY" || !strings.HasPrefix(supPurge.Message, "DEPENDENCY:") {
+		t.Fatalf("expected structured DEPENDENCY block for supplier purge, got %+v", supPurge)
+	}
+	foundMappingDep := false
+	for _, dep := range supPurge.Dependencies {
+		if dep.ChildTable == "tally_supplier_mappings" && dep.ForeignKey == "supplier_id" {
+			foundMappingDep = true
+			break
+		}
+	}
+	if !foundMappingDep {
+		t.Fatalf("expected tally_supplier_mappings.supplier_id in supplier purge dependencies, got %+v", supPurge.Dependencies)
+	}
+}

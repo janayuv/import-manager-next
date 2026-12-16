@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/app/lifecycle"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
+	"github.com/janayuv/import-manager-next/backend/services/tally"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -72,15 +74,67 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		application.NewService(rt.Workflow),
 		application.NewService(rt.Updater),
 		application.NewService(rt.Company),
+		application.NewService(tally.NewControlService(rt.Tally)),
 		application.NewService(mobile_sync.NewControlService(rt.MobileSync)),
 		application.NewService(rt.HealthService),
 	}
 	guard.RegisterServices(services, rt.Logger)
 
+	// Exhaustive classification check for every exported method on *tally.ControlService.
+	const tallyPkgPrefix = "github.com/janayuv/import-manager-next/backend/services/tally.ControlService."
+	tallyReadOnlyBlockedMethods := map[string]bool{
+		tallyPkgPrefix + "TestConnection":   true,
+		tallyPkgPrefix + "SyncFromTally":    true,
+		tallyPkgPrefix + "RunSafetyCheck":   true,
+		tallyPkgPrefix + "SaveSettings":     true,
+		tallyPkgPrefix + "SaveMappings":     true,
+		tallyPkgPrefix + "ExportVoucherXML": true,
+		tallyPkgPrefix + "PushVoucher":      true,
+		tallyPkgPrefix + "PushBothVouchers": true,
+		tallyPkgPrefix + "VerifyPushStatus": true,
+		tallyPkgPrefix + "ResetPushLock":    true,
+	}
+	tallyType := reflect.TypeOf(tally.NewControlService(rt.Tally))
+	if tallyType == nil {
+		t.Fatalf("expected tally.ControlService type to be non-nil")
+	}
+	for i := range tallyType.NumMethod() {
+		m := tallyType.Method(i)
+		if internalWailsMethods[m.Name] {
+			continue
+		}
+		fqn := tallyPkgPrefix + m.Name
+		allowed := readOnlyAllowedMethods[fqn]
+		blocked := tallyReadOnlyBlockedMethods[fqn]
+		if allowed && blocked {
+			t.Fatalf("tally.ControlService.%s cannot be in both allow and block lists", m.Name)
+		}
+		if !allowed && !blocked {
+			t.Fatalf("tally.ControlService.%s is not classified in readOnlyAllowedMethods or tallyReadOnlyBlockedMethods", m.Name)
+		}
+	}
+	for fqn := range tallyReadOnlyBlockedMethods {
+		methodName := strings.TrimPrefix(fqn, tallyPkgPrefix)
+		if _, ok := tallyType.MethodByName(methodName); !ok {
+			t.Fatalf("tallyReadOnlyBlockedMethods contains unknown method: %s", fqn)
+		}
+	}
+	for _, internalMethod := range []string{"SetDB", "BeginDBSwitch", "RecoverInterruptedPushes", "SetClientOptions"} {
+		if _, ok := tallyType.MethodByName(internalMethod); ok {
+			t.Fatalf("tally.ControlService must not expose internal lifecycle method %s", internalMethod)
+		}
+	}
+
 	// Verify every allow-list entry resolves to a real registered bound method.
 	knownFQNs := make(map[string]bool, len(guard.idToFQN))
 	for _, fqn := range guard.idToFQN {
 		knownFQNs[fqn] = true
+	}
+	for _, internalMethod := range []string{"SetDB", "BeginDBSwitch", "RecoverInterruptedPushes", "SetClientOptions"} {
+		if knownFQNs[tallyPkgPrefix+internalMethod] ||
+			knownFQNs["github.com/janayuv/import-manager-next/backend/services/tally.Service."+internalMethod] {
+			t.Fatalf("internal tally lifecycle method %s must not be bound to Wails RPC", internalMethod)
+		}
 	}
 	for fqn := range readOnlyAllowedMethods {
 		if !knownFQNs[fqn] {
@@ -159,6 +213,31 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		}
 	}
 
+	// 3c. Allow-listed read-only Tally methods are permitted
+	tallyAllowed := []string{
+		"ListEligibleShipments",
+		"PreviewShipmentVouchers",
+		"GetSettings",
+		"GetMappings",
+		"GetCachedMasters",
+		"ListPushLogs",
+		"IsPushInProgress",
+	}
+	for idx, method := range tallyAllowed {
+		fqn := tallyPkgPrefix + method
+		rec = sendCall(map[string]any{
+			"object": 0,
+			"method": 0,
+			"args": map[string]any{
+				"call-id":  "tally-ok-" + method,
+				"methodID": fnv32a(fqn),
+			},
+		})
+		if rec.Code != http.StatusOK || nextCalled != 8+idx {
+			t.Fatalf("expected %s to pass, got code=%d nextCalled=%d body=%s", fqn, rec.Code, nextCalled, rec.Body.String())
+		}
+	}
+
 	// 4. Dangerous read-sounding and mutating methods MUST be blocked!
 	blockedCases := []struct {
 		name string
@@ -175,6 +254,16 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		{"security.ChangePassword", fnv32a("github.com/janayuv/import-manager-next/backend/services/security.Service.ChangePassword")},
 		{"supplier.Create", fnv32a("github.com/janayuv/import-manager-next/backend/services/supplier.Service.Create")},
 		{"backup.RunScheduleNow", fnv32a("github.com/janayuv/import-manager-next/backend/services/backup.Service.RunScheduleNow")},
+		{"tally.PushVoucher", fnv32a(tallyPkgPrefix + "PushVoucher")},
+		{"tally.PushBothVouchers", fnv32a(tallyPkgPrefix + "PushBothVouchers")},
+		{"tally.RunSafetyCheck", fnv32a(tallyPkgPrefix + "RunSafetyCheck")},
+		{"tally.TestConnection", fnv32a(tallyPkgPrefix + "TestConnection")},
+		{"tally.VerifyPushStatus", fnv32a(tallyPkgPrefix + "VerifyPushStatus")},
+		{"tally.SyncFromTally", fnv32a(tallyPkgPrefix + "SyncFromTally")},
+		{"tally.ExportVoucherXML", fnv32a(tallyPkgPrefix + "ExportVoucherXML")},
+		{"tally.ResetPushLock", fnv32a(tallyPkgPrefix + "ResetPushLock")},
+		{"tally.SaveSettings", fnv32a(tallyPkgPrefix + "SaveSettings")},
+		{"tally.SaveMappings", fnv32a(tallyPkgPrefix + "SaveMappings")},
 	}
 	for _, tc := range blockedCases {
 		rec := sendCall(map[string]any{
@@ -192,7 +281,7 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 			t.Fatalf("%s: expected READ_ONLY_GUARD message, got %s", tc.name, rec.Body.String())
 		}
 	}
-	if nextCalled != 7 {
+	if nextCalled != 7+len(tallyAllowed) {
 		t.Fatalf("expected no blocked calls to reach next handler, got nextCalled=%d", nextCalled)
 	}
 

@@ -232,6 +232,15 @@ var readOnlyAllowedMethods = map[string]bool{
 	"github.com/janayuv/import-manager-next/backend/services/supplier.Service.GetHistory":     true,
 	"github.com/janayuv/import-manager-next/backend/services/supplier.Service.List":           true,
 
+	// Tally ControlService (local read-only queries; live Tally HTTP & mutations excluded)
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetCachedMasters":        true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetMappings":             true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetSettings":             true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.IsPushInProgress":        true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListEligibleShipments":   true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListPushLogs":            true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewShipmentVouchers": true,
+
 	// Updater Service (CheckForUpdate excluded: contacts GitHub API)
 	"github.com/janayuv/import-manager-next/backend/services/updater.Service.GetCurrentVersion": true,
 

@@ -3,10 +3,12 @@ import { toast } from 'sonner';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { registerSessionCleanupCallback } from '@/lib/session-cleanup';
 import { companyService } from '@/services/company-service';
+import { tallyService } from '@/services/tally-service';
 import type { Company, CreateCompanyInput, UpdateCompanyInput } from '@/types/company';
 
 interface CompanyContextValue {
   loading: boolean;
+  isSwitching: boolean;
   currentCompany: Company | null;
   companies: Company[];
   switchCompany: (companyID: string) => Promise<void>;
@@ -24,6 +26,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const sessionUserId = auth?.session?.userId ?? null;
   const [loading, setLoading] = React.useState(true);
   const [switching, setSwitching] = React.useState(false);
+  const [waitingForTallyPush, setWaitingForTallyPush] = React.useState(false);
   const [currentCompany, setCurrentCompany] = React.useState<Company | null>(null);
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const fetchGenRef = React.useRef(0);
@@ -146,9 +149,34 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     [refreshCompanies],
   );
 
+  React.useEffect(() => {
+    if (!switching) {
+      setWaitingForTallyPush(false);
+      return;
+    }
+    let active = true;
+    const checkPush = () => {
+      void tallyService
+        .isPushInProgress()
+        .then((busy) => {
+          if (active) setWaitingForTallyPush(Boolean(busy));
+        })
+        .catch(() => {
+          if (active) setWaitingForTallyPush(false);
+        });
+    };
+    checkPush();
+    const timer = window.setInterval(checkPush, 500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [switching]);
+
   const value = React.useMemo<CompanyContextValue>(
     () => ({
       loading,
+      isSwitching: switching,
       currentCompany,
       companies,
       switchCompany,
@@ -159,6 +187,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       loading,
+      switching,
       currentCompany,
       companies,
       switchCompany,
@@ -174,8 +203,14 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       <div className="flex min-h-screen w-full flex-col items-center justify-center bg-background p-6 text-foreground">
         <div className="flex flex-col items-center gap-3">
           <div className="h-8 w-8 animate-spin rounded-full border-3 border-primary border-t-transparent" />
-          <h2 className="text-base font-semibold">Switching Corporate Database...</h2>
-          <p className="text-xs text-muted-foreground">Flushing WAL buffers and mounting isolated company storage</p>
+          <h2 className="text-base font-semibold">
+            {waitingForTallyPush ? 'Waiting for Tally push to finish' : 'Switching Corporate Database...'}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {waitingForTallyPush
+              ? 'An active Tally voucher push is completing before switching company databases.'
+              : 'Flushing WAL buffers and mounting isolated company storage'}
+          </p>
         </div>
       </div>
     );
@@ -186,6 +221,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
 const defaultCompanyContext: CompanyContextValue = {
   loading: false,
+  isSwitching: false,
   currentCompany: {
     id: 'comp_default',
     name: 'Primary Company',

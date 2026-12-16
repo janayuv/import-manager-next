@@ -486,3 +486,53 @@ func TestBOEDetailDeleteProtectionForShipmentAndAttachments(t *testing.T) {
 		t.Fatalf("expected wizard workflow and activities to cascade delete, got wf=%d act=%d", wfCnt, actCnt)
 	}
 }
+
+func TestTallyForeignKeyDependencyChecks(t *testing.T) {
+	rt := setupTestRuntime(t)
+	db := rt.DB.DB()
+
+	if _, err := db.Exec(`INSERT INTO suppliers (id, supplier_name, country, email, phone, is_active) VALUES ('SUP-TLY-1', 'Tally Sup', 'JP', 'tally@sup.jp', '+811234', 1)`); err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		VALUES ('SHP-TLY-1', 'SUP-TLY-1', 'INV-TLY-1', '2026-11-22', 'Parts', 500, 'USD', 'FOB')`); err != nil {
+		t.Fatalf("insert shipment: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO tally_supplier_mappings (id, supplier_id, tally_ledger_name, updated_at, updated_by)
+		VALUES ('TSM-1', 'SUP-TLY-1', 'Tally Sup', '2026-12-16T10:00:00Z', 'admin')`); err != nil {
+		t.Fatalf("insert tally_supplier_mappings: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO tally_voucher_logs (
+		id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+		primary_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at
+	) VALUES (
+		'TVL-1', 'SHP-TLY-1', 'INVOICE', 'Purchase', '2026-11-22', 45000,
+		'INV-TLY-1/22.11.26', 'Being goods imported', 'IMPMGR-test-TVL-1',
+		'XML_EXPORTED', '<ENVELOPE/>', 'admin', '2026-12-16T10:00:00Z'
+	)`); err != nil {
+		t.Fatalf("insert tally_voucher_logs: %v", err)
+	}
+
+	shpDep, err := integrity.CheckDependencies(t.Context(), db, "shipments", "SHP-TLY-1", false)
+	if err != nil || shpDep == nil || !strings.HasPrefix(shpDep.Message, "DEPENDENCY:") {
+		t.Fatalf("expected DEPENDENCY violation for shipment with tally_voucher_logs, got dep=%+v err=%v", shpDep, err)
+	}
+	if len(shpDep.Dependencies) != 1 || shpDep.Dependencies[0].ChildTable != "tally_voucher_logs" {
+		t.Fatalf("expected tally_voucher_logs dependency, got %+v", shpDep.Dependencies)
+	}
+
+	supDep, err := integrity.CheckDependencies(t.Context(), db, "suppliers", "SUP-TLY-1", false)
+	if err != nil || supDep == nil || !strings.HasPrefix(supDep.Message, "DEPENDENCY:") {
+		t.Fatalf("expected DEPENDENCY violation for supplier with tally_supplier_mappings, got dep=%+v err=%v", supDep, err)
+	}
+	foundMapping := false
+	for _, d := range supDep.Dependencies {
+		if d.ChildTable == "tally_supplier_mappings" && d.ForeignKey == "supplier_id" {
+			foundMapping = true
+			break
+		}
+	}
+	if !foundMapping {
+		t.Fatalf("expected tally_supplier_mappings dependency on supplier, got %+v", supDep.Dependencies)
+	}
+}
