@@ -497,9 +497,7 @@ export function TallyMappingPage() {
           readTimeoutSec: settingsForm.readTimeoutSec,
           tallyCompanyName: settingsForm.tallyCompanyName,
           tallyCompanyGuid: settingsForm.tallyCompanyGuid,
-          livePushEnabled: isAdmin
-            ? settingsForm.livePushEnabled
-            : savedSettings.livePushEnabled,
+          livePushEnabled: savedSettings.livePushEnabled,
         });
         const normalized = settingsToInput(saved);
         setSavedSettings(normalized);
@@ -509,7 +507,6 @@ export function TallyMappingPage() {
           readTimeoutSec: normalized.readTimeoutSec,
           tallyCompanyName: normalized.tallyCompanyName,
           tallyCompanyGuid: normalized.tallyCompanyGuid,
-          livePushEnabled: normalized.livePushEnabled,
         }));
       }
       const syncRes = await tallyService.syncFromTally();

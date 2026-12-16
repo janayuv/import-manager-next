@@ -15,6 +15,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
+	"github.com/janayuv/import-manager-next/backend/services/tally"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -112,7 +113,7 @@ func run() int {
 		application.NewService(rt.Workflow),
 		application.NewService(rt.Updater),
 		application.NewService(rt.Company),
-		application.NewService(rt.Tally),
+		application.NewService(tally.NewControlService(rt.Tally)),
 		application.NewService(mobile_sync.NewControlService(rt.MobileSync)),
 		application.NewService(rt.HealthService),
 	}

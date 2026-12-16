@@ -363,6 +363,34 @@ describe('TallyMappingPage', () => {
     expect(tallyService.syncFromTally).not.toHaveBeenCalled();
   });
 
+  it('does not persist an unsaved livePushEnabled toggle when clicking Test & Sync from Tally', async () => {
+    renderPage();
+
+    const liveToggle = await screen.findByRole('switch', { name: /Enable Live Push \(Phase 1b\)/i });
+    expect(liveToggle).not.toBeChecked();
+
+    // Admin toggles Enable Live Push in draft WITHOUT clicking Save Settings
+    fireEvent.click(liveToggle);
+    expect(liveToggle).toBeChecked();
+
+    // Also modify serverUrl so handleTestAndSync triggers auto-persist of connection fields
+    const serverUrlInput = screen.getByLabelText(/Tally Server URL/i);
+    fireEvent.change(serverUrlInput, { target: { value: 'http://192.168.1.75:9000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Test & Sync from Tally/i }));
+
+    await waitFor(() => {
+      expect(tallyService.syncFromTally).toHaveBeenCalledTimes(1);
+    });
+
+    expect(tallyService.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverUrl: 'http://192.168.1.75:9000',
+        livePushEnabled: false,
+      }),
+    );
+  });
+
   it('displays bill-wise warning badges when mapped Supplier or Customs Duty Advance has isBillwiseOn === false (with no manual override toggle) and warns on Manual voucher numbering', async () => {
     renderPage();
 

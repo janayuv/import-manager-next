@@ -1,4 +1,4 @@
-import * as RawTallyBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/tally/service.js';
+import * as RawTallyBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/tally/controlservice.js';
 import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   TallyCachedMasters,

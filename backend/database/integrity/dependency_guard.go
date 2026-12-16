@@ -21,6 +21,7 @@ var ParentChildRegistry = map[string][]ChildRelation{
 	"suppliers": {
 		{ChildTable: "shipments", FKColumn: "supplier_id"},
 		{ChildTable: "items", FKColumn: "supplier_id"},
+		{ChildTable: "tally_supplier_mappings", FKColumn: "supplier_id"},
 	},
 	"items": {
 		{ChildTable: "invoice_line_items", FKColumn: "item_id"},
@@ -32,6 +33,7 @@ var ParentChildRegistry = map[string][]ChildRelation{
 		{ChildTable: "shipment_containers", FKColumn: "shipment_id"},
 		{ChildTable: "expense_invoices", FKColumn: "shipment_id"},
 		{ChildTable: "expenses", FKColumn: "shipment_id"},
+		{ChildTable: "tally_voucher_logs", FKColumn: "shipment_id"},
 	},
 	"invoices": {
 		{ChildTable: "invoice_line_items", FKColumn: "invoice_id"},

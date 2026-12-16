@@ -748,6 +748,7 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 		deliveryDate string
 	}
 	var baseRows []shipRow
+	shipmentIDs := make([]string, 0)
 	for rows.Next() {
 		var sr shipRow
 		if scanErr := rows.Scan(
@@ -759,17 +760,68 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			return nil, fmt.Errorf("scan tally queue shipment: %w", scanErr)
 		}
 		baseRows = append(baseRows, sr)
+		shipmentIDs = append(shipmentIDs, sr.sh.ID)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(baseRows) == 0 {
+		return []models.TallyPushQueueRow{}, nil
+	}
+
+	calcsByShipment, err := batchLoadLatestBOECalculations(db, shipmentIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	ctxByShipment := make(map[string]models.BOECalculationContext, len(baseRows))
+	boeIDSet := make(map[string]struct{}, len(baseRows))
+	boeIDs := make([]string, 0, len(baseRows))
+	for _, sr := range baseRows {
+		ctx := newBaseBOECalculationContext(sr.sh)
+		if calc, ok := calcsByShipment[sr.sh.ID]; ok {
+			applySavedCalcRow(&ctx, sr.sh, calc)
+		}
+		ctxByShipment[sr.sh.ID] = ctx
+
+		targetBOEID := strings.TrimSpace(sr.sh.BOEID)
+		if targetBOEID == "" {
+			targetBOEID = strings.TrimSpace(ctx.Params.BOEID)
+		}
+		if targetBOEID != "" {
+			if _, seen := boeIDSet[targetBOEID]; !seen {
+				boeIDSet[targetBOEID] = struct{}{}
+				boeIDs = append(boeIDs, targetBOEID)
+			}
+		}
+	}
+
+	boeByID, err := batchLoadBOEDetails(db, boeIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	displayLogs, err := batchLoadRankedTallyLogs(db, shipmentIDs, false)
+	if err != nil {
+		return nil, err
+	}
+	baselineLogs, err := batchLoadRankedTallyLogs(db, shipmentIDs, true)
+	if err != nil {
 		return nil, err
 	}
 
 	out := make([]models.TallyPushQueueRow, 0, len(baseRows))
 	for _, sr := range baseRows {
-		ctx, boe, loadErr := loadSavedShipmentCalcAndBOE(db, sr.sh)
-		if loadErr != nil {
-			return nil, loadErr
+		ctx := ctxByShipment[sr.sh.ID]
+		targetBOEID := strings.TrimSpace(sr.sh.BOEID)
+		if targetBOEID == "" {
+			targetBOEID = strings.TrimSpace(ctx.Params.BOEID)
 		}
+		var boe *models.BOEDetail
+		if targetBOEID != "" {
+			boe = boeByID[targetBOEID]
+		}
+
 		eligible, badge := EvaluateEligibility(ctx, boe)
 
 		row := models.TallyPushQueueRow{
@@ -803,32 +855,32 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			row.CustomsDutyTotalINR = currentInputs.GrandTotalINR
 		}
 
-		invLog, err := findDisplayLogForKind(db, sr.sh.ID, EntryKindInvoice)
-		if err != nil {
-			return nil, err
-		}
-		if invLog != nil {
+		if invLog, ok := displayLogs[shipmentKindKey{shipmentID: sr.sh.ID, entryKind: EntryKindInvoice}]; ok {
 			row.InvoiceStatus = invLog.Status
 			row.InvoiceVoucherNumber = invLog.TallyVoucherNumber
 			row.InvoiceLogID = invLog.ID
 		}
-
-		boeLog, err := findDisplayLogForKind(db, sr.sh.ID, EntryKindBOE)
-		if err != nil {
-			return nil, err
-		}
-		if boeLog != nil {
+		if boeLog, ok := displayLogs[shipmentKindKey{shipmentID: sr.sh.ID, entryKind: EntryKindBOE}]; ok {
 			row.BOEStatus = boeLog.Status
 			row.BOEVoucherNumber = boeLog.TallyVoucherNumber
 			row.BOELogID = boeLog.ID
 		}
 
-		if invChanged, invDiffs := evaluateKindDrift(db, sr.sh.ID, EntryKindInvoice, ctx, boe, currentInputs, currentHash, hasInputs); invChanged {
+		var invBaseline *models.TallyVoucherLog
+		if l, ok := baselineLogs[shipmentKindKey{shipmentID: sr.sh.ID, entryKind: EntryKindInvoice}]; ok {
+			invBaseline = &l
+		}
+		if invChanged, invDiffs := evaluateKindDriftFromLog(EntryKindInvoice, invBaseline, ctx, boe, currentInputs, currentHash, hasInputs); invChanged {
 			row.InvoiceChangedAfterPush = true
 			row.ChangedAfterPush = true
 			row.DriftDiffs = append(row.DriftDiffs, invDiffs...)
 		}
-		if boeChanged, boeDiffs := evaluateKindDrift(db, sr.sh.ID, EntryKindBOE, ctx, boe, currentInputs, currentHash, hasInputs); boeChanged {
+
+		var boeBaseline *models.TallyVoucherLog
+		if l, ok := baselineLogs[shipmentKindKey{shipmentID: sr.sh.ID, entryKind: EntryKindBOE}]; ok {
+			boeBaseline = &l
+		}
+		if boeChanged, boeDiffs := evaluateKindDriftFromLog(EntryKindBOE, boeBaseline, ctx, boe, currentInputs, currentHash, hasInputs); boeChanged {
 			row.BOEChangedAfterPush = true
 			row.ChangedAfterPush = true
 			row.DriftDiffs = append(row.DriftDiffs, boeDiffs...)
@@ -1870,8 +1922,33 @@ func buildMapperInputForShipment(
 	}, nil
 }
 
-func loadSavedShipmentCalcAndBOE(db *sql.DB, sh models.Shipment) (models.BOECalculationContext, *models.BOEDetail, error) {
-	ctx := models.BOECalculationContext{
+type savedBOECalcRow struct {
+	calcID   string
+	boeID    string
+	status   string
+	formJSON string
+	itemJSON string
+	resJSON  string
+}
+
+type shipmentKindKey struct {
+	shipmentID string
+	entryKind  string
+}
+
+const batchQueryChunkSize = 500
+
+func inPlaceholders(items []string) (string, []any) {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(items)), ",")
+	args := make([]any, len(items))
+	for i, id := range items {
+		args[i] = id
+	}
+	return placeholders, args
+}
+
+func newBaseBOECalculationContext(sh models.Shipment) models.BOECalculationContext {
+	return models.BOECalculationContext{
 		Shipment: sh,
 		Params: models.BOECalcParams{
 			ShipmentID: sh.ID,
@@ -1879,32 +1956,169 @@ func loadSavedShipmentCalcAndBOE(db *sql.DB, sh models.Shipment) (models.BOECalc
 			Status:     "Awaiting BOE Data",
 		},
 	}
+}
 
-	var calcID, boeID, status, formJSON, itemJSON, resJSON string
+func applySavedCalcRow(ctx *models.BOECalculationContext, sh models.Shipment, calc savedBOECalcRow) {
+	var params models.BOECalcParams
+	var result models.BOECalculationResult
+	if json.Unmarshal([]byte(calc.formJSON), &params) == nil && json.Unmarshal([]byte(calc.resJSON), &result) == nil {
+		params.ID = calc.calcID
+		if sh.BOEID != "" {
+			params.BOEID = sh.BOEID
+		} else {
+			params.BOEID = calc.boeID
+		}
+		params.Status = calc.status
+		if len(params.LineItems) == 0 {
+			_ = json.Unmarshal([]byte(calc.itemJSON), &params.LineItems)
+		}
+		ctx.Params = params
+		ctx.Result = result
+		ctx.HasSaved = true
+	}
+}
+
+func batchLoadLatestBOECalculations(db *sql.DB, shipmentIDs []string) (map[string]savedBOECalcRow, error) {
+	out := make(map[string]savedBOECalcRow, len(shipmentIDs))
+	for start := 0; start < len(shipmentIDs); start += batchQueryChunkSize {
+		end := min(start+batchQueryChunkSize, len(shipmentIDs))
+		chunk := shipmentIDs[start:end]
+		placeholders, args := inPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT shipment_id, id, COALESCE(boe_id,''), status, form_values_json, item_inputs_json, calculation_result_json
+			FROM (
+				SELECT shipment_id, id, boe_id, status, form_values_json, item_inputs_json, calculation_result_json,
+				       ROW_NUMBER() OVER (PARTITION BY shipment_id ORDER BY created_at DESC, rowid DESC) AS rn
+				FROM boe_calculations
+				WHERE deleted_at IS NULL AND shipment_id IN (%s)
+			)
+			WHERE rn = 1`, placeholders)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("batch load boe_calculations: %w", err)
+		}
+		for rows.Next() {
+			var sid string
+			var calc savedBOECalcRow
+			if scanErr := rows.Scan(&sid, &calc.calcID, &calc.boeID, &calc.status, &calc.formJSON, &calc.itemJSON, &calc.resJSON); scanErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan batch boe_calculations: %w", scanErr)
+			}
+			out[sid] = calc
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchLoadBOEDetails(db *sql.DB, boeIDs []string) (map[string]*models.BOEDetail, error) {
+	out := make(map[string]*models.BOEDetail, len(boeIDs))
+	for start := 0; start < len(boeIDs); start += batchQueryChunkSize {
+		end := min(start+batchQueryChunkSize, len(boeIDs))
+		chunk := boeIDs[start:end]
+		placeholders, args := inPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT id, be_number, be_date, location, total_assessment_value, duty_amount,
+			       COALESCE(payment_date,''), COALESCE(duty_paid,0), COALESCE(challan_number,''),
+			       COALESCE(ref_id,''), COALESCE(transaction_id,''),
+			       COALESCE(boe_stage,'FIRST_COPY'), COALESCE(first_copy_date,''),
+			       COALESCE(final_copy_date,''), COALESCE(ooc_date,'')
+			FROM boe_details
+			WHERE deleted_at IS NULL AND id IN (%s)`, placeholders)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("batch load boe_details: %w", err)
+		}
+		for rows.Next() {
+			var b models.BOEDetail
+			if scanErr := rows.Scan(
+				&b.ID, &b.BENumber, &b.BEDate, &b.Location, &b.TotalAssessmentValue, &b.DutyAmount,
+				&b.PaymentDate, &b.DutyPaid, &b.ChallanNumber, &b.RefID, &b.TransactionID,
+				&b.BOEStage, &b.FirstCopyDate, &b.FinalCopyDate, &b.OOCDate,
+			); scanErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan batch boe_details: %w", scanErr)
+			}
+			out[b.ID] = &b
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func batchLoadRankedTallyLogs(db *sql.DB, shipmentIDs []string, baselineOnly bool) (map[shipmentKindKey]models.TallyVoucherLog, error) {
+	out := make(map[shipmentKindKey]models.TallyVoucherLog, len(shipmentIDs)*2)
+	const summaryLogColumns = `
+		id, shipment_id, boe_id, boe_calc_id, entry_kind, voucher_type, voucher_date,
+		total_amount_inr, primary_ref_no, boe_ref_no, ref_type, narration, remote_id,
+		status, tally_master_id, tally_voucher_number, tally_company_guid, altered_count,
+		source_hash, source_snapshot_json, '' AS request_xml, '' AS response_xml, error_message,
+		pushed_by, pushed_at, reset_reason, reset_by, reset_at`
+
+	orderExpr := "CASE WHEN status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT') THEN 0 WHEN status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC, pushed_at DESC, rowid DESC"
+	statusFilter := ""
+	if baselineOnly {
+		orderExpr = "CASE WHEN status = 'PUSHED' THEN 0 ELSE 1 END ASC, pushed_at DESC, rowid DESC"
+		statusFilter = " AND status IN ('PUSHED', 'XML_EXPORTED')"
+	}
+
+	for start := 0; start < len(shipmentIDs); start += batchQueryChunkSize {
+		end := min(start+batchQueryChunkSize, len(shipmentIDs))
+		chunk := shipmentIDs[start:end]
+		placeholders, args := inPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT %s
+			FROM (
+				SELECT %s,
+				       ROW_NUMBER() OVER (
+				           PARTITION BY shipment_id, entry_kind
+				           ORDER BY %s
+				       ) AS rn
+				FROM tally_voucher_logs
+				WHERE shipment_id IN (%s)%s
+			)
+			WHERE rn = 1`, summaryLogColumns, summaryLogColumns, orderExpr, placeholders, statusFilter)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("batch load tally_voucher_logs: %w", err)
+		}
+		for rows.Next() {
+			l, scanErr := scanTallyLog(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan batch tally_voucher_logs: %w", scanErr)
+			}
+			out[shipmentKindKey{shipmentID: l.ShipmentID, entryKind: l.EntryKind}] = l
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func loadSavedShipmentCalcAndBOE(db *sql.DB, sh models.Shipment) (models.BOECalculationContext, *models.BOEDetail, error) {
+	ctx := newBaseBOECalculationContext(sh)
+
+	var calc savedBOECalcRow
 	err := db.QueryRow(`
 		SELECT id, COALESCE(boe_id,''), status, form_values_json, item_inputs_json, calculation_result_json
 		FROM boe_calculations
 		WHERE shipment_id = ? AND deleted_at IS NULL
-		ORDER BY created_at DESC LIMIT 1`, sh.ID,
-	).Scan(&calcID, &boeID, &status, &formJSON, &itemJSON, &resJSON)
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, sh.ID,
+	).Scan(&calc.calcID, &calc.boeID, &calc.status, &calc.formJSON, &calc.itemJSON, &calc.resJSON)
 	if err == nil {
-		var params models.BOECalcParams
-		var result models.BOECalculationResult
-		if json.Unmarshal([]byte(formJSON), &params) == nil && json.Unmarshal([]byte(resJSON), &result) == nil {
-			params.ID = calcID
-			if sh.BOEID != "" {
-				params.BOEID = sh.BOEID
-			} else {
-				params.BOEID = boeID
-			}
-			params.Status = status
-			if len(params.LineItems) == 0 {
-				_ = json.Unmarshal([]byte(itemJSON), &params.LineItems)
-			}
-			ctx.Params = params
-			ctx.Result = result
-			ctx.HasSaved = true
-		}
+		applySavedCalcRow(&ctx, sh, calc)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return models.BOECalculationContext{}, nil, fmt.Errorf("load boe_calculations for shipment %q: %w", sh.ID, err)
 	}
@@ -2212,42 +2426,6 @@ func updateLogOutcomeTx(
 	})
 }
 
-func findDisplayLogForKind(db *sql.DB, shipmentID, entryKind string) (*models.TallyVoucherLog, error) {
-	// Prefer active lock status first, else latest log row.
-	row := db.QueryRow(`
-		SELECT `+tallyLogColumns+`
-		FROM tally_voucher_logs
-		WHERE shipment_id = ? AND entry_kind = ?
-		ORDER BY CASE WHEN status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT') THEN 0 WHEN status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC,
-		         pushed_at DESC, rowid DESC
-		LIMIT 1`, shipmentID, entryKind)
-	l, err := scanTallyLog(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &l, nil
-}
-
-func findDriftBaselineLog(db *sql.DB, shipmentID, entryKind string) (*models.TallyVoucherLog, error) {
-	row := db.QueryRow(`
-		SELECT `+tallyLogColumns+`
-		FROM tally_voucher_logs
-		WHERE shipment_id = ? AND entry_kind = ? AND status IN ('PUSHED', 'XML_EXPORTED')
-		ORDER BY CASE WHEN status = 'PUSHED' THEN 0 ELSE 1 END ASC, pushed_at DESC, rowid DESC
-		LIMIT 1`, shipmentID, entryKind)
-	l, err := scanTallyLog(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &l, nil
-}
-
 type sqlRowQueryer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
@@ -2274,17 +2452,16 @@ func checkConflictingActivePushLock(q sqlRowQueryer, shipmentID, entryKind, excl
 	return nil
 }
 
-func evaluateKindDrift(
-	db *sql.DB,
-	shipmentID, entryKind string,
+func evaluateKindDriftFromLog(
+	entryKind string,
+	diffLog *models.TallyVoucherLog,
 	ctx models.BOECalculationContext,
 	boe *models.BOEDetail,
 	currentInputs VoucherSourceInputs,
 	currentHash string,
 	hasInputs bool,
 ) (bool, []models.TallyDriftDiff) {
-	diffLog, err := findDriftBaselineLog(db, shipmentID, entryKind)
-	if err != nil || diffLog == nil || diffLog.SourceHash == "" {
+	if diffLog == nil || diffLog.SourceHash == "" {
 		return false, nil
 	}
 	if hasInputs {
