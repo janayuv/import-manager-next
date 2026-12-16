@@ -25,6 +25,9 @@ func TestFullBootstrapAndShutdownWithSQLCipher(t *testing.T) {
 	if rt.ShipmentWizard == nil {
 		t.Fatalf("expected rt.ShipmentWizard to be initialized")
 	}
+	if rt.Tally == nil {
+		t.Fatalf("expected rt.Tally to be initialized")
+	}
 	if !rt.Integrity.IntegrityOK || rt.Integrity.ForeignKeyErrors != 0 {
 		t.Fatalf("unexpected integrity report: %+v", rt.Integrity)
 	}

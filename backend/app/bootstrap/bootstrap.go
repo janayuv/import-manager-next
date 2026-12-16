@@ -50,6 +50,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/shipment"
 	"github.com/janayuv/import-manager-next/backend/services/shipment_wizard"
 	"github.com/janayuv/import-manager-next/backend/services/supplier"
+	"github.com/janayuv/import-manager-next/backend/services/tally"
 	"github.com/janayuv/import-manager-next/backend/services/updater"
 	"github.com/janayuv/import-manager-next/backend/services/workflow"
 )
@@ -96,6 +97,7 @@ type Runtime struct {
 	MemoryMgr          *memory.Manager
 	Memory             *memService.Service
 	Company            *company.Service
+	Tally              *tally.Service
 	MobileSync         *mobile_sync.Service
 	HealthService      *health.Service
 	AI                 *ai.Service
@@ -300,6 +302,14 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	}
 	rt.Company = companySvc
 
+	tallySvc := tally.NewService(dbMgr.DB(), boeEntrySvc, securitySvc, auditSvc, companySvc.GetActiveID)
+	if !cfg.ReadOnlyGuard {
+		if recErr := tallySvc.RecoverInterruptedPushes(); recErr != nil {
+			logger.Warn("tally: failed to recover interrupted pushes on startup", "error", recErr)
+		}
+	}
+	rt.Tally = tallySvc
+
 	gmailAgentSvc := gmail_agent.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, companySvc.GetActiveID(), dbKey)
 	gmailAgentSvc.SetAIExtractor(aiSvc)
 	gmailAgentSvc.SetScheduledAIExtractor(ai.NewSystemLogisticsExtractor(aiSvc))
@@ -382,23 +392,26 @@ func (r *Runtime) SwitchDatabase(targetPath string, compID string) (*sql.DB, err
 	oldDB := r.DB
 	r.DB = newMgr
 	r.Config.Paths.DatabasePath = targetPath
-	if oldDB != nil {
-		_ = oldDB.Close()
-	}
 
 	r.RebindServices(newMgr.DB(), newMgr, targetPath)
 
 	if r.Company != nil {
 		r.Company.SetActiveDB(newMgr.DB())
 	}
-	if r.GmailAgent != nil {
-		activeCompID := strings.TrimSpace(compID)
-		if activeCompID == "" && r.Company != nil {
-			if activeComp, cErr := r.Company.GetActiveCompany(); cErr == nil {
-				activeCompID = activeComp.ID
-			}
+	activeCompID := strings.TrimSpace(compID)
+	if activeCompID == "" && r.Company != nil {
+		if activeComp, cErr := r.Company.GetActiveCompany(); cErr == nil {
+			activeCompID = activeComp.ID
 		}
+	}
+	if r.GmailAgent != nil {
 		r.GmailAgent.SetDB(newMgr.DB(), activeCompID)
+	}
+	if r.Tally != nil {
+		r.Tally.SetDB(newMgr.DB(), activeCompID)
+	}
+	if oldDB != nil {
+		_ = oldDB.Close()
 	}
 
 	if h, hErr := newMgr.Health(); hErr == nil {

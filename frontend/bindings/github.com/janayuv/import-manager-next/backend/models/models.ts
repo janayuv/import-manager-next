@@ -18345,6 +18345,1624 @@ export class SupplierPageRequest {
 }
 
 /**
+ * TallyCachedMasters bundles cached Tally ledgers and voucher types for dropdowns and validation.
+ */
+export class TallyCachedMasters {
+    "ledgers": TallyLedger[];
+    "voucherTypes": TallyVoucherType[];
+    "lastSyncedAt": string;
+
+    /** Creates a new TallyCachedMasters instance. */
+    constructor($$source: Partial<TallyCachedMasters> = {}) {
+        if (!("ledgers" in $$source)) {
+            this["ledgers"] = [];
+        }
+        if (!("voucherTypes" in $$source)) {
+            this["voucherTypes"] = [];
+        }
+        if (!("lastSyncedAt" in $$source)) {
+            this["lastSyncedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyCachedMasters instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyCachedMasters {
+        const $$createField0_0 = $$createType235;
+        const $$createField1_0 = $$createType237;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("ledgers" in $$parsedSource) {
+            $$parsedSource["ledgers"] = $$createField0_0($$parsedSource["ledgers"]);
+        }
+        if ("voucherTypes" in $$parsedSource) {
+            $$parsedSource["voucherTypes"] = $$createField1_0($$parsedSource["voucherTypes"]);
+        }
+        return new TallyCachedMasters($$parsedSource as Partial<TallyCachedMasters>);
+    }
+}
+
+/**
+ * TallyCategoryMapping maps a shipment goods category to a Tally purchase ledger name.
+ */
+export class TallyCategoryMapping {
+    "id": string;
+    "goodsCategory": string;
+    "tallyPurchaseLedger": string;
+    "updatedAt": string;
+    "updatedBy": string;
+
+    /** Creates a new TallyCategoryMapping instance. */
+    constructor($$source: Partial<TallyCategoryMapping> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("goodsCategory" in $$source)) {
+            this["goodsCategory"] = "";
+        }
+        if (!("tallyPurchaseLedger" in $$source)) {
+            this["tallyPurchaseLedger"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+        if (!("updatedBy" in $$source)) {
+            this["updatedBy"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyCategoryMapping instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyCategoryMapping {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyCategoryMapping($$parsedSource as Partial<TallyCategoryMapping>);
+    }
+}
+
+/**
+ * TallyCategoryMappingInput carries a goods-category-to-purchase-ledger mapping entry to save.
+ */
+export class TallyCategoryMappingInput {
+    "goodsCategory": string;
+    "tallyPurchaseLedger": string;
+
+    /** Creates a new TallyCategoryMappingInput instance. */
+    constructor($$source: Partial<TallyCategoryMappingInput> = {}) {
+        if (!("goodsCategory" in $$source)) {
+            this["goodsCategory"] = "";
+        }
+        if (!("tallyPurchaseLedger" in $$source)) {
+            this["tallyPurchaseLedger"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyCategoryMappingInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyCategoryMappingInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyCategoryMappingInput($$parsedSource as Partial<TallyCategoryMappingInput>);
+    }
+}
+
+/**
+ * TallyConnectionResult reports the outcome of testing connectivity to Tally Prime XML-over-HTTP.
+ */
+export class TallyConnectionResult {
+    "connected": boolean;
+    "serverUrl": string;
+    "loadedCompanies": TallyLoadedCompany[];
+    "message": string;
+
+    /** Creates a new TallyConnectionResult instance. */
+    constructor($$source: Partial<TallyConnectionResult> = {}) {
+        if (!("connected" in $$source)) {
+            this["connected"] = false;
+        }
+        if (!("serverUrl" in $$source)) {
+            this["serverUrl"] = "";
+        }
+        if (!("loadedCompanies" in $$source)) {
+            this["loadedCompanies"] = [];
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyConnectionResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyConnectionResult {
+        const $$createField2_0 = $$createType239;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("loadedCompanies" in $$parsedSource) {
+            $$parsedSource["loadedCompanies"] = $$createField2_0($$parsedSource["loadedCompanies"]);
+        }
+        return new TallyConnectionResult($$parsedSource as Partial<TallyConnectionResult>);
+    }
+}
+
+/**
+ * TallyDriftDiff describes a single immutable source field that changed after a voucher was pushed/exported.
+ */
+export class TallyDriftDiff {
+    "entryKind": string;
+    "field": string;
+    "pushedValue": string;
+    "currentValue": string;
+
+    /** Creates a new TallyDriftDiff instance. */
+    constructor($$source: Partial<TallyDriftDiff> = {}) {
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("field" in $$source)) {
+            this["field"] = "";
+        }
+        if (!("pushedValue" in $$source)) {
+            this["pushedValue"] = "";
+        }
+        if (!("currentValue" in $$source)) {
+            this["currentValue"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyDriftDiff instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyDriftDiff {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyDriftDiff($$parsedSource as Partial<TallyDriftDiff>);
+    }
+}
+
+/**
+ * TallyLedger mirrors a cached ledger master synced read-only from Tally Prime.
+ */
+export class TallyLedger {
+    "name": string;
+    "parentGroup": string;
+    "isBillwiseOn": boolean;
+    "syncedAt": string;
+
+    /** Creates a new TallyLedger instance. */
+    constructor($$source: Partial<TallyLedger> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("parentGroup" in $$source)) {
+            this["parentGroup"] = "";
+        }
+        if (!("isBillwiseOn" in $$source)) {
+            this["isBillwiseOn"] = false;
+        }
+        if (!("syncedAt" in $$source)) {
+            this["syncedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyLedger instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyLedger {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyLedger($$parsedSource as Partial<TallyLedger>);
+    }
+}
+
+/**
+ * TallyLoadedCompany represents a company currently loaded in a running Tally Prime instance.
+ */
+export class TallyLoadedCompany {
+    "name": string;
+    "guid": string;
+    "booksFrom": string;
+    "startingFrom": string;
+    "endingAt": string;
+    "companyNumber": string;
+
+    /** Creates a new TallyLoadedCompany instance. */
+    constructor($$source: Partial<TallyLoadedCompany> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("guid" in $$source)) {
+            this["guid"] = "";
+        }
+        if (!("booksFrom" in $$source)) {
+            this["booksFrom"] = "";
+        }
+        if (!("startingFrom" in $$source)) {
+            this["startingFrom"] = "";
+        }
+        if (!("endingAt" in $$source)) {
+            this["endingAt"] = "";
+        }
+        if (!("companyNumber" in $$source)) {
+            this["companyNumber"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyLoadedCompany instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyLoadedCompany {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyLoadedCompany($$parsedSource as Partial<TallyLoadedCompany>);
+    }
+}
+
+/**
+ * TallyMappingsBundle returns current supplier and goods-category mappings together.
+ */
+export class TallyMappingsBundle {
+    "supplierMappings": TallySupplierMapping[];
+    "categoryMappings": TallyCategoryMapping[];
+
+    /** Creates a new TallyMappingsBundle instance. */
+    constructor($$source: Partial<TallyMappingsBundle> = {}) {
+        if (!("supplierMappings" in $$source)) {
+            this["supplierMappings"] = [];
+        }
+        if (!("categoryMappings" in $$source)) {
+            this["categoryMappings"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyMappingsBundle instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyMappingsBundle {
+        const $$createField0_0 = $$createType241;
+        const $$createField1_0 = $$createType243;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("supplierMappings" in $$parsedSource) {
+            $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
+        }
+        if ("categoryMappings" in $$parsedSource) {
+            $$parsedSource["categoryMappings"] = $$createField1_0($$parsedSource["categoryMappings"]);
+        }
+        return new TallyMappingsBundle($$parsedSource as Partial<TallyMappingsBundle>);
+    }
+}
+
+/**
+ * TallyMappingsInput carries bulk supplier and category mappings submitted from the UI.
+ */
+export class TallyMappingsInput {
+    "supplierMappings": TallySupplierMappingInput[];
+    "categoryMappings": TallyCategoryMappingInput[];
+
+    /** Creates a new TallyMappingsInput instance. */
+    constructor($$source: Partial<TallyMappingsInput> = {}) {
+        if (!("supplierMappings" in $$source)) {
+            this["supplierMappings"] = [];
+        }
+        if (!("categoryMappings" in $$source)) {
+            this["categoryMappings"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyMappingsInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyMappingsInput {
+        const $$createField0_0 = $$createType245;
+        const $$createField1_0 = $$createType247;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("supplierMappings" in $$parsedSource) {
+            $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
+        }
+        if ("categoryMappings" in $$parsedSource) {
+            $$parsedSource["categoryMappings"] = $$createField1_0($$parsedSource["categoryMappings"]);
+        }
+        return new TallyMappingsInput($$parsedSource as Partial<TallyMappingsInput>);
+    }
+}
+
+/**
+ * TallyPushBothResult reports independent outcomes for sequential Invoice + BOE push execution.
+ */
+export class TallyPushBothResult {
+    "invoice"?: TallyPushResult | null;
+    "boe"?: TallyPushResult | null;
+    "allSucceeded": boolean;
+    "summary": string;
+
+    /** Creates a new TallyPushBothResult instance. */
+    constructor($$source: Partial<TallyPushBothResult> = {}) {
+        if (!("allSucceeded" in $$source)) {
+            this["allSucceeded"] = false;
+        }
+        if (!("summary" in $$source)) {
+            this["summary"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyPushBothResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyPushBothResult {
+        const $$createField0_0 = $$createType249;
+        const $$createField1_0 = $$createType249;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("invoice" in $$parsedSource) {
+            $$parsedSource["invoice"] = $$createField0_0($$parsedSource["invoice"]);
+        }
+        if ("boe" in $$parsedSource) {
+            $$parsedSource["boe"] = $$createField1_0($$parsedSource["boe"]);
+        }
+        return new TallyPushBothResult($$parsedSource as Partial<TallyPushBothResult>);
+    }
+}
+
+/**
+ * TallyPushQueueRow summarizes a shipment's Tally eligibility, push statuses, and drift state in the queue table.
+ */
+export class TallyPushQueueRow {
+    "shipmentId": string;
+    "boeId": string;
+    "boeCalcId": string;
+    "supplierId": string;
+    "supplierName": string;
+    "supplierShortName": string;
+    "invoiceNumber": string;
+    "invoiceDate": string;
+    "invoiceCurrency": string;
+    "invoiceValue": number;
+    "goodsCategory": string;
+    "beNumber": string;
+    "beDate": string;
+    "deliveryDate": string;
+    "invoiceAmountInr": number;
+    "customsDutyTotalInr": number;
+    "eligible": boolean;
+    "eligibilityBadge": string;
+    "ineligibleReason": string;
+    "invoiceStatus": string;
+    "invoiceVoucherNumber": string;
+    "invoiceLogId": string;
+    "boeStatus": string;
+    "boeVoucherNumber": string;
+    "boeLogId": string;
+    "changedAfterPush": boolean;
+    "invoiceChangedAfterPush": boolean;
+    "boeChangedAfterPush": boolean;
+    "driftDiffs"?: TallyDriftDiff[];
+
+    /** Creates a new TallyPushQueueRow instance. */
+    constructor($$source: Partial<TallyPushQueueRow> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("boeId" in $$source)) {
+            this["boeId"] = "";
+        }
+        if (!("boeCalcId" in $$source)) {
+            this["boeCalcId"] = "";
+        }
+        if (!("supplierId" in $$source)) {
+            this["supplierId"] = "";
+        }
+        if (!("supplierName" in $$source)) {
+            this["supplierName"] = "";
+        }
+        if (!("supplierShortName" in $$source)) {
+            this["supplierShortName"] = "";
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("invoiceDate" in $$source)) {
+            this["invoiceDate"] = "";
+        }
+        if (!("invoiceCurrency" in $$source)) {
+            this["invoiceCurrency"] = "";
+        }
+        if (!("invoiceValue" in $$source)) {
+            this["invoiceValue"] = 0;
+        }
+        if (!("goodsCategory" in $$source)) {
+            this["goodsCategory"] = "";
+        }
+        if (!("beNumber" in $$source)) {
+            this["beNumber"] = "";
+        }
+        if (!("beDate" in $$source)) {
+            this["beDate"] = "";
+        }
+        if (!("deliveryDate" in $$source)) {
+            this["deliveryDate"] = "";
+        }
+        if (!("invoiceAmountInr" in $$source)) {
+            this["invoiceAmountInr"] = 0;
+        }
+        if (!("customsDutyTotalInr" in $$source)) {
+            this["customsDutyTotalInr"] = 0;
+        }
+        if (!("eligible" in $$source)) {
+            this["eligible"] = false;
+        }
+        if (!("eligibilityBadge" in $$source)) {
+            this["eligibilityBadge"] = "";
+        }
+        if (!("ineligibleReason" in $$source)) {
+            this["ineligibleReason"] = "";
+        }
+        if (!("invoiceStatus" in $$source)) {
+            this["invoiceStatus"] = "";
+        }
+        if (!("invoiceVoucherNumber" in $$source)) {
+            this["invoiceVoucherNumber"] = "";
+        }
+        if (!("invoiceLogId" in $$source)) {
+            this["invoiceLogId"] = "";
+        }
+        if (!("boeStatus" in $$source)) {
+            this["boeStatus"] = "";
+        }
+        if (!("boeVoucherNumber" in $$source)) {
+            this["boeVoucherNumber"] = "";
+        }
+        if (!("boeLogId" in $$source)) {
+            this["boeLogId"] = "";
+        }
+        if (!("changedAfterPush" in $$source)) {
+            this["changedAfterPush"] = false;
+        }
+        if (!("invoiceChangedAfterPush" in $$source)) {
+            this["invoiceChangedAfterPush"] = false;
+        }
+        if (!("boeChangedAfterPush" in $$source)) {
+            this["boeChangedAfterPush"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyPushQueueRow instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyPushQueueRow {
+        const $$createField28_0 = $$createType251;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("driftDiffs" in $$parsedSource) {
+            $$parsedSource["driftDiffs"] = $$createField28_0($$parsedSource["driftDiffs"]);
+        }
+        return new TallyPushQueueRow($$parsedSource as Partial<TallyPushQueueRow>);
+    }
+}
+
+/**
+ * TallyPushRequest carries operator-confirmed voucher fields for safety checks, XML export, or live Tally push.
+ */
+export class TallyPushRequest {
+    "shipmentId": string;
+
+    /**
+     * "INVOICE" or "BOE"
+     */
+    "entryKind": string;
+    "voucherDate": string;
+    "primaryRefNo": string;
+    "boeRefNo": string;
+    "narration": string;
+    "expectedSourceHash"?: string;
+
+    /** Creates a new TallyPushRequest instance. */
+    constructor($$source: Partial<TallyPushRequest> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("voucherDate" in $$source)) {
+            this["voucherDate"] = "";
+        }
+        if (!("primaryRefNo" in $$source)) {
+            this["primaryRefNo"] = "";
+        }
+        if (!("boeRefNo" in $$source)) {
+            this["boeRefNo"] = "";
+        }
+        if (!("narration" in $$source)) {
+            this["narration"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyPushRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyPushRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyPushRequest($$parsedSource as Partial<TallyPushRequest>);
+    }
+}
+
+/**
+ * TallyPushResult reports the outcome of pushing (or adopting) a single voucher to Tally Prime.
+ */
+export class TallyPushResult {
+    "logId": string;
+    "entryKind": string;
+    "status": string;
+    "adopted": boolean;
+    "remoteId": string;
+    "tallyMasterId": string;
+    "tallyVoucherNumber": string;
+    "alteredCount": number;
+    "message": string;
+    "safetyReport": TallySafetyReport;
+
+    /** Creates a new TallyPushResult instance. */
+    constructor($$source: Partial<TallyPushResult> = {}) {
+        if (!("logId" in $$source)) {
+            this["logId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("adopted" in $$source)) {
+            this["adopted"] = false;
+        }
+        if (!("remoteId" in $$source)) {
+            this["remoteId"] = "";
+        }
+        if (!("tallyMasterId" in $$source)) {
+            this["tallyMasterId"] = "";
+        }
+        if (!("tallyVoucherNumber" in $$source)) {
+            this["tallyVoucherNumber"] = "";
+        }
+        if (!("alteredCount" in $$source)) {
+            this["alteredCount"] = 0;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+        if (!("safetyReport" in $$source)) {
+            this["safetyReport"] = (new TallySafetyReport());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyPushResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyPushResult {
+        const $$createField9_0 = $$createType252;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("safetyReport" in $$parsedSource) {
+            $$parsedSource["safetyReport"] = $$createField9_0($$parsedSource["safetyReport"]);
+        }
+        return new TallyPushResult($$parsedSource as Partial<TallyPushResult>);
+    }
+}
+
+/**
+ * TallySafetyCheck records the result of one pre-flight safety check.
+ */
+export class TallySafetyCheck {
+    "id": string;
+    "name": string;
+
+    /**
+     * "PASS", "WARN", "BLOCK", "SKIPPED"
+     */
+    "status": string;
+    "passed": boolean;
+    "message": string;
+    "details"?: string;
+
+    /** Creates a new TallySafetyCheck instance. */
+    constructor($$source: Partial<TallySafetyCheck> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("passed" in $$source)) {
+            this["passed"] = false;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySafetyCheck instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySafetyCheck {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallySafetyCheck($$parsedSource as Partial<TallySafetyCheck>);
+    }
+}
+
+/**
+ * TallySafetyReport aggregates all pre-flight safety checks for a voucher push or XML export.
+ */
+export class TallySafetyReport {
+    "shipmentId": string;
+    "entryKind": string;
+    "canPush": boolean;
+    "canExportXml": boolean;
+    "livePushEnabled": boolean;
+    "booksPeriodVerified": boolean;
+    "checks": TallySafetyCheck[];
+    "blockingReasons": string[];
+    "warnings": string[];
+
+    /** Creates a new TallySafetyReport instance. */
+    constructor($$source: Partial<TallySafetyReport> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("canPush" in $$source)) {
+            this["canPush"] = false;
+        }
+        if (!("canExportXml" in $$source)) {
+            this["canExportXml"] = false;
+        }
+        if (!("livePushEnabled" in $$source)) {
+            this["livePushEnabled"] = false;
+        }
+        if (!("booksPeriodVerified" in $$source)) {
+            this["booksPeriodVerified"] = false;
+        }
+        if (!("checks" in $$source)) {
+            this["checks"] = [];
+        }
+        if (!("blockingReasons" in $$source)) {
+            this["blockingReasons"] = [];
+        }
+        if (!("warnings" in $$source)) {
+            this["warnings"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySafetyReport instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySafetyReport {
+        const $$createField6_0 = $$createType254;
+        const $$createField7_0 = $$createType5;
+        const $$createField8_0 = $$createType5;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("checks" in $$parsedSource) {
+            $$parsedSource["checks"] = $$createField6_0($$parsedSource["checks"]);
+        }
+        if ("blockingReasons" in $$parsedSource) {
+            $$parsedSource["blockingReasons"] = $$createField7_0($$parsedSource["blockingReasons"]);
+        }
+        if ("warnings" in $$parsedSource) {
+            $$parsedSource["warnings"] = $$createField8_0($$parsedSource["warnings"]);
+        }
+        return new TallySafetyReport($$parsedSource as Partial<TallySafetyReport>);
+    }
+}
+
+/**
+ * TallySettings mirrors the singleton tally_settings row (id = 1) in each company's SQLCipher DB.
+ */
+export class TallySettings {
+    "id": number;
+    "serverUrl": string;
+    "tallyCompanyName": string;
+    "tallyCompanyGuid": string;
+    "tallyLockDate": string;
+    "invoiceVoucherType": string;
+    "boeVoucherType": string;
+    "defaultPurchaseLedger": string;
+    "igstLedger": string;
+    "customsDutyLedger": string;
+    "customsAdvanceLedger": string;
+    "boeRefPrefix": string;
+    "invoiceSupplierRefType": string;
+    "boeAdvanceRefType": string;
+    "readTimeoutSec": number;
+    "writeTimeoutSec": number;
+    "livePushEnabled": boolean;
+    "lastSyncedAt": string;
+    "updatedAt": string;
+    "updatedBy": string;
+
+    /** Creates a new TallySettings instance. */
+    constructor($$source: Partial<TallySettings> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = 0;
+        }
+        if (!("serverUrl" in $$source)) {
+            this["serverUrl"] = "";
+        }
+        if (!("tallyCompanyName" in $$source)) {
+            this["tallyCompanyName"] = "";
+        }
+        if (!("tallyCompanyGuid" in $$source)) {
+            this["tallyCompanyGuid"] = "";
+        }
+        if (!("tallyLockDate" in $$source)) {
+            this["tallyLockDate"] = "";
+        }
+        if (!("invoiceVoucherType" in $$source)) {
+            this["invoiceVoucherType"] = "";
+        }
+        if (!("boeVoucherType" in $$source)) {
+            this["boeVoucherType"] = "";
+        }
+        if (!("defaultPurchaseLedger" in $$source)) {
+            this["defaultPurchaseLedger"] = "";
+        }
+        if (!("igstLedger" in $$source)) {
+            this["igstLedger"] = "";
+        }
+        if (!("customsDutyLedger" in $$source)) {
+            this["customsDutyLedger"] = "";
+        }
+        if (!("customsAdvanceLedger" in $$source)) {
+            this["customsAdvanceLedger"] = "";
+        }
+        if (!("boeRefPrefix" in $$source)) {
+            this["boeRefPrefix"] = "";
+        }
+        if (!("invoiceSupplierRefType" in $$source)) {
+            this["invoiceSupplierRefType"] = "";
+        }
+        if (!("boeAdvanceRefType" in $$source)) {
+            this["boeAdvanceRefType"] = "";
+        }
+        if (!("readTimeoutSec" in $$source)) {
+            this["readTimeoutSec"] = 0;
+        }
+        if (!("writeTimeoutSec" in $$source)) {
+            this["writeTimeoutSec"] = 0;
+        }
+        if (!("livePushEnabled" in $$source)) {
+            this["livePushEnabled"] = false;
+        }
+        if (!("lastSyncedAt" in $$source)) {
+            this["lastSyncedAt"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+        if (!("updatedBy" in $$source)) {
+            this["updatedBy"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySettings instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySettings {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallySettings($$parsedSource as Partial<TallySettings>);
+    }
+}
+
+/**
+ * TallySettingsInput carries editable configuration submitted from the Tally Name Mapping page.
+ */
+export class TallySettingsInput {
+    "serverUrl": string;
+    "tallyCompanyName": string;
+    "tallyCompanyGuid": string;
+    "tallyLockDate": string;
+    "invoiceVoucherType": string;
+    "boeVoucherType": string;
+    "defaultPurchaseLedger": string;
+    "igstLedger": string;
+    "customsDutyLedger": string;
+    "customsAdvanceLedger": string;
+    "boeRefPrefix": string;
+    "invoiceSupplierRefType": string;
+    "boeAdvanceRefType": string;
+    "readTimeoutSec": number;
+    "writeTimeoutSec": number;
+    "livePushEnabled": boolean;
+
+    /** Creates a new TallySettingsInput instance. */
+    constructor($$source: Partial<TallySettingsInput> = {}) {
+        if (!("serverUrl" in $$source)) {
+            this["serverUrl"] = "";
+        }
+        if (!("tallyCompanyName" in $$source)) {
+            this["tallyCompanyName"] = "";
+        }
+        if (!("tallyCompanyGuid" in $$source)) {
+            this["tallyCompanyGuid"] = "";
+        }
+        if (!("tallyLockDate" in $$source)) {
+            this["tallyLockDate"] = "";
+        }
+        if (!("invoiceVoucherType" in $$source)) {
+            this["invoiceVoucherType"] = "";
+        }
+        if (!("boeVoucherType" in $$source)) {
+            this["boeVoucherType"] = "";
+        }
+        if (!("defaultPurchaseLedger" in $$source)) {
+            this["defaultPurchaseLedger"] = "";
+        }
+        if (!("igstLedger" in $$source)) {
+            this["igstLedger"] = "";
+        }
+        if (!("customsDutyLedger" in $$source)) {
+            this["customsDutyLedger"] = "";
+        }
+        if (!("customsAdvanceLedger" in $$source)) {
+            this["customsAdvanceLedger"] = "";
+        }
+        if (!("boeRefPrefix" in $$source)) {
+            this["boeRefPrefix"] = "";
+        }
+        if (!("invoiceSupplierRefType" in $$source)) {
+            this["invoiceSupplierRefType"] = "";
+        }
+        if (!("boeAdvanceRefType" in $$source)) {
+            this["boeAdvanceRefType"] = "";
+        }
+        if (!("readTimeoutSec" in $$source)) {
+            this["readTimeoutSec"] = 0;
+        }
+        if (!("writeTimeoutSec" in $$source)) {
+            this["writeTimeoutSec"] = 0;
+        }
+        if (!("livePushEnabled" in $$source)) {
+            this["livePushEnabled"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySettingsInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySettingsInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallySettingsInput($$parsedSource as Partial<TallySettingsInput>);
+    }
+}
+
+/**
+ * TallyShipmentPreviews bundles both Invoice Entry and BOE Entry previews alongside eligibility and active logs.
+ */
+export class TallyShipmentPreviews {
+    "shipmentId": string;
+    "eligible": boolean;
+    "ineligibleReason": string;
+    "invoice"?: TallyVoucherPreview | null;
+    "boe"?: TallyVoucherPreview | null;
+    "invoiceError"?: string;
+    "boeError"?: string;
+    "logs"?: TallyVoucherLog[];
+
+    /** Creates a new TallyShipmentPreviews instance. */
+    constructor($$source: Partial<TallyShipmentPreviews> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("eligible" in $$source)) {
+            this["eligible"] = false;
+        }
+        if (!("ineligibleReason" in $$source)) {
+            this["ineligibleReason"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyShipmentPreviews instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyShipmentPreviews {
+        const $$createField3_0 = $$createType256;
+        const $$createField4_0 = $$createType256;
+        const $$createField7_0 = $$createType258;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("invoice" in $$parsedSource) {
+            $$parsedSource["invoice"] = $$createField3_0($$parsedSource["invoice"]);
+        }
+        if ("boe" in $$parsedSource) {
+            $$parsedSource["boe"] = $$createField4_0($$parsedSource["boe"]);
+        }
+        if ("logs" in $$parsedSource) {
+            $$parsedSource["logs"] = $$createField7_0($$parsedSource["logs"]);
+        }
+        return new TallyShipmentPreviews($$parsedSource as Partial<TallyShipmentPreviews>);
+    }
+}
+
+/**
+ * TallySupplierMapping maps an Import Manager supplier to a Tally Prime ledger name.
+ */
+export class TallySupplierMapping {
+    "id": string;
+    "supplierId": string;
+    "supplierName"?: string;
+    "supplierShortName"?: string;
+    "tallyLedgerName": string;
+    "isBillwiseOn"?: boolean | null;
+    "updatedAt": string;
+    "updatedBy": string;
+
+    /** Creates a new TallySupplierMapping instance. */
+    constructor($$source: Partial<TallySupplierMapping> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("supplierId" in $$source)) {
+            this["supplierId"] = "";
+        }
+        if (!("tallyLedgerName" in $$source)) {
+            this["tallyLedgerName"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+        if (!("updatedBy" in $$source)) {
+            this["updatedBy"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySupplierMapping instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySupplierMapping {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallySupplierMapping($$parsedSource as Partial<TallySupplierMapping>);
+    }
+}
+
+/**
+ * TallySupplierMappingInput carries a supplier-to-ledger mapping entry to save.
+ */
+export class TallySupplierMappingInput {
+    "supplierId": string;
+    "tallyLedgerName": string;
+
+    /** Creates a new TallySupplierMappingInput instance. */
+    constructor($$source: Partial<TallySupplierMappingInput> = {}) {
+        if (!("supplierId" in $$source)) {
+            this["supplierId"] = "";
+        }
+        if (!("tallyLedgerName" in $$source)) {
+            this["tallyLedgerName"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySupplierMappingInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySupplierMappingInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallySupplierMappingInput($$parsedSource as Partial<TallySupplierMappingInput>);
+    }
+}
+
+/**
+ * TallySyncResult summarizes a read-only master sync from Tally Prime into SQLCipher cache tables.
+ */
+export class TallySyncResult {
+    "ledgerCount": number;
+    "voucherTypeCount": number;
+    "loadedCompanies": TallyLoadedCompany[];
+    "syncedAt": string;
+    "message": string;
+
+    /** Creates a new TallySyncResult instance. */
+    constructor($$source: Partial<TallySyncResult> = {}) {
+        if (!("ledgerCount" in $$source)) {
+            this["ledgerCount"] = 0;
+        }
+        if (!("voucherTypeCount" in $$source)) {
+            this["voucherTypeCount"] = 0;
+        }
+        if (!("loadedCompanies" in $$source)) {
+            this["loadedCompanies"] = [];
+        }
+        if (!("syncedAt" in $$source)) {
+            this["syncedAt"] = "";
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallySyncResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallySyncResult {
+        const $$createField2_0 = $$createType239;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("loadedCompanies" in $$parsedSource) {
+            $$parsedSource["loadedCompanies"] = $$createField2_0($$parsedSource["loadedCompanies"]);
+        }
+        return new TallySyncResult($$parsedSource as Partial<TallySyncResult>);
+    }
+}
+
+/**
+ * TallyVerifyResult reports the outcome of verifying an UNKNOWN or INCIDENT push against live Tally by REMOTEID.
+ */
+export class TallyVerifyResult {
+    "logId": string;
+    "remoteId": string;
+    "previousStatus": string;
+    "currentStatus": string;
+    "foundInTally": boolean;
+    "tallyMasterId": string;
+    "tallyVoucherNumber": string;
+    "message": string;
+
+    /** Creates a new TallyVerifyResult instance. */
+    constructor($$source: Partial<TallyVerifyResult> = {}) {
+        if (!("logId" in $$source)) {
+            this["logId"] = "";
+        }
+        if (!("remoteId" in $$source)) {
+            this["remoteId"] = "";
+        }
+        if (!("previousStatus" in $$source)) {
+            this["previousStatus"] = "";
+        }
+        if (!("currentStatus" in $$source)) {
+            this["currentStatus"] = "";
+        }
+        if (!("foundInTally" in $$source)) {
+            this["foundInTally"] = false;
+        }
+        if (!("tallyMasterId" in $$source)) {
+            this["tallyMasterId"] = "";
+        }
+        if (!("tallyVoucherNumber" in $$source)) {
+            this["tallyVoucherNumber"] = "";
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVerifyResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVerifyResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyVerifyResult($$parsedSource as Partial<TallyVerifyResult>);
+    }
+}
+
+/**
+ * TallyVoucherLine represents a single Dr/Cr ledger row in an Excel-style Tally voucher preview.
+ */
+export class TallyVoucherLine {
+    "ledger": string;
+    "refNo": string;
+    "refType": string;
+
+    /**
+     * "Dr" or "Cr"
+     */
+    "drCr": string;
+    "amountInr": number;
+    "amountLabel": string;
+    "omittedInXml": boolean;
+    "isBillwiseOn": boolean;
+    "isPartyLedger": boolean;
+
+    /** Creates a new TallyVoucherLine instance. */
+    constructor($$source: Partial<TallyVoucherLine> = {}) {
+        if (!("ledger" in $$source)) {
+            this["ledger"] = "";
+        }
+        if (!("refNo" in $$source)) {
+            this["refNo"] = "";
+        }
+        if (!("refType" in $$source)) {
+            this["refType"] = "";
+        }
+        if (!("drCr" in $$source)) {
+            this["drCr"] = "";
+        }
+        if (!("amountInr" in $$source)) {
+            this["amountInr"] = 0;
+        }
+        if (!("amountLabel" in $$source)) {
+            this["amountLabel"] = "";
+        }
+        if (!("omittedInXml" in $$source)) {
+            this["omittedInXml"] = false;
+        }
+        if (!("isBillwiseOn" in $$source)) {
+            this["isBillwiseOn"] = false;
+        }
+        if (!("isPartyLedger" in $$source)) {
+            this["isPartyLedger"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVoucherLine instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVoucherLine {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyVoucherLine($$parsedSource as Partial<TallyVoucherLine>);
+    }
+}
+
+/**
+ * TallyVoucherLog mirrors a row in tally_voucher_logs.
+ */
+export class TallyVoucherLog {
+    "id": string;
+    "shipmentId": string;
+    "boeId": string;
+    "boeCalcId": string;
+    "entryKind": string;
+    "voucherType": string;
+    "voucherDate": string;
+    "totalAmountInr": number;
+    "primaryRefNo": string;
+    "boeRefNo": string;
+    "refType": string;
+    "narration": string;
+    "remoteId": string;
+    "status": string;
+    "tallyMasterId": string;
+    "tallyVoucherNumber": string;
+    "tallyCompanyGuid": string;
+    "alteredCount": number;
+    "sourceHash": string;
+    "sourceSnapshotJson": string;
+    "requestXml": string;
+    "responseXml": string;
+    "errorMessage": string;
+    "pushedBy": string;
+    "pushedAt": string;
+    "resetReason": string;
+    "resetBy": string;
+    "resetAt": string;
+
+    /** Creates a new TallyVoucherLog instance. */
+    constructor($$source: Partial<TallyVoucherLog> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("boeId" in $$source)) {
+            this["boeId"] = "";
+        }
+        if (!("boeCalcId" in $$source)) {
+            this["boeCalcId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("voucherType" in $$source)) {
+            this["voucherType"] = "";
+        }
+        if (!("voucherDate" in $$source)) {
+            this["voucherDate"] = "";
+        }
+        if (!("totalAmountInr" in $$source)) {
+            this["totalAmountInr"] = 0;
+        }
+        if (!("primaryRefNo" in $$source)) {
+            this["primaryRefNo"] = "";
+        }
+        if (!("boeRefNo" in $$source)) {
+            this["boeRefNo"] = "";
+        }
+        if (!("refType" in $$source)) {
+            this["refType"] = "";
+        }
+        if (!("narration" in $$source)) {
+            this["narration"] = "";
+        }
+        if (!("remoteId" in $$source)) {
+            this["remoteId"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("tallyMasterId" in $$source)) {
+            this["tallyMasterId"] = "";
+        }
+        if (!("tallyVoucherNumber" in $$source)) {
+            this["tallyVoucherNumber"] = "";
+        }
+        if (!("tallyCompanyGuid" in $$source)) {
+            this["tallyCompanyGuid"] = "";
+        }
+        if (!("alteredCount" in $$source)) {
+            this["alteredCount"] = 0;
+        }
+        if (!("sourceHash" in $$source)) {
+            this["sourceHash"] = "";
+        }
+        if (!("sourceSnapshotJson" in $$source)) {
+            this["sourceSnapshotJson"] = "";
+        }
+        if (!("requestXml" in $$source)) {
+            this["requestXml"] = "";
+        }
+        if (!("responseXml" in $$source)) {
+            this["responseXml"] = "";
+        }
+        if (!("errorMessage" in $$source)) {
+            this["errorMessage"] = "";
+        }
+        if (!("pushedBy" in $$source)) {
+            this["pushedBy"] = "";
+        }
+        if (!("pushedAt" in $$source)) {
+            this["pushedAt"] = "";
+        }
+        if (!("resetReason" in $$source)) {
+            this["resetReason"] = "";
+        }
+        if (!("resetBy" in $$source)) {
+            this["resetBy"] = "";
+        }
+        if (!("resetAt" in $$source)) {
+            this["resetAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVoucherLog instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVoucherLog {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyVoucherLog($$parsedSource as Partial<TallyVoucherLog>);
+    }
+}
+
+/**
+ * TallyVoucherPreview represents a complete whole-INR voucher preview ready for inspection, XML export, or push.
+ */
+export class TallyVoucherPreview {
+    /**
+     * "INVOICE" or "BOE"
+     */
+    "entryKind": string;
+    "shipmentId": string;
+    "boeId": string;
+    "boeCalcId": string;
+    "voucherType": string;
+
+    /**
+     * YYYY-MM-DD or "" if MissingDeliveryDate
+     */
+    "voucherDate": string;
+    "missingDeliveryDate": boolean;
+    "primaryRefNo": string;
+    "boeRefNo": string;
+    "refType": string;
+    "partyLedgerName": string;
+    "invoiceNumber": string;
+    "invoiceDateNormalized": string;
+    "beNumber": string;
+    "beDateNormalized": string;
+    "portCode": string;
+    "totalAmountInr": number;
+    "totalDrInr": number;
+    "totalCrInr": number;
+    "narration": string;
+    "remoteId": string;
+    "sourceHash": string;
+    "sourceInputs": TallyVoucherSourceInputs;
+    "lines": TallyVoucherLine[];
+    "invoiceValueMismatchWarning"?: string;
+    "warnings"?: string[];
+
+    /** Creates a new TallyVoucherPreview instance. */
+    constructor($$source: Partial<TallyVoucherPreview> = {}) {
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("boeId" in $$source)) {
+            this["boeId"] = "";
+        }
+        if (!("boeCalcId" in $$source)) {
+            this["boeCalcId"] = "";
+        }
+        if (!("voucherType" in $$source)) {
+            this["voucherType"] = "";
+        }
+        if (!("voucherDate" in $$source)) {
+            this["voucherDate"] = "";
+        }
+        if (!("missingDeliveryDate" in $$source)) {
+            this["missingDeliveryDate"] = false;
+        }
+        if (!("primaryRefNo" in $$source)) {
+            this["primaryRefNo"] = "";
+        }
+        if (!("boeRefNo" in $$source)) {
+            this["boeRefNo"] = "";
+        }
+        if (!("refType" in $$source)) {
+            this["refType"] = "";
+        }
+        if (!("partyLedgerName" in $$source)) {
+            this["partyLedgerName"] = "";
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("invoiceDateNormalized" in $$source)) {
+            this["invoiceDateNormalized"] = "";
+        }
+        if (!("beNumber" in $$source)) {
+            this["beNumber"] = "";
+        }
+        if (!("beDateNormalized" in $$source)) {
+            this["beDateNormalized"] = "";
+        }
+        if (!("portCode" in $$source)) {
+            this["portCode"] = "";
+        }
+        if (!("totalAmountInr" in $$source)) {
+            this["totalAmountInr"] = 0;
+        }
+        if (!("totalDrInr" in $$source)) {
+            this["totalDrInr"] = 0;
+        }
+        if (!("totalCrInr" in $$source)) {
+            this["totalCrInr"] = 0;
+        }
+        if (!("narration" in $$source)) {
+            this["narration"] = "";
+        }
+        if (!("remoteId" in $$source)) {
+            this["remoteId"] = "";
+        }
+        if (!("sourceHash" in $$source)) {
+            this["sourceHash"] = "";
+        }
+        if (!("sourceInputs" in $$source)) {
+            this["sourceInputs"] = (new TallyVoucherSourceInputs());
+        }
+        if (!("lines" in $$source)) {
+            this["lines"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVoucherPreview instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVoucherPreview {
+        const $$createField22_0 = $$createType259;
+        const $$createField23_0 = $$createType261;
+        const $$createField25_0 = $$createType5;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("sourceInputs" in $$parsedSource) {
+            $$parsedSource["sourceInputs"] = $$createField22_0($$parsedSource["sourceInputs"]);
+        }
+        if ("lines" in $$parsedSource) {
+            $$parsedSource["lines"] = $$createField23_0($$parsedSource["lines"]);
+        }
+        if ("warnings" in $$parsedSource) {
+            $$parsedSource["warnings"] = $$createField25_0($$parsedSource["warnings"]);
+        }
+        return new TallyVoucherPreview($$parsedSource as Partial<TallyVoucherPreview>);
+    }
+}
+
+/**
+ * TallyVoucherSourceInputs captures only immutable source values hashed for post-push drift detection.
+ */
+export class TallyVoucherSourceInputs {
+    "invoiceAmountInr": number;
+    "igstInr": number;
+    "customsDutyPaidInr": number;
+    "grandTotalInr": number;
+    "invoiceNumber": string;
+    "normalizedInvoiceDate": string;
+    "beNumber": string;
+    "normalizedBeDate": string;
+    "boeCalcId": string;
+
+    /** Creates a new TallyVoucherSourceInputs instance. */
+    constructor($$source: Partial<TallyVoucherSourceInputs> = {}) {
+        if (!("invoiceAmountInr" in $$source)) {
+            this["invoiceAmountInr"] = 0;
+        }
+        if (!("igstInr" in $$source)) {
+            this["igstInr"] = 0;
+        }
+        if (!("customsDutyPaidInr" in $$source)) {
+            this["customsDutyPaidInr"] = 0;
+        }
+        if (!("grandTotalInr" in $$source)) {
+            this["grandTotalInr"] = 0;
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("normalizedInvoiceDate" in $$source)) {
+            this["normalizedInvoiceDate"] = "";
+        }
+        if (!("beNumber" in $$source)) {
+            this["beNumber"] = "";
+        }
+        if (!("normalizedBeDate" in $$source)) {
+            this["normalizedBeDate"] = "";
+        }
+        if (!("boeCalcId" in $$source)) {
+            this["boeCalcId"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVoucherSourceInputs instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVoucherSourceInputs {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyVoucherSourceInputs($$parsedSource as Partial<TallyVoucherSourceInputs>);
+    }
+}
+
+/**
+ * TallyVoucherType mirrors a cached voucher type master synced read-only from Tally Prime.
+ */
+export class TallyVoucherType {
+    "name": string;
+    "parentType": string;
+    "numberingMethod": string;
+    "syncedAt": string;
+
+    /** Creates a new TallyVoucherType instance. */
+    constructor($$source: Partial<TallyVoucherType> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("parentType" in $$source)) {
+            this["parentType"] = "";
+        }
+        if (!("numberingMethod" in $$source)) {
+            this["numberingMethod"] = "";
+        }
+        if (!("syncedAt" in $$source)) {
+            this["syncedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyVoucherType instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyVoucherType {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyVoucherType($$parsedSource as Partial<TallyVoucherType>);
+    }
+}
+
+/**
+ * TallyXMLResult holds an offline-exported Tally XML voucher payload and safety metadata.
+ */
+export class TallyXMLResult {
+    "logId": string;
+    "entryKind": string;
+    "fileName": string;
+    "remoteId": string;
+    "tallyCompanyName": string;
+    "booksPeriodVerified": boolean;
+    "notice": string;
+    "xmlContent": string;
+    "safetyReport": TallySafetyReport;
+
+    /** Creates a new TallyXMLResult instance. */
+    constructor($$source: Partial<TallyXMLResult> = {}) {
+        if (!("logId" in $$source)) {
+            this["logId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+        if (!("fileName" in $$source)) {
+            this["fileName"] = "";
+        }
+        if (!("remoteId" in $$source)) {
+            this["remoteId"] = "";
+        }
+        if (!("tallyCompanyName" in $$source)) {
+            this["tallyCompanyName"] = "";
+        }
+        if (!("booksPeriodVerified" in $$source)) {
+            this["booksPeriodVerified"] = false;
+        }
+        if (!("notice" in $$source)) {
+            this["notice"] = "";
+        }
+        if (!("xmlContent" in $$source)) {
+            this["xmlContent"] = "";
+        }
+        if (!("safetyReport" in $$source)) {
+            this["safetyReport"] = (new TallySafetyReport());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyXMLResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyXMLResult {
+        const $$createField8_0 = $$createType252;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("safetyReport" in $$parsedSource) {
+            $$parsedSource["safetyReport"] = $$createField8_0($$parsedSource["safetyReport"]);
+        }
+        return new TallyXMLResult($$parsedSource as Partial<TallyXMLResult>);
+    }
+}
+
+/**
  * TransitShipmentFilter specifies filtering criteria for transit shipment view.
  */
 export class TransitShipmentFilter {
@@ -18478,9 +20096,9 @@ export class TransitShipmentReport {
      * Creates a new TransitShipmentReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TransitShipmentReport {
-        const $$createField0_0 = $$createType234;
-        const $$createField1_0 = $$createType236;
-        const $$createField2_0 = $$createType238;
+        const $$createField0_0 = $$createType262;
+        const $$createField1_0 = $$createType264;
+        const $$createField2_0 = $$createType266;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("summary" in $$parsedSource) {
             $$parsedSource["summary"] = $$createField0_0($$parsedSource["summary"]);
@@ -19692,8 +21310,36 @@ const $$createType230 = SupplierHistoryItem.createFrom;
 const $$createType231 = $Create.Array($$createType230);
 const $$createType232 = Supplier.createFrom;
 const $$createType233 = $Create.Array($$createType232);
-const $$createType234 = TransitShipmentSummary.createFrom;
-const $$createType235 = TransitStatusCount.createFrom;
-const $$createType236 = $Create.Array($$createType235);
-const $$createType237 = TransitShipmentItem.createFrom;
-const $$createType238 = $Create.Array($$createType237);
+const $$createType234 = TallyLedger.createFrom;
+const $$createType235 = $Create.Array($$createType234);
+const $$createType236 = TallyVoucherType.createFrom;
+const $$createType237 = $Create.Array($$createType236);
+const $$createType238 = TallyLoadedCompany.createFrom;
+const $$createType239 = $Create.Array($$createType238);
+const $$createType240 = TallySupplierMapping.createFrom;
+const $$createType241 = $Create.Array($$createType240);
+const $$createType242 = TallyCategoryMapping.createFrom;
+const $$createType243 = $Create.Array($$createType242);
+const $$createType244 = TallySupplierMappingInput.createFrom;
+const $$createType245 = $Create.Array($$createType244);
+const $$createType246 = TallyCategoryMappingInput.createFrom;
+const $$createType247 = $Create.Array($$createType246);
+const $$createType248 = TallyPushResult.createFrom;
+const $$createType249 = $Create.Nullable($$createType248);
+const $$createType250 = TallyDriftDiff.createFrom;
+const $$createType251 = $Create.Array($$createType250);
+const $$createType252 = TallySafetyReport.createFrom;
+const $$createType253 = TallySafetyCheck.createFrom;
+const $$createType254 = $Create.Array($$createType253);
+const $$createType255 = TallyVoucherPreview.createFrom;
+const $$createType256 = $Create.Nullable($$createType255);
+const $$createType257 = TallyVoucherLog.createFrom;
+const $$createType258 = $Create.Array($$createType257);
+const $$createType259 = TallyVoucherSourceInputs.createFrom;
+const $$createType260 = TallyVoucherLine.createFrom;
+const $$createType261 = $Create.Array($$createType260);
+const $$createType262 = TransitShipmentSummary.createFrom;
+const $$createType263 = TransitStatusCount.createFrom;
+const $$createType264 = $Create.Array($$createType263);
+const $$createType265 = TransitShipmentItem.createFrom;
+const $$createType266 = $Create.Array($$createType265);

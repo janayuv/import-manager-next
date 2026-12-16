@@ -112,6 +112,7 @@ func run() int {
 		application.NewService(rt.Workflow),
 		application.NewService(rt.Updater),
 		application.NewService(rt.Company),
+		application.NewService(rt.Tally),
 		application.NewService(mobile_sync.NewControlService(rt.MobileSync)),
 		application.NewService(rt.HealthService),
 	}
@@ -132,6 +133,9 @@ func run() int {
 		}
 		if rt.Company != nil && rt.Company.IsSwitching() {
 			return errors.New("cannot update while switching companies; please wait and retry")
+		}
+		if rt.Tally != nil && rt.Tally.IsPushInProgress() {
+			return errors.New("cannot update while a Tally voucher push is in progress; please wait and retry")
 		}
 		return nil
 	})
