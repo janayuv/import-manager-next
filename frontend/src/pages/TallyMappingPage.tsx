@@ -1,0 +1,1319 @@
+import * as React from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  Link2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Wifi,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { TallyAuditLogTab } from '@/components/tally/TallyAuditLogTab';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { SearchableCombobox, type ComboboxOption } from '@/components/ui/searchable-combobox';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { LoadingState, StatusBanner } from '@/components/ui/state-view';
+import { Switch } from '@/components/ui/switch';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
+import { optionsService, supplierService, type Supplier } from '@/services/master-service';
+import {
+  tallyService,
+  type TallyCachedMasters,
+  type TallyLedger,
+  type TallyLoadedCompany,
+  type TallyMappingsBundle,
+  type TallySettings,
+  type TallySettingsInput,
+  type TallyVoucherType,
+} from '@/services/tally-service';
+
+const DEFAULT_CATEGORIES = [
+  'General',
+  'Raw Materials',
+  'Capital Goods',
+  'Spares & Components',
+  'Consumables',
+  'Finished Goods',
+  'Electronics',
+  'Machinery',
+];
+
+const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
+  serverUrl: 'http://localhost:9000',
+  tallyCompanyName: '',
+  tallyCompanyGuid: '',
+  tallyLockDate: '',
+  invoiceVoucherType: 'Purchase',
+  boeVoucherType: 'Import Purchases',
+  defaultPurchaseLedger: 'Raw Materials - Imported',
+  igstLedger: 'IGST Receivable (IMPORT)',
+  customsDutyLedger: 'Customs Duty Paid(Raw Matl)',
+  customsAdvanceLedger: 'Customs Duty Advance',
+  boeRefPrefix: '',
+  invoiceSupplierRefType: 'New Ref',
+  boeAdvanceRefType: 'New Ref',
+  readTimeoutSec: 10,
+  writeTimeoutSec: 15,
+  livePushEnabled: false,
+};
+
+function settingsToInput(s: TallySettings): TallySettingsInput {
+  return {
+    serverUrl: s.serverUrl || 'http://localhost:9000',
+    tallyCompanyName: s.tallyCompanyName || '',
+    tallyCompanyGuid: s.tallyCompanyGuid || '',
+    tallyLockDate: s.tallyLockDate || '',
+    invoiceVoucherType: s.invoiceVoucherType || 'Purchase',
+    boeVoucherType: s.boeVoucherType || 'Import Purchases',
+    defaultPurchaseLedger: s.defaultPurchaseLedger || 'Raw Materials - Imported',
+    igstLedger: s.igstLedger || 'IGST Receivable (IMPORT)',
+    customsDutyLedger: s.customsDutyLedger || 'Customs Duty Paid(Raw Matl)',
+    customsAdvanceLedger: s.customsAdvanceLedger || 'Customs Duty Advance',
+    boeRefPrefix: s.boeRefPrefix || '',
+    invoiceSupplierRefType: s.invoiceSupplierRefType || 'New Ref',
+    boeAdvanceRefType: s.boeAdvanceRefType || 'New Ref',
+    readTimeoutSec: s.readTimeoutSec > 0 ? s.readTimeoutSec : 10,
+    writeTimeoutSec: s.writeTimeoutSec > 0 ? s.writeTimeoutSec : 15,
+    livePushEnabled: Boolean(s.livePushEnabled),
+  };
+}
+
+function isWaitingForCompanySwitchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.toLowerCase().includes('waiting for company switch to finish');
+}
+
+function normalizeName(v: string): string {
+  return v.trim().toLowerCase();
+}
+
+function findCachedLedger(ledgers: TallyLedger[], name: string): TallyLedger | undefined {
+  const target = normalizeName(name);
+  if (!target) return undefined;
+  return ledgers.find((l) => normalizeName(l.name) === target);
+}
+
+function findCachedVoucherType(
+  voucherTypes: TallyVoucherType[],
+  name: string,
+): TallyVoucherType | undefined {
+  const target = normalizeName(name);
+  if (!target) return undefined;
+  return voucherTypes.find((vt) => normalizeName(vt.name) === target);
+}
+
+function suggestLedgerMatch(candidates: string[], ledgers: TallyLedger[]): string {
+  if (ledgers.length === 0) return '';
+  const cleanedCandidates = candidates.map((c) => normalizeName(c)).filter(Boolean);
+  if (cleanedCandidates.length === 0) return '';
+
+  // Pass 1: exact case-insensitive match
+  for (const cand of cleanedCandidates) {
+    const exact = ledgers.find((l) => normalizeName(l.name) === cand);
+    if (exact) return exact.name;
+  }
+
+  // Pass 2: substring containment (either direction, >= 3 chars)
+  for (const cand of cleanedCandidates) {
+    if (cand.length < 3) continue;
+    const partial = ledgers.find((l) => {
+      const lname = normalizeName(l.name);
+      return lname.includes(cand) || cand.includes(lname);
+    });
+    if (partial) return partial.name;
+  }
+
+  return '';
+}
+
+interface MasterSelectorFieldProps {
+  id?: string;
+  ariaLabel: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: ComboboxOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  allowClear?: boolean;
+}
+
+function MasterSelectorField({
+  id,
+  ariaLabel,
+  value,
+  onChange,
+  options,
+  placeholder = 'Select or enter name...',
+  disabled,
+  allowClear = false,
+}: MasterSelectorFieldProps) {
+  const effectiveOptions = React.useMemo(() => {
+    const list: ComboboxOption[] = [];
+    if (allowClear) {
+      list.push({ value: '', label: '(Unmapped / Use Default)' });
+    }
+    const hasCurrent =
+      !value || options.some((o) => normalizeName(o.value) === normalizeName(value));
+    if (value && !hasCurrent) {
+      list.push({ value, label: value, sublabel: 'Configured (not in synced cache)' });
+    }
+    list.push(...options);
+    return list;
+  }, [allowClear, options, value]);
+
+  if (options.length === 0) {
+    return (
+      <Input
+        id={id}
+        aria-label={ariaLabel}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        disabled={disabled}
+      />
+    );
+  }
+
+  return (
+    <SearchableCombobox
+      triggerId={id}
+      ariaLabel={ariaLabel}
+      value={value}
+      onValueChange={onChange}
+      options={effectiveOptions}
+      placeholder={placeholder}
+      searchPlaceholder={`Search ${ariaLabel.toLowerCase()}...`}
+      disabled={disabled}
+    />
+  );
+}
+
+export function TallyMappingPage() {
+  const { session, hasPermission } = useAuth();
+  const { isSwitching } = useCompany();
+  const canEdit = hasPermission('tally.push');
+  const isAdmin = ['administrator', 'admin'].includes((session?.role ?? '').trim().toLowerCase());
+
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [waitingForCompanySwitch, setWaitingForCompanySwitch] = React.useState(false);
+  const [pushInProgressDuringSwitch, setPushInProgressDuringSwitch] = React.useState(false);
+
+  const [settingsForm, setSettingsForm] = React.useState<TallySettingsInput>(DEFAULT_SETTINGS_INPUT);
+  const [lastSyncedAt, setLastSyncedAt] = React.useState('');
+  const [cachedMasters, setCachedMasters] = React.useState<TallyCachedMasters>({
+    ledgers: [],
+    voucherTypes: [],
+    lastSyncedAt: '',
+  });
+  const [loadedCompanies, setLoadedCompanies] = React.useState<TallyLoadedCompany[]>([]);
+
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [categories, setCategories] = React.useState<string[]>(DEFAULT_CATEGORIES);
+  const [savedMappings, setSavedMappings] = React.useState<TallyMappingsBundle>({
+    supplierMappings: [],
+    categoryMappings: [],
+  });
+  const [supplierDraft, setSupplierDraft] = React.useState<Record<string, string>>({});
+  const [categoryDraft, setCategoryDraft] = React.useState<Record<string, string>>({});
+  const [newCategoryName, setNewCategoryName] = React.useState('');
+
+  const [savingSettings, setSavingSettings] = React.useState(false);
+  const [savingMappings, setSavingMappings] = React.useState(false);
+  const [syncingTally, setSyncingTally] = React.useState(false);
+  const [pickingCompany, setPickingCompany] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isSwitching) {
+      setPushInProgressDuringSwitch(false);
+      return;
+    }
+    let active = true;
+    void tallyService
+      .isPushInProgress()
+      .then((busy) => {
+        if (active) setPushInProgressDuringSwitch(Boolean(busy));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isSwitching]);
+
+  const applyMappingsBundle = React.useCallback((bundle: TallyMappingsBundle, knownCategories: string[]) => {
+    setSavedMappings(bundle);
+    const nextSup: Record<string, string> = {};
+    for (const sm of bundle.supplierMappings ?? []) {
+      nextSup[sm.supplierId] = sm.tallyLedgerName || '';
+    }
+    setSupplierDraft(nextSup);
+
+    const catSet = new Map<string, string>();
+    for (const c of knownCategories) {
+      const trimmed = c.trim();
+      if (trimmed && !catSet.has(trimmed.toLowerCase())) {
+        catSet.set(trimmed.toLowerCase(), trimmed);
+      }
+    }
+    const nextCat: Record<string, string> = {};
+    for (const cm of bundle.categoryMappings ?? []) {
+      const trimmed = cm.goodsCategory.trim();
+      if (trimmed && !catSet.has(trimmed.toLowerCase())) {
+        catSet.set(trimmed.toLowerCase(), trimmed);
+      }
+      if (trimmed) {
+        nextCat[trimmed] = cm.tallyPurchaseLedger || '';
+      }
+    }
+    setCategories(Array.from(catSet.values()));
+    setCategoryDraft(nextCat);
+  }, []);
+
+  const loadAll = React.useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [settingsRes, mappingsRes, mastersRes, suppliersRes, optionsRes] =
+        await Promise.allSettled([
+          tallyService.getSettings(),
+          tallyService.getMappings(),
+          tallyService.getCachedMasters(),
+          supplierService.list({
+            search: '',
+            status: 'all',
+            sortBy: 'supplierName',
+            sortDir: 'asc',
+            page: 1,
+            pageSize: 500,
+          }),
+          optionsService.listAll(),
+        ]);
+
+      const firstRejected = [settingsRes, mappingsRes, mastersRes].find(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      );
+      if (firstRejected) {
+        if (isWaitingForCompanySwitchError(firstRejected.reason)) {
+          setWaitingForCompanySwitch(true);
+        }
+        throw firstRejected.reason;
+      }
+
+      if (settingsRes.status === 'fulfilled') {
+        setSettingsForm(settingsToInput(settingsRes.value));
+        setLastSyncedAt(settingsRes.value.lastSyncedAt || '');
+      }
+
+      if (mastersRes.status === 'fulfilled') {
+        setCachedMasters({
+          ledgers: mastersRes.value.ledgers ?? [],
+          voucherTypes: mastersRes.value.voucherTypes ?? [],
+          lastSyncedAt: mastersRes.value.lastSyncedAt ?? '',
+        });
+        if (mastersRes.value.lastSyncedAt) {
+          setLastSyncedAt(mastersRes.value.lastSyncedAt);
+        }
+      }
+
+      if (suppliersRes.status === 'fulfilled') {
+        setSuppliers(suppliersRes.value.items ?? []);
+      }
+
+      let baseCategories = DEFAULT_CATEGORIES;
+      if (optionsRes.status === 'fulfilled') {
+        const apiCats = (optionsRes.value?.categories ?? [])
+          .map((o) => (o.value || o.label || '').trim())
+          .filter(Boolean);
+        if (apiCats.length > 0) {
+          baseCategories = apiCats;
+        }
+      }
+
+      if (mappingsRes.status === 'fulfilled') {
+        applyMappingsBundle(mappingsRes.value, baseCategories);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [applyMappingsBundle]);
+
+  React.useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const ledgerOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      cachedMasters.ledgers.map((l) => ({
+        value: l.name,
+        label: l.name,
+        sublabel: `${l.parentGroup || 'Uncategorized'} • ${l.isBillwiseOn ? 'Bill-wise On' : 'Bill-wise Off'}`,
+        keywords: `${l.name} ${l.parentGroup}`,
+      })),
+    [cachedMasters.ledgers],
+  );
+
+  const voucherTypeOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      cachedMasters.voucherTypes.map((vt) => ({
+        value: vt.name,
+        label: vt.name,
+        sublabel: `${vt.parentType || 'Voucher Type'} • ${vt.numberingMethod || 'Automatic'} numbering`,
+        keywords: `${vt.name} ${vt.parentType} ${vt.numberingMethod}`,
+      })),
+    [cachedMasters.voucherTypes],
+  );
+
+  const invoiceVtMaster = React.useMemo(
+    () => findCachedVoucherType(cachedMasters.voucherTypes, settingsForm.invoiceVoucherType),
+    [cachedMasters.voucherTypes, settingsForm.invoiceVoucherType],
+  );
+  const boeVtMaster = React.useMemo(
+    () => findCachedVoucherType(cachedMasters.voucherTypes, settingsForm.boeVoucherType),
+    [cachedMasters.voucherTypes, settingsForm.boeVoucherType],
+  );
+  const hasManualVoucherTypeWarning =
+    invoiceVtMaster?.numberingMethod?.trim().toLowerCase() === 'manual' ||
+    boeVtMaster?.numberingMethod?.trim().toLowerCase() === 'manual';
+
+  const customsAdvanceLedgerMaster = React.useMemo(
+    () => findCachedLedger(cachedMasters.ledgers, settingsForm.customsAdvanceLedger),
+    [cachedMasters.ledgers, settingsForm.customsAdvanceLedger],
+  );
+  const customsAdvanceBillwiseOff = customsAdvanceLedgerMaster?.isBillwiseOn === false;
+
+  const supplierRows = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        supplierId: string;
+        supplierName: string;
+        supplierShortName: string;
+        savedLedger: string;
+        savedIsBillwiseOn?: boolean | null;
+        updatedAt: string;
+        updatedBy: string;
+      }
+    >();
+
+    for (const sup of suppliers) {
+      map.set(sup.id, {
+        supplierId: sup.id,
+        supplierName: sup.supplierName || sup.id,
+        supplierShortName: sup.shortName || '',
+        savedLedger: '',
+        updatedAt: '',
+        updatedBy: '',
+      });
+    }
+
+    for (const sm of savedMappings.supplierMappings ?? []) {
+      const existing = map.get(sm.supplierId);
+      map.set(sm.supplierId, {
+        supplierId: sm.supplierId,
+        supplierName: existing?.supplierName || sm.supplierName || sm.supplierId,
+        supplierShortName: existing?.supplierShortName || sm.supplierShortName || '',
+        savedLedger: sm.tallyLedgerName || '',
+        savedIsBillwiseOn: sm.isBillwiseOn,
+        updatedAt: sm.updatedAt || '',
+        updatedBy: sm.updatedBy || '',
+      });
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.supplierName.localeCompare(b.supplierName, undefined, { sensitivity: 'base' }),
+    );
+  }, [savedMappings.supplierMappings, suppliers]);
+
+  const mappingsDirty = React.useMemo(() => {
+    for (const row of supplierRows) {
+      const draftVal = (supplierDraft[row.supplierId] ?? '').trim();
+      const savedVal = (row.savedLedger ?? '').trim();
+      if (draftVal !== savedVal) return true;
+    }
+    const savedCatMap = new Map<string, string>();
+    for (const cm of savedMappings.categoryMappings ?? []) {
+      savedCatMap.set(cm.goodsCategory.trim().toLowerCase(), (cm.tallyPurchaseLedger ?? '').trim());
+    }
+    for (const cat of categories) {
+      const draftVal = (categoryDraft[cat] ?? '').trim();
+      const savedVal = savedCatMap.get(cat.trim().toLowerCase()) ?? '';
+      if (draftVal !== savedVal) return true;
+    }
+    return false;
+  }, [categories, categoryDraft, savedMappings.categoryMappings, supplierDraft, supplierRows]);
+
+  const handleTestAndSync = async () => {
+    if (!canEdit) return;
+    setSyncingTally(true);
+    try {
+      const conn = await tallyService.testConnection(
+        settingsForm.serverUrl,
+        settingsForm.readTimeoutSec,
+      );
+      setLoadedCompanies(conn.loadedCompanies ?? []);
+      if (!conn.connected) {
+        toast.error(conn.message || 'Unable to connect to Tally Prime.');
+        return;
+      }
+      const syncRes = await tallyService.syncFromTally();
+      if (syncRes.loadedCompanies && syncRes.loadedCompanies.length > 0) {
+        setLoadedCompanies(syncRes.loadedCompanies);
+      }
+      if (syncRes.syncedAt) {
+        setLastSyncedAt(syncRes.syncedAt);
+      }
+      const [masters, mappings] = await Promise.all([
+        tallyService.getCachedMasters(),
+        tallyService.getMappings(),
+      ]);
+      setCachedMasters({
+        ledgers: masters.ledgers ?? [],
+        voucherTypes: masters.voucherTypes ?? [],
+        lastSyncedAt: masters.lastSyncedAt ?? syncRes.syncedAt ?? '',
+      });
+      applyMappingsBundle(mappings, categories);
+      toast.success(
+        syncRes.message ||
+          `Synced ${syncRes.ledgerCount} ledgers and ${syncRes.voucherTypeCount} voucher types.`,
+      );
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingTally(false);
+    }
+  };
+
+  const applyLoadedCompany = (company: TallyLoadedCompany) => {
+    setSettingsForm((prev) => ({
+      ...prev,
+      tallyCompanyName: company.name,
+      tallyCompanyGuid: company.guid,
+    }));
+    toast.info(`Selected Tally company "${company.name}". Click Save Settings to lock.`);
+  };
+
+  const handleUseCurrentlyOpenCompany = async () => {
+    if (!canEdit) return;
+    if (loadedCompanies.length > 0) {
+      applyLoadedCompany(loadedCompanies[0]!);
+      return;
+    }
+    setPickingCompany(true);
+    try {
+      const conn = await tallyService.testConnection(
+        settingsForm.serverUrl,
+        settingsForm.readTimeoutSec,
+      );
+      const companiesList = conn.loadedCompanies ?? [];
+      setLoadedCompanies(companiesList);
+      if (!conn.connected || companiesList.length === 0) {
+        toast.error(conn.message || 'No open company detected in Tally Prime.');
+        return;
+      }
+      applyLoadedCompany(companiesList[0]!);
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickingCompany(false);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    if (!canEdit) return;
+    setSavingSettings(true);
+    try {
+      const saved = await tallyService.saveSettings(settingsForm);
+      setSettingsForm(settingsToInput(saved));
+      if (saved.lastSyncedAt) {
+        setLastSyncedAt(saved.lastSyncedAt);
+      }
+      toast.success('Tally settings saved.');
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleAutoSuggest = () => {
+    if (!canEdit || cachedMasters.ledgers.length === 0) return;
+
+    let suggestedCount = 0;
+    const nextSup = { ...supplierDraft };
+    for (const row of supplierRows) {
+      if ((nextSup[row.supplierId] ?? '').trim() !== '') continue;
+      const match = suggestLedgerMatch(
+        [row.supplierName, row.supplierShortName],
+        cachedMasters.ledgers,
+      );
+      if (match) {
+        nextSup[row.supplierId] = match;
+        suggestedCount += 1;
+      }
+    }
+
+    const nextCat = { ...categoryDraft };
+    for (const cat of categories) {
+      if ((nextCat[cat] ?? '').trim() !== '') continue;
+      const match = suggestLedgerMatch([cat], cachedMasters.ledgers);
+      if (match) {
+        nextCat[cat] = match;
+        suggestedCount += 1;
+      }
+    }
+
+    setSupplierDraft(nextSup);
+    setCategoryDraft(nextCat);
+    if (suggestedCount > 0) {
+      toast.info(
+        `Populated ${suggestedCount} draft match${suggestedCount === 1 ? '' : 'es'}. Review and click Save Mappings to persist.`,
+      );
+    } else {
+      toast.info('No new unmapped ledger matches found in synced Tally cache.');
+    }
+  };
+
+  const handleAddCategory = () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    const existing = categories.find((c) => c.toLowerCase() === trimmed.toLowerCase());
+    if (existing) {
+      setNewCategoryName('');
+      return;
+    }
+    setCategories((prev) => [...prev, trimmed]);
+    setCategoryDraft((prev) => ({ ...prev, [trimmed]: prev[trimmed] ?? '' }));
+    setNewCategoryName('');
+  };
+
+  const handleSaveMappings = async () => {
+    if (!canEdit) return;
+    setSavingMappings(true);
+    try {
+      const payload = {
+        supplierMappings: supplierRows.map((r) => ({
+          supplierId: r.supplierId,
+          tallyLedgerName: (supplierDraft[r.supplierId] ?? '').trim(),
+        })),
+        categoryMappings: categories.map((cat) => ({
+          goodsCategory: cat,
+          tallyPurchaseLedger: (categoryDraft[cat] ?? '').trim(),
+        })),
+      };
+      const saved = await tallyService.saveMappings(payload);
+      applyMappingsBundle(saved, categories);
+      toast.success('Tally supplier & category mappings saved.');
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMappings(false);
+    }
+  };
+
+  const showWaitingBanner =
+    (isSwitching && pushInProgressDuringSwitch) || waitingForCompanySwitch;
+
+  if (loading) {
+    return <LoadingState label="Loading Tally Name Mapping & settings..." />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Tally Name Mapping & Settings"
+        description="Configure Tally Prime connectivity, company GUID lock, default voucher/duty ledgers, and supplier/category mappings."
+        badge={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={settingsForm.livePushEnabled ? 'success' : 'secondary'}>
+              {settingsForm.livePushEnabled
+                ? 'Live Push Enabled (Phase 1b)'
+                : 'XML Export Mode (Phase 1a)'}
+            </Badge>
+            {lastSyncedAt && (
+              <Badge variant="outline" className="font-mono text-[11px]">
+                Synced: {lastSyncedAt}
+              </Badge>
+            )}
+          </div>
+        }
+      />
+
+      {showWaitingBanner && (
+        <StatusBanner
+          variant="warning"
+          title="Waiting for Tally push to finish"
+          description="Company database switch is synchronized with active Tally push operations."
+        />
+      )}
+
+      {loadError && (
+        <StatusBanner
+          variant="destructive"
+          title="Failed to load Tally configuration"
+          description={loadError}
+          action={
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadAll()}>
+              Retry
+            </Button>
+          }
+        />
+      )}
+
+      {!canEdit && (
+        <StatusBanner
+          variant="info"
+          title="Read-only view"
+          description="Editing Tally settings, syncing masters, and saving mappings require the tally.push permission."
+        />
+      )}
+
+      <Tabs defaultValue="mappings" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="mappings">Settings &amp; Mappings</TabsTrigger>
+          <TabsTrigger value="audit-log">Push History / Audit Log</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="mappings" className="space-y-6">
+          {/* Card 1: Connection & Company Lock */}
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Wifi className="h-4 w-4 text-primary" />
+                  Connection &amp; Company Lock
+                </CardTitle>
+                <CardDescription>
+                  Connect to Tally Prime XML-over-HTTP on loopback or your private LAN and lock to a specific company GUID.
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleTestAndSync()}
+                  disabled={!canEdit || syncingTally}
+                  className="gap-1.5"
+                >
+                  {syncingTally ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  Test &amp; Sync from Tally
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void handleUseCurrentlyOpenCompany()}
+                  disabled={!canEdit || pickingCompany}
+                  className="gap-1.5"
+                >
+                  {pickingCompany ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Building2 className="h-4 w-4" />
+                  )}
+                  Use Currently Open Tally Company
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="space-y-1.5 md:col-span-1">
+                  <Label htmlFor="tally-server-url">Tally Server URL</Label>
+                  <Input
+                    id="tally-server-url"
+                    value={settingsForm.serverUrl}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, serverUrl: e.target.value }))
+                    }
+                    placeholder="http://localhost:9000"
+                    disabled={!canEdit}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-read-timeout">Read Timeout (sec)</Label>
+                  <Input
+                    id="tally-read-timeout"
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={settingsForm.readTimeoutSec}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        readTimeoutSec: Number(e.target.value) || 10,
+                      }))
+                    }
+                    disabled={!canEdit}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-write-timeout">Write Timeout (sec)</Label>
+                  <Input
+                    id="tally-write-timeout"
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={settingsForm.writeTimeoutSec}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        writeTimeoutSec: Number(e.target.value) || 15,
+                      }))
+                    }
+                    disabled={!canEdit}
+                  />
+                </div>
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                In TallyPrime, enable the server on port 9000 under Help (F1) &gt; Settings &gt; Connectivity. If Tally runs on another PC, use that PC&apos;s LAN IP and allow port 9000 in its firewall.
+              </p>
+
+              {loadedCompanies.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-xs">
+                  <span className="font-medium">Loaded in Tally:</span>
+                  {loadedCompanies.map((co) => (
+                    <Button
+                      key={co.guid || co.name}
+                      type="button"
+                      size="sm"
+                      variant={
+                        settingsForm.tallyCompanyGuid === co.guid ? 'default' : 'outline'
+                      }
+                      onClick={() => applyLoadedCompany(co)}
+                      disabled={!canEdit}
+                      className="h-7 text-xs"
+                    >
+                      {co.name}
+                    </Button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-company-name">Locked Tally Company Name</Label>
+                  <Input
+                    id="tally-company-name"
+                    value={settingsForm.tallyCompanyName}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, tallyCompanyName: e.target.value }))
+                    }
+                    placeholder="Select via Use Currently Open Tally Company"
+                    disabled={!canEdit}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-company-guid">Locked Tally Company GUID</Label>
+                  <Input
+                    id="tally-company-guid"
+                    value={settingsForm.tallyCompanyGuid}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, tallyCompanyGuid: e.target.value }))
+                    }
+                    placeholder="Company GUID"
+                    className="font-mono text-xs"
+                    disabled={!canEdit}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-lock-date">Books Lock Date (YYYY-MM-DD)</Label>
+                  <Input
+                    id="tally-lock-date"
+                    type="date"
+                    value={settingsForm.tallyLockDate}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, tallyLockDate: e.target.value }))
+                    }
+                    disabled={!canEdit}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tally-live-push-toggle" className="text-sm font-medium">
+                    Enable Live Push (Phase 1b)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    {isAdmin
+                      ? 'When disabled, only offline XML export (Phase 1a) is permitted.'
+                      : 'Only an Administrator can enable or disable live Tally push.'}
+                  </p>
+                </div>
+                <Switch
+                  id="tally-live-push-toggle"
+                  aria-label="Enable Live Push (Phase 1b)"
+                  checked={settingsForm.livePushEnabled}
+                  disabled={!canEdit || !isAdmin}
+                  onCheckedChange={(checked) =>
+                    setSettingsForm((prev) => ({ ...prev, livePushEnabled: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  onClick={() => void handleSaveSettings()}
+                  disabled={!canEdit || savingSettings}
+                  className="gap-1.5"
+                >
+                  {savingSettings ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Settings
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Card 2: Voucher Types, Ref Types & Default Ledgers */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Link2 className="h-4 w-4 text-primary" />
+                Voucher Types, Ref Types &amp; Default Ledgers
+              </CardTitle>
+              <CardDescription>
+                Map Tally voucher types, bill-wise reference types, and default accounting ledgers from the synced Tally cache.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {hasManualVoucherTypeWarning && (
+                <StatusBanner
+                  variant="warning"
+                  title="Manual voucher numbering detected"
+                  description="One or more selected Voucher Types use Manual numbering in Tally. Create-only pushes without an explicit voucher number may fail or require Automatic numbering."
+                />
+              )}
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="tally-invoice-vtype">Invoice Entry Voucher Type</Label>
+                    {invoiceVtMaster?.numberingMethod?.trim().toLowerCase() === 'manual' && (
+                      <Badge variant="warning">Manual Numbering</Badge>
+                    )}
+                  </div>
+                  <MasterSelectorField
+                    id="tally-invoice-vtype"
+                    ariaLabel="Invoice Entry Voucher Type"
+                    value={settingsForm.invoiceVoucherType}
+                    onChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, invoiceVoucherType: v }))
+                    }
+                    options={voucherTypeOptions}
+                    placeholder="Purchase"
+                    disabled={!canEdit}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="tally-boe-vtype">BOE Entry Voucher Type</Label>
+                    {boeVtMaster?.numberingMethod?.trim().toLowerCase() === 'manual' && (
+                      <Badge variant="warning">Manual Numbering</Badge>
+                    )}
+                  </div>
+                  <MasterSelectorField
+                    id="tally-boe-vtype"
+                    ariaLabel="BOE Entry Voucher Type"
+                    value={settingsForm.boeVoucherType}
+                    onChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, boeVoucherType: v }))
+                    }
+                    options={voucherTypeOptions}
+                    placeholder="Import Purchases"
+                    disabled={!canEdit}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-default-purchase-ledger">Default Purchase Ledger</Label>
+                  <MasterSelectorField
+                    id="tally-default-purchase-ledger"
+                    ariaLabel="Default Purchase Ledger"
+                    value={settingsForm.defaultPurchaseLedger}
+                    onChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, defaultPurchaseLedger: v }))
+                    }
+                    options={ledgerOptions}
+                    placeholder="Raw Materials - Imported"
+                    disabled={!canEdit}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-igst-ledger">IGST Receivable Ledger</Label>
+                  <MasterSelectorField
+                    id="tally-igst-ledger"
+                    ariaLabel="IGST Receivable Ledger"
+                    value={settingsForm.igstLedger}
+                    onChange={(v) => setSettingsForm((prev) => ({ ...prev, igstLedger: v }))}
+                    options={ledgerOptions}
+                    placeholder="IGST Receivable (IMPORT)"
+                    disabled={!canEdit}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-customs-duty-ledger">Customs Duty Paid Ledger</Label>
+                  <MasterSelectorField
+                    id="tally-customs-duty-ledger"
+                    ariaLabel="Customs Duty Paid Ledger"
+                    value={settingsForm.customsDutyLedger}
+                    onChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, customsDutyLedger: v }))
+                    }
+                    options={ledgerOptions}
+                    placeholder="Customs Duty Paid(Raw Matl)"
+                    disabled={!canEdit}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="tally-customs-advance-ledger">Customs Duty Advance Ledger</Label>
+                    {customsAdvanceBillwiseOff && (
+                      <Badge variant="warning">Bill-wise Off in Tally</Badge>
+                    )}
+                  </div>
+                  <MasterSelectorField
+                    id="tally-customs-advance-ledger"
+                    ariaLabel="Customs Duty Advance Ledger"
+                    value={settingsForm.customsAdvanceLedger}
+                    onChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, customsAdvanceLedger: v }))
+                    }
+                    options={ledgerOptions}
+                    placeholder="Customs Duty Advance"
+                    disabled={!canEdit}
+                  />
+                  {customsAdvanceBillwiseOff && (
+                    <p className="text-[11px] text-warning flex items-center gap-1">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Bill-wise tracking is disabled in Tally for this ledger; BILLALLOCATIONS.LIST will not be emitted in XML.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-invoice-ref-type">Invoice Supplier Ref Type</Label>
+                  <Select
+                    value={settingsForm.invoiceSupplierRefType}
+                    onValueChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, invoiceSupplierRefType: v }))
+                    }
+                    disabled={!canEdit}
+                  >
+                    <SelectTrigger
+                      id="tally-invoice-ref-type"
+                      aria-label="Invoice Supplier Ref Type"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="New Ref">New Ref</SelectItem>
+                      <SelectItem value="Agst Ref">Agst Ref</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-boe-ref-type">BOE Advance Ref Type</Label>
+                  <Select
+                    value={settingsForm.boeAdvanceRefType}
+                    onValueChange={(v) =>
+                      setSettingsForm((prev) => ({ ...prev, boeAdvanceRefType: v }))
+                    }
+                    disabled={!canEdit}
+                  >
+                    <SelectTrigger id="tally-boe-ref-type" aria-label="BOE Advance Ref Type">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="New Ref">New Ref</SelectItem>
+                      <SelectItem value="Agst Ref">Agst Ref</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="tally-boe-ref-prefix">BOE Ref Prefix</Label>
+                  <Input
+                    id="tally-boe-ref-prefix"
+                    value={settingsForm.boeRefPrefix}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, boeRefPrefix: e.target.value }))
+                    }
+                    placeholder="Optional prefix (e.g. BOE-)"
+                    disabled={!canEdit}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  onClick={() => void handleSaveSettings()}
+                  disabled={!canEdit || savingSettings}
+                  className="gap-1.5"
+                >
+                  {savingSettings ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Settings
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Card 3: Supplier & Goods Category Mapping Tables */}
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>Supplier &amp; Goods Category Ledger Mappings</CardTitle>
+                <CardDescription>
+                  Map each Import Manager supplier to its exact Tally Party Ledger and each Goods Category to a Purchase Ledger.
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {mappingsDirty && (
+                  <Badge variant="warning">Unsaved mapping changes</Badge>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleAutoSuggest}
+                  disabled={!canEdit || cachedMasters.ledgers.length === 0}
+                  className="gap-1.5"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Auto-Suggest Matches
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleSaveMappings()}
+                  disabled={!canEdit || savingMappings}
+                  className="gap-1.5"
+                >
+                  {savingMappings ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Mappings
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {/* Supplier -> Tally Party Ledger Table */}
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold">Supplier &rarr; Tally Party Ledger</h3>
+                <div className="rounded-md border border-border overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Supplier</TableHead>
+                        <TableHead className="min-w-[260px]">Tally Party Ledger</TableHead>
+                        <TableHead>Bill-wise Status</TableHead>
+                        <TableHead>Last Updated</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {supplierRows.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-6">
+                            No suppliers registered yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        supplierRows.map((row) => {
+                          const draftLedger = supplierDraft[row.supplierId] ?? '';
+                          const cached = findCachedLedger(cachedMasters.ledgers, draftLedger);
+                          const isBillwiseOn = cached
+                            ? cached.isBillwiseOn
+                            : normalizeName(draftLedger) === normalizeName(row.savedLedger)
+                              ? row.savedIsBillwiseOn
+                              : undefined;
+                          return (
+                            <TableRow key={row.supplierId}>
+                              <TableCell>
+                                <div className="font-medium text-sm">{row.supplierName}</div>
+                                {row.supplierShortName && (
+                                  <div className="text-xs text-muted-foreground">
+                                    Short: {row.supplierShortName}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <MasterSelectorField
+                                  ariaLabel={`Tally ledger for ${row.supplierName}`}
+                                  value={draftLedger}
+                                  onChange={(val) =>
+                                    setSupplierDraft((prev) => ({
+                                      ...prev,
+                                      [row.supplierId]: val,
+                                    }))
+                                  }
+                                  options={ledgerOptions}
+                                  placeholder="Select Tally Party Ledger..."
+                                  disabled={!canEdit}
+                                  allowClear
+                                />
+                              </TableCell>
+                              <TableCell>
+                                {!draftLedger.trim() ? (
+                                  <Badge variant="outline">Unmapped</Badge>
+                                ) : isBillwiseOn === false ? (
+                                  <Badge variant="warning">Non-Bill-Wise in Tally</Badge>
+                                ) : isBillwiseOn === true ? (
+                                  <Badge variant="success" className="gap-1">
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    Bill-wise On
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="outline">Not in synced cache</Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {row.updatedAt ? `${row.updatedAt} (${row.updatedBy})` : '—'}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+
+              {/* Goods Category -> Tally Purchase Ledger Table */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">
+                    Goods Category &rarr; Tally Purchase Ledger
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="Add goods category..."
+                      aria-label="New goods category"
+                      className="h-8 w-48 text-xs"
+                      disabled={!canEdit}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleAddCategory}
+                      disabled={!canEdit || !newCategoryName.trim()}
+                      className="h-8 gap-1 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </Button>
+                  </div>
+                </div>
+                <div className="rounded-md border border-border overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Goods Category</TableHead>
+                        <TableHead className="min-w-[260px]">Tally Purchase Ledger</TableHead>
+                        <TableHead>Fallback</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {categories.map((cat) => {
+                        const val = categoryDraft[cat] ?? '';
+                        return (
+                          <TableRow key={cat}>
+                            <TableCell className="font-medium text-sm">{cat}</TableCell>
+                            <TableCell>
+                              <MasterSelectorField
+                                ariaLabel={`Tally purchase ledger for ${cat}`}
+                                value={val}
+                                onChange={(nextVal) =>
+                                  setCategoryDraft((prev) => ({ ...prev, [cat]: nextVal }))
+                                }
+                                options={ledgerOptions}
+                                placeholder={`Default (${settingsForm.defaultPurchaseLedger})`}
+                                disabled={!canEdit}
+                                allowClear
+                              />
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {val.trim()
+                                ? 'Explicit category mapping'
+                                : `Uses ${settingsForm.defaultPurchaseLedger || 'Default Purchase Ledger'}`}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="audit-log">
+          <TallyAuditLogTab
+            onCompanySwitchWaitDetected={() => setWaitingForCompanySwitch(true)}
+          />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
