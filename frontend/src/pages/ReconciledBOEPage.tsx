@@ -9,6 +9,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -441,6 +442,24 @@ export function ReconciledBOEPage() {
 
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
+                            {/* Preview for Tally */}
+                            {row.status === 'Reconciled' && row.shipmentId && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 w-8 p-0"
+                                title="Preview for Tally"
+                                asChild
+                              >
+                                <Link
+                                  to={`/tally-push?shipmentId=${encodeURIComponent(row.shipmentId)}`}
+                                  aria-label="Preview for Tally"
+                                >
+                                  <Send className="h-4 w-4 text-muted-foreground hover:text-foreground" />
+                                </Link>
+                              </Button>
+                            )}
+
                             {/* View Option */}
                             <Button
                               variant="ghost"

@@ -37,6 +37,7 @@ const DatabaseBackupsPage = lazy(() => import('@/pages/DatabaseBackupsPage').the
 const RecycleBinPage = lazy(() => import('@/pages/RecycleBinPage').then((m) => ({ default: m.RecycleBinPage })));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const TallyMappingPage = lazy(() => import('@/pages/TallyMappingPage').then((m) => ({ default: m.TallyMappingPage })));
+const TallyPushPage = lazy(() => import('@/pages/TallyPushPage').then((m) => ({ default: m.TallyPushPage })));
 const WorkspaceOverviewPage = lazy(() => import('@/pages/WorkspaceOverviewPage').then((m) => ({ default: m.WorkspaceOverviewPage })));
 const ActivityLogPage = lazy(() => import('@/pages/admin/ActivityLogPage').then((m) => ({ default: m.ActivityLogPage })));
 const UserActivityPage = lazy(() => import('@/pages/admin/UserActivityPage').then((m) => ({ default: m.UserActivityPage })));
@@ -255,6 +256,14 @@ function AuthenticatedRoutes() {
             }
           />
           <Route path="settings" element={<SettingsPage />} />
+          <Route
+            path="tally-push"
+            element={
+              <RequirePermission permission="data.read">
+                <TallyPushPage />
+              </RequirePermission>
+            }
+          />
           <Route
             path="tally-mapping"
             element={

@@ -39,6 +39,7 @@ import {
   Receipt,
   Scale,
   Search,
+  Send,
   Settings,
   Shield,
   ShieldAlert,
@@ -151,6 +152,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'Tally Prime',
     desktopOnly: true,
     items: [
+      { to: '/tally-push', label: 'Tally Voucher Push', icon: Send, permission: 'data.read' },
       { to: '/tally-mapping', label: 'Tally Name Mapping', icon: Link2, permission: 'data.read' },
     ],
   },
