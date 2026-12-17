@@ -19,7 +19,7 @@ func TestFullBootstrapAndShutdownWithSQLCipher(t *testing.T) {
 	coord := lifecycle.NewCoordinator(rt)
 	defer coord.Close()
 
-	if rt.MigrationResult.CurrentVersion != 32 || rt.MigrationResult.AppliedCount != 32 {
+	if rt.MigrationResult.CurrentVersion != 33 || rt.MigrationResult.AppliedCount != 33 {
 		t.Fatalf("unexpected migration result: %+v", rt.MigrationResult)
 	}
 	if rt.ShipmentWizard == nil {

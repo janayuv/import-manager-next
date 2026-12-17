@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 32 {
-		t.Fatalf("expected 32 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 33 {
+		t.Fatalf("expected 33 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `

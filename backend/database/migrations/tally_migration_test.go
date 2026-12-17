@@ -21,8 +21,8 @@ func TestMigration0032_TallyPrimeIntegrationSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 32 {
-		t.Fatalf("expected version 32, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 32 {
+		t.Fatalf("expected at least version 32, got %d", res.CurrentVersion)
 	}
 
 	// Verify all 6 Tally tables and 2 indexes exist.
@@ -184,5 +184,155 @@ func TestMigration0032_TallyPrimeIntegrationSchema(t *testing.T) {
 	// Different entry_kind ('BOE') for the same shipment_id is allowed concurrently.
 	if err := insertLog("LOG-BOE-ACTIVE", "BOE", "PUSHING"); err != nil {
 		t.Fatalf("expected active BOE row alongside active INVOICE row to succeed, got: %v", err)
+	}
+}
+
+func TestMigration0033_ManualDoneAndDeliveryGate(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	if len(allMigs) < 32 {
+		t.Fatalf("expected at least 32 migrations, got %d", len(allMigs))
+	}
+	pre33 := allMigs[:32]
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.14.0", pre33, nil); err != nil {
+		t.Fatalf("apply migrations 1..32 failed: %v", err)
+	}
+
+	// Verify tally_settings (id=1) exists from 0032, then seed suppliers & shipments.
+	var settingsCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tally_settings WHERE id = 1`).Scan(&settingsCount); err != nil || settingsCount != 1 {
+		t.Fatalf("expected seeded tally_settings id=1 before v33, count=%d err=%v", settingsCount, err)
+	}
+
+	seedStmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, is_active)
+		 VALUES ('SUP-M33', 'M33 Supplier', 'JP', 'm33@sup.jp', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-M33-1', 'SUP-M33', 'INV-M33-1', '2026-12-17', 'Raw Material', 10000, 'USD', 'FOB', 'SEA', 'STANDARD', 'delivered')`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-M33-2', 'SUP-M33', 'INV-M33-2', '2026-12-17', 'Raw Material', 20000, 'USD', 'FOB', 'SEA', 'STANDARD', 'delivered')`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-M33-3', 'SUP-M33', 'INV-M33-3', '2026-12-17', 'Raw Material', 30000, 'USD', 'FOB', 'SEA', 'STANDARD', 'delivered')`,
+	}
+	for _, stmt := range seedStmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	// Seed one tally_voucher_logs row for each of the 7 pre-existing statuses.
+	type seedLog struct {
+		id        string
+		shipID    string
+		entryKind string
+		status    string
+	}
+	preExisting := []seedLog{
+		{id: "LOG-M33-PUSHING", shipID: "SHP-M33-1", entryKind: "INVOICE", status: "PUSHING"},
+		{id: "LOG-M33-PUSHED", shipID: "SHP-M33-1", entryKind: "BOE", status: "PUSHED"},
+		{id: "LOG-M33-UNKNOWN", shipID: "SHP-M33-2", entryKind: "INVOICE", status: "UNKNOWN"},
+		{id: "LOG-M33-INCIDENT", shipID: "SHP-M33-2", entryKind: "BOE", status: "INCIDENT"},
+		{id: "LOG-M33-FAILED", shipID: "SHP-M33-1", entryKind: "INVOICE", status: "FAILED"},
+		{id: "LOG-M33-XML", shipID: "SHP-M33-1", entryKind: "INVOICE", status: "XML_EXPORTED"},
+		{id: "LOG-M33-RESET", shipID: "SHP-M33-1", entryKind: "INVOICE", status: "RESET"},
+	}
+	for _, l := range preExisting {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO tally_voucher_logs (
+				id, shipment_id, boe_id, boe_calc_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+				primary_ref_no, boe_ref_no, ref_type, narration, remote_id, status,
+				tally_master_id, tally_voucher_number, tally_company_guid, altered_count,
+				source_hash, source_snapshot_json, request_xml, response_xml, error_message,
+				pushed_by, pushed_at, reset_reason, reset_by, reset_at
+			) VALUES (
+				?, ?, 'BOE-1', 'CALC-1', ?, 'Purchase', '2026-12-17', 123456,
+				'INV-M33/17.12.26', 'BE-001', 'New Ref', 'Being Raw Material Cleared', ?, ?,
+				'MID-1', 'VCH-1', 'GUID-1', 1,
+				'hash-1', '{"ok":true}', '<ENVELOPE/>', '<RESPONSE/>', 'none',
+				'admin', '2026-12-17T10:00:00Z', 'r-reason', 'r-by', '2026-12-17T10:05:00Z'
+			)
+		`, l.id, l.shipID, l.entryKind, "IMPMGR-comp-"+l.shipID+"-"+l.entryKind, l.status); err != nil {
+			t.Fatalf("seed pre-existing log %s (%s) failed: %v", l.id, l.status, err)
+		}
+	}
+
+	// Run migration 0033 on top of v32.
+	res, err := migrations.Run(ctx, db, "2.15.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run to v33 failed: %v", err)
+	}
+	if res.CurrentVersion != 33 || res.AppliedCount != 1 {
+		t.Fatalf("expected CurrentVersion=33 and AppliedCount=1, got %+v", res)
+	}
+
+	// Verify all 7 pre-existing rows survived intact.
+	var totalLogs int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tally_voucher_logs`).Scan(&totalLogs); err != nil || totalLogs != 7 {
+		t.Fatalf("expected 7 pre-existing log rows after migration 0033, got %d (err=%v)", totalLogs, err)
+	}
+	for _, l := range preExisting {
+		var status, boeID, boeCalcID, refType, masterID, sourceHash, resetReason string
+		var alteredCount int
+		if err := db.QueryRowContext(ctx, `
+			SELECT status, boe_id, boe_calc_id, ref_type, tally_master_id, source_hash, reset_reason, altered_count
+			FROM tally_voucher_logs WHERE id = ?
+		`, l.id).Scan(&status, &boeID, &boeCalcID, &refType, &masterID, &sourceHash, &resetReason, &alteredCount); err != nil {
+			t.Fatalf("query survived row %s failed: %v", l.id, err)
+		}
+		if status != l.status || boeID != "BOE-1" || boeCalcID != "CALC-1" || refType != "New Ref" ||
+			masterID != "MID-1" || sourceHash != "hash-1" || resetReason != "r-reason" || alteredCount != 1 {
+			t.Fatalf("row %s data mismatch after rebuild: status=%q boeID=%q altered=%d", l.id, status, boeID, alteredCount)
+		}
+	}
+
+	// Verify tally_settings.require_delivery_for_push defaults to 1.
+	var reqDelivery int
+	if err := db.QueryRowContext(ctx, `SELECT require_delivery_for_push FROM tally_settings WHERE id = 1`).Scan(&reqDelivery); err != nil {
+		t.Fatalf("query require_delivery_for_push failed: %v", err)
+	}
+	if reqDelivery != 1 {
+		t.Fatalf("expected require_delivery_for_push == 1, got %d", reqDelivery)
+	}
+
+	// Verify both indexes exist.
+	for _, idx := range []string{"idx_tally_active_push", "idx_tally_logs_shipment"} {
+		var count int
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name = ?
+		`, idx).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected index %s to exist after migration 0033 (count=%d, err=%v)", idx, count, err)
+		}
+	}
+
+	// Inserting a MANUAL_DONE row succeeds.
+	insertM33Log := func(id, status string) error {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO tally_voucher_logs (
+				id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+				primary_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at
+			) VALUES (?, 'SHP-M33-3', 'INVOICE', 'Purchase', '2026-12-17', 300000,
+				'INV-M33-3/17.12.26', 'Manual entry in Tally', 'IMPMGR-comp-SHP-M33-3-INVOICE', ?, '', 'admin', '2026-12-17T11:00:00Z')
+		`, id, status)
+		return err
+	}
+	if err := insertM33Log("LOG-M33-MANUAL-1", "MANUAL_DONE"); err != nil {
+		t.Fatalf("expected inserting MANUAL_DONE row to succeed, got: %v", err)
+	}
+
+	// Inserting PUSHED or a second MANUAL_DONE for the same (shipment_id, entry_kind) must fail with UNIQUE constraint error.
+	if err := insertM33Log("LOG-M33-PUSHED-CONFLICT", "PUSHED"); err == nil {
+		t.Fatalf("expected idx_tally_active_push to reject PUSHED alongside MANUAL_DONE on same (shipment_id, entry_kind)")
+	}
+	if err := insertM33Log("LOG-M33-MANUAL-CONFLICT", "MANUAL_DONE"); err == nil {
+		t.Fatalf("expected idx_tally_active_push to reject second MANUAL_DONE on same (shipment_id, entry_kind)")
 	}
 }
