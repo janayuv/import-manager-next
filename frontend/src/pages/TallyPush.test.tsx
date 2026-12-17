@@ -1469,4 +1469,115 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
       });
     });
   });
+
+  it('renders Manual Done badge, Undo Manual Done, and Mark as Done Manually even when tab preview is null (e.g. Awaiting BOE Data)', async () => {
+    vi.mocked(tallyService.previewShipmentVouchers).mockResolvedValueOnce(
+      makePreviewFixture({
+        shipmentId: 'SHP-NO-BOE',
+        eligible: false,
+        ineligibleReason: 'Awaiting BOE Data',
+        boe: null,
+        boeError: 'Awaiting BOE Data: no reconciled BOE calculation linked',
+        logs: [],
+      }),
+    );
+
+    renderTallyPush('/tally-push?shipmentId=SHP-NO-BOE');
+    const dialog = await screen.findByRole('dialog');
+
+    const boeTab = within(dialog).getByRole('tab', { name: /2\. BOE Entry/i });
+    fireEvent.mouseDown(boeTab, { button: 0 });
+    fireEvent.click(boeTab);
+
+    expect(
+      await within(dialog).findByText(/Cannot build BOE Entry preview/i),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Awaiting BOE Data: no reconciled BOE calculation linked/i),
+    ).toBeInTheDocument();
+
+    // Mark as Done Manually must still work when BOE preview is null
+    fireEvent.click(within(dialog).getByRole('button', { name: /Mark as Done Manually/i }));
+    fireEvent.change(await within(dialog).findByLabelText(/Manual Voucher No\./i), {
+      target: { value: 'MAN-NOBOE-1' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Manual Done/i }));
+
+    await waitFor(() => {
+      expect(tallyService.markManualEntryDone).toHaveBeenCalledWith({
+        shipmentId: 'SHP-NO-BOE',
+        entryKind: 'BOE',
+        tallyVoucherNumber: 'MAN-NOBOE-1',
+        voucherDate: '',
+        note: '',
+      });
+    });
+
+    // Also verify Manual Done log badge & Undo Manual Done when BOE preview is null and BOE log is MANUAL_DONE
+    vi.mocked(tallyService.previewShipmentVouchers).mockResolvedValue(
+      makePreviewFixture({
+        shipmentId: 'SHP-NO-BOE-DONE',
+        eligible: false,
+        ineligibleReason: 'Awaiting BOE Data',
+        boe: null,
+        boeError: 'Awaiting BOE Data: no reconciled BOE calculation linked',
+        logs: [
+          {
+            id: 'log-man-noboe-1',
+            shipmentId: 'SHP-NO-BOE-DONE',
+            boeId: '',
+            boeCalcId: '',
+            entryKind: 'BOE',
+            voucherType: 'Import Purchases',
+            voucherDate: '2026-12-17',
+            totalAmountInr: 0,
+            primaryRefNo: '',
+            boeRefNo: '',
+            refType: '',
+            narration: 'Manual BOE before calc',
+            remoteId: 'MANUAL-comp-1-SHP-NO-BOE-DONE-BOE-1',
+            status: 'MANUAL_DONE',
+            tallyMasterId: '',
+            tallyVoucherNumber: 'MAN-NOBOE-1',
+            tallyCompanyGuid: '',
+            alteredCount: 0,
+            sourceHash: '',
+            sourceSnapshotJson: '{}',
+            requestXml: '',
+            responseXml: '',
+            errorMessage: '',
+            pushedBy: 'admin',
+            pushedAt: '2026-12-17T11:00:00Z',
+            resetReason: '',
+            resetBy: '',
+            resetAt: '',
+          },
+        ],
+      }),
+    );
+
+    renderTallyPush('/tally-push?shipmentId=SHP-NO-BOE-DONE');
+    const dialogs = await screen.findAllByRole('dialog');
+    const secondDialog = dialogs[dialogs.length - 1]!;
+
+    const boeTab2 = within(secondDialog).getByRole('tab', { name: /2\. BOE Entry/i });
+    fireEvent.mouseDown(boeTab2, { button: 0 });
+    fireEvent.click(boeTab2);
+
+    expect(await within(secondDialog).findByText('Manual Done')).toBeInTheDocument();
+    expect(within(secondDialog).getByText('Vch #MAN-NOBOE-1')).toBeInTheDocument();
+
+    fireEvent.click(within(secondDialog).getByRole('button', { name: /Undo Manual Done/i }));
+    fireEvent.change(await within(secondDialog).findByLabelText(/Undo Reason/i), {
+      target: { value: 'BOE calc added now' },
+    });
+    fireEvent.click(within(secondDialog).getByRole('button', { name: /Confirm Undo/i }));
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-man-noboe-1',
+        'BOE calc added now',
+      );
+    });
+  });
 });

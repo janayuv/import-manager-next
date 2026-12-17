@@ -598,26 +598,6 @@ export function TallyVoucherPreviewDialog({
       (w) => w && w !== preview?.invoiceValueMismatchWarning,
     );
 
-    if (errText && !preview) {
-      return (
-        <StatusBanner
-          variant="destructive"
-          title={`Cannot build ${kind === 'INVOICE' ? 'Invoice Entry' : 'BOE Entry'} preview`}
-          description={errText}
-        />
-      );
-    }
-
-    if (!preview) {
-      return (
-        <StatusBanner
-          variant="info"
-          title="No preview available"
-          description="Voucher preview could not be loaded for this shipment."
-        />
-      );
-    }
-
     const canVerifyKindLog =
       kindLog &&
       (kindLog.status === 'UNKNOWN' ||
@@ -629,47 +609,15 @@ export function TallyVoucherPreviewDialog({
     const canUndoManualKindLog = kindLog?.status === 'MANUAL_DONE';
 
     const isManualNumbering =
-      (preview.numberingMethod ?? '').trim().toLowerCase().includes('manual') ||
+      (preview?.numberingMethod ?? '').trim().toLowerCase().includes('manual') ||
       Boolean(
         kindSafety?.checks?.some(
           (c) => c.status === 'BLOCK' && c.message.toLowerCase().includes('manual numbering'),
         ),
       );
 
-    return (
-      <div className="space-y-4">
-        {preview.invoiceValueMismatchWarning && (
-          <StatusBanner
-            variant="warning"
-            title="Invoice Value Cross-Check Warning (Non-blocking)"
-            description={preview.invoiceValueMismatchWarning}
-          />
-        )}
-
-        {preview.missingDeliveryDate && fieldEdits.voucherDate.trim() === '' && (
-          <StatusBanner
-            variant="warning"
-            title="Delivery Date Missing"
-            description="Shipment delivery date is empty. Enter a valid Voucher Date below before downloading XML or pushing to Tally."
-          />
-        )}
-
-        {isManualNumbering && fieldEdits.voucherNumber.trim() === '' && (
-          <StatusBanner
-            variant="warning"
-            title="Manual Voucher Number Required"
-            description={`Voucher type "${preview.voucherType}" uses Manual numbering in Tally. Enter a Voucher Number below before downloading XML or pushing to Tally.`}
-          />
-        )}
-
-        {otherWarnings.length > 0 && (
-          <StatusBanner
-            variant="warning"
-            title="Mapping / Preview Warnings"
-            description={otherWarnings.join(' • ')}
-          />
-        )}
-
+    const logAndManualControls = (
+      <>
         {kindLog && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -907,6 +855,70 @@ export function TallyVoucherPreviewDialog({
             </div>
           </div>
         )}
+      </>
+    );
+
+    if (errText && !preview) {
+      return (
+        <div className="space-y-4">
+          {logAndManualControls}
+          <StatusBanner
+            variant="destructive"
+            title={`Cannot build ${kind === 'INVOICE' ? 'Invoice Entry' : 'BOE Entry'} preview`}
+            description={errText}
+          />
+        </div>
+      );
+    }
+
+    if (!preview) {
+      return (
+        <div className="space-y-4">
+          {logAndManualControls}
+          <StatusBanner
+            variant="info"
+            title="No preview available"
+            description="Voucher preview could not be loaded for this shipment."
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4">
+        {preview.invoiceValueMismatchWarning && (
+          <StatusBanner
+            variant="warning"
+            title="Invoice Value Cross-Check Warning (Non-blocking)"
+            description={preview.invoiceValueMismatchWarning}
+          />
+        )}
+
+        {preview.missingDeliveryDate && fieldEdits.voucherDate.trim() === '' && (
+          <StatusBanner
+            variant="warning"
+            title="Delivery Date Missing"
+            description="Shipment delivery date is empty. Enter a valid Voucher Date below before downloading XML or pushing to Tally."
+          />
+        )}
+
+        {isManualNumbering && fieldEdits.voucherNumber.trim() === '' && (
+          <StatusBanner
+            variant="warning"
+            title="Manual Voucher Number Required"
+            description={`Voucher type "${preview.voucherType}" uses Manual numbering in Tally. Enter a Voucher Number below before downloading XML or pushing to Tally.`}
+          />
+        )}
+
+        {otherWarnings.length > 0 && (
+          <StatusBanner
+            variant="warning"
+            title="Mapping / Preview Warnings"
+            description={otherWarnings.join(' • ')}
+          />
+        )}
+
+        {logAndManualControls}
 
         {/* Editable Operator Fields */}
         <div className="rounded-md border border-border bg-card p-3 space-y-3">
