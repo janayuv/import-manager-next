@@ -20,7 +20,7 @@ const (
 
 // CheckLocalLockAndEligibility executes Check 1: verifies §3.1 shipment/BOE eligibility,
 // source-hash currency (if expectedSourceHash is supplied), and ensures no active push lock
-// exists in ('PUSHING','PUSHED','UNKNOWN','INCIDENT'). Returns any latest XML_EXPORTED log ID
+// exists in ('PUSHING','PUSHED','UNKNOWN','INCIDENT','MANUAL_DONE'). Returns any latest XML_EXPORTED log ID
 // for adoption in Check 5.
 func CheckLocalLockAndEligibility(
 	db *sql.DB,
@@ -56,14 +56,14 @@ func CheckLocalLockAndEligibility(
 
 	if db != nil && shipmentID != "" && kind != "" {
 		var activeID, activeStatus, activeVchNo string
-		err := db.QueryRow(`
+		lockQuery := fmt.Sprintf(`
 			SELECT id, status, COALESCE(tally_voucher_number, '')
 			FROM tally_voucher_logs
 			WHERE shipment_id = ? AND entry_kind = ?
-			  AND status IN ('PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT')
+			  AND status IN (%s)
 			ORDER BY pushed_at DESC, rowid DESC
-			LIMIT 1`, shipmentID, kind,
-		).Scan(&activeID, &activeStatus, &activeVchNo)
+			LIMIT 1`, activeLockStatusSQL)
+		err := db.QueryRow(lockQuery, shipmentID, kind).Scan(&activeID, &activeStatus, &activeVchNo)
 		if err == nil {
 			switch activeStatus {
 			case "PUSHING":
@@ -73,6 +73,12 @@ func CheckLocalLockAndEligibility(
 					blockReasons = append(blockReasons, fmt.Sprintf("%s voucher is already pushed (Voucher #%s, log %s)", kind, activeVchNo, activeID))
 				} else {
 					blockReasons = append(blockReasons, fmt.Sprintf("%s voucher is already pushed (log %s)", kind, activeID))
+				}
+			case "MANUAL_DONE":
+				if activeVchNo != "" {
+					blockReasons = append(blockReasons, fmt.Sprintf("%s was marked done manually (Voucher #%s, log %s) — Undo Manual Done to push", kind, activeVchNo, activeID))
+				} else {
+					blockReasons = append(blockReasons, fmt.Sprintf("%s was marked done manually (log %s) — Undo Manual Done to push", kind, activeID))
 				}
 			case "UNKNOWN":
 				blockReasons = append(blockReasons, fmt.Sprintf("previous %s push status is UNKNOWN — run Verify in Tally first (log %s)", kind, activeID))

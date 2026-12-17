@@ -1327,3 +1327,344 @@ func TestDeliveryGate_BlocksPushAndXMLExportWhenRequireDeliveryEnabled(t *testin
 		t.Fatalf("expected PushVoucher to succeed when RequireDeliveryForPush=false, got res=%+v err=%v", pushOK, err)
 	}
 }
+
+func TestMarkManualEntryDone_SingleBothAndPartialSkip(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	// Invalid VoucherDate must fail cleanly
+	if _, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:  env.shipmentID,
+		EntryKind:   tally.EntryKindInvoice,
+		VoucherDate: "not-a-date",
+	}); err == nil {
+		t.Fatalf("expected invalid VoucherDate to fail")
+	}
+
+	// 1. Mark INVOICE alone -> creates MANUAL_DONE row with MANUAL- remote_id, fields, source_hash, and audit_logs row
+	invRes, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:         env.shipmentID,
+		EntryKind:          tally.EntryKindInvoice,
+		TallyVoucherNumber: "MAN/26-27/101",
+		VoucherDate:        "16-12-2026",
+		Note:               "  Entered manually by accounts  ",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone INVOICE failed: %v", err)
+	}
+	if invRes.Invoice == nil || invRes.BOE != nil {
+		t.Fatalf("expected Invoice log only, got inv=%+v boe=%+v", invRes.Invoice, invRes.BOE)
+	}
+	if invRes.Invoice.Status != "MANUAL_DONE" {
+		t.Fatalf("expected status MANUAL_DONE, got %q", invRes.Invoice.Status)
+	}
+	if !strings.HasPrefix(invRes.Invoice.RemoteID, "MANUAL-") {
+		t.Fatalf("expected RemoteID prefix MANUAL-, got %q", invRes.Invoice.RemoteID)
+	}
+	if invRes.Invoice.TallyVoucherNumber != "MAN/26-27/101" || invRes.Invoice.VoucherDate != "2026-12-16" {
+		t.Fatalf("unexpected voucher number/date: %+v", invRes.Invoice)
+	}
+	if invRes.Invoice.Narration != "Entered manually by accounts" {
+		t.Fatalf("unexpected narration %q", invRes.Invoice.Narration)
+	}
+	if invRes.Invoice.SourceHash == "" || invRes.Invoice.SourceSnapshotJSON == "" {
+		t.Fatalf("expected SourceHash and SourceSnapshotJSON to be populated on reconciled shipment, got %+v", invRes.Invoice)
+	}
+
+	var invAuditCount int
+	if err := env.db.QueryRow(`
+		SELECT COUNT(*) FROM audit_logs
+		WHERE table_name = 'tally_voucher_logs' AND row_id = ? AND action = 'INSERT'`,
+		invRes.Invoice.ID,
+	).Scan(&invAuditCount); err != nil || invAuditCount != 1 {
+		t.Fatalf("expected 1 INSERT audit_logs row for manual INVOICE %s, got %d (err=%v)", invRes.Invoice.ID, invAuditCount, err)
+	}
+	var auditMeta string
+	if err := env.db.QueryRow(`SELECT COALESCE(metadata, '') FROM audit_logs WHERE table_name = 'tally_voucher_logs' AND row_id = ? AND action = 'INSERT'`, invRes.Invoice.ID).Scan(&auditMeta); err != nil || !strings.Contains(auditMeta, "MARK_MANUAL_DONE") {
+		t.Fatalf("expected MARK_MANUAL_DONE in audit metadata, got %q (err=%v)", auditMeta, err)
+	}
+
+	// Single-kind call on already MANUAL_DONE INVOICE must fail clearly
+	if _, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID: env.shipmentID,
+		EntryKind:  tally.EntryKindInvoice,
+	}); err == nil {
+		t.Fatalf("expected single-kind MarkManualEntryDone on already MANUAL_DONE INVOICE to fail")
+	}
+
+	// 2. Calling BOTH when INVOICE is already MANUAL_DONE skips INVOICE and marks BOE
+	bothRes, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:         env.shipmentID,
+		EntryKind:          "BOTH",
+		TallyVoucherNumber: "MAN/26-27/102",
+		Note:               "BOE manual",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone BOTH partial skip failed: %v", err)
+	}
+	if len(bothRes.Skipped) != 1 || bothRes.Skipped[0] != tally.EntryKindInvoice {
+		t.Fatalf("expected Skipped=[INVOICE], got %+v", bothRes.Skipped)
+	}
+	if bothRes.Invoice != nil || bothRes.BOE == nil || bothRes.BOE.Status != "MANUAL_DONE" {
+		t.Fatalf("expected BOE MANUAL_DONE and nil Invoice, got inv=%+v boe=%+v", bothRes.Invoice, bothRes.BOE)
+	}
+
+	// Also test BOTH when INVOICE is PUSHED -> skips INVOICE and marks BOE
+	envPushed := setupTestEnv(t, "COMP-1")
+	envPushed.configureDefaultSettingsAndMappings(srv.URL, true)
+	if pushRes, pErr := envPushed.svc.PushVoucher(envPushed.defaultPushReq(tally.EntryKindInvoice)); pErr != nil || pushRes.Status != "PUSHED" {
+		t.Fatalf("PushVoucher INVOICE failed: res=%+v err=%v", pushRes, pErr)
+	}
+	bothPushedRes, err := envPushed.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID: envPushed.shipmentID,
+		EntryKind:  "BOTH",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone BOTH after PUSHED failed: %v", err)
+	}
+	if len(bothPushedRes.Skipped) != 1 || bothPushedRes.Skipped[0] != tally.EntryKindInvoice || bothPushedRes.BOE == nil || bothPushedRes.BOE.Status != "MANUAL_DONE" {
+		t.Fatalf("expected INVOICE skipped and BOE marked MANUAL_DONE, got %+v", bothPushedRes)
+	}
+
+	// 3. Calling BOTH when INVOICE is free and BOE is UNKNOWN fails atomically with 0 rows and 0 audit logs written
+	envFail := setupTestEnv(t, "COMP-1")
+	envFail.configureDefaultSettingsAndMappings(srv.URL, true)
+	if _, err := envFail.db.Exec(`
+		INSERT INTO tally_voucher_logs (
+			id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+			primary_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at
+		) VALUES (
+			'unknown-boe-log', ?, 'BOE', 'Import Purchases', '2026-12-16', 1000,
+			'BE-1', 'test', 'IMPMGR-FAIL-BOE', 'UNKNOWN', '<ENVELOPE/>', 'admin', '2026-12-16T10:00:00Z'
+		)`, envFail.shipmentID); err != nil {
+		t.Fatalf("seed UNKNOWN BOE log: %v", err)
+	}
+
+	var beforeLogCount, beforeAuditCount int
+	_ = envFail.db.QueryRow(`SELECT COUNT(*) FROM tally_voucher_logs`).Scan(&beforeLogCount)
+	_ = envFail.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'tally_voucher_logs'`).Scan(&beforeAuditCount)
+
+	if _, err := envFail.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID: envFail.shipmentID,
+		EntryKind:  "BOTH",
+	}); err == nil {
+		t.Fatalf("expected MarkManualEntryDone BOTH to fail when BOE is UNKNOWN")
+	}
+
+	var afterLogCount, afterAuditCount int
+	_ = envFail.db.QueryRow(`SELECT COUNT(*) FROM tally_voucher_logs`).Scan(&afterLogCount)
+	_ = envFail.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE table_name = 'tally_voucher_logs'`).Scan(&afterAuditCount)
+	if afterLogCount != beforeLogCount || afterAuditCount != beforeAuditCount {
+		t.Fatalf("expected atomic rollback (logs %d->%d, audits %d->%d)", beforeLogCount, afterLogCount, beforeAuditCount, afterAuditCount)
+	}
+}
+
+func TestMarkManualEntryDone_UnreconciledUndeliveredAndXMLExported(t *testing.T) {
+	// Subcase A: undelivered, unlinked, unreconciled shipment (no BOE, no boe_calculations, no invoice lines, empty date/number)
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	shipSvc := shipment.NewService(env.db, env.sec, env.audit)
+	bareShip, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID:      env.supplierID,
+		InvoiceNumber:   "INV-BARE-001",
+		InvoiceDate:     "2026-12-10",
+		GoodsCategory:   "Raw Material",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create bare shipment: %v", err)
+	}
+
+	res, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID: bareShip.ID,
+		EntryKind:  tally.EntryKindInvoice,
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone on bare undelivered/unreconciled shipment failed: %v", err)
+	}
+	if res.Invoice == nil || res.Invoice.Status != "MANUAL_DONE" {
+		t.Fatalf("expected MANUAL_DONE invoice log, got %+v", res.Invoice)
+	}
+	if res.Invoice.SourceHash != "" || res.Invoice.SourceSnapshotJSON != "" {
+		t.Fatalf("expected empty source_hash/snapshot on unreconciled shipment, got hash=%q snap=%q", res.Invoice.SourceHash, res.Invoice.SourceSnapshotJSON)
+	}
+	if res.Invoice.VoucherDate != "" || res.Invoice.TallyVoucherNumber != "" {
+		t.Fatalf("expected empty voucher date and number, got date=%q no=%q", res.Invoice.VoucherDate, res.Invoice.TallyVoucherNumber)
+	}
+
+	rows, err := env.svc.ListEligibleShipments(bareShip.InvoiceNumber)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected bare shipment with MANUAL_DONE to appear in ListEligibleShipments, got len=%d err=%v", len(rows), err)
+	}
+	if rows[0].InvoiceStatus != "MANUAL_DONE" || rows[0].ChangedAfterPush {
+		t.Fatalf("expected InvoiceStatus=MANUAL_DONE and ChangedAfterPush=false, got %+v", rows[0])
+	}
+
+	// Subcase B: XML_EXPORTED exists -> MarkManualEntryDone succeeds, preserves XML_EXPORTED, and ListEligibleShipments ranks MANUAL_DONE first
+	envXML := setupTestEnv(t, "COMP-1")
+	envXML.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	xmlRes, err := envXML.svc.ExportVoucherXML(envXML.defaultPushReq(tally.EntryKindInvoice))
+	if err != nil {
+		t.Fatalf("ExportVoucherXML failed: %v", err)
+	}
+	manualRes, err := envXML.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:         envXML.shipmentID,
+		EntryKind:          tally.EntryKindInvoice,
+		TallyVoucherNumber: "MAN-OVER-XML",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone after XML_EXPORTED failed: %v", err)
+	}
+
+	var xmlStatus string
+	if err := envXML.db.QueryRow(`SELECT status FROM tally_voucher_logs WHERE id = ?`, xmlRes.LogID).Scan(&xmlStatus); err != nil || xmlStatus != "XML_EXPORTED" {
+		t.Fatalf("expected XML_EXPORTED row %s preserved, got %q (err=%v)", xmlRes.LogID, xmlStatus, err)
+	}
+
+	xmlQueueRows, err := envXML.svc.ListEligibleShipments("")
+	if err != nil || len(xmlQueueRows) != 1 {
+		t.Fatalf("ListEligibleShipments failed: len=%d err=%v", len(xmlQueueRows), err)
+	}
+	if xmlQueueRows[0].InvoiceStatus != "MANUAL_DONE" || xmlQueueRows[0].InvoiceLogID != manualRes.Invoice.ID {
+		t.Fatalf("expected MANUAL_DONE ranked ahead of XML_EXPORTED, got status=%q logId=%q", xmlQueueRows[0].InvoiceStatus, xmlQueueRows[0].InvoiceLogID)
+	}
+}
+
+func TestManualDone_LocksPushXMLVerifyAndUnlocksOnUndo(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	// Mark INVOICE manually done
+	manRes, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:         env.shipmentID,
+		EntryKind:          tally.EntryKindInvoice,
+		TallyVoucherNumber: "MAN/999",
+		Note:               "Entered in Tally",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone failed: %v", err)
+	}
+	manualLogID := manRes.Invoice.ID
+
+	// ExportVoucherXML blocked by Check 1
+	req := env.defaultPushReq(tally.EntryKindInvoice)
+	if _, xmlErr := env.svc.ExportVoucherXML(req); xmlErr == nil ||
+		!strings.Contains(xmlErr.Error(), "marked done manually") ||
+		!strings.Contains(xmlErr.Error(), "Undo Manual Done") {
+		t.Fatalf("expected ExportVoucherXML blocked with manual-done message, got %v", xmlErr)
+	}
+
+	// PushVoucher blocked by Check 1
+	pushRes, pushErr := env.svc.PushVoucher(req)
+	if pushErr == nil || pushRes.Status != "BLOCKED" ||
+		!strings.Contains(pushRes.Message, "marked done manually") ||
+		!strings.Contains(pushRes.Message, "Undo Manual Done") {
+		t.Fatalf("expected PushVoucher BLOCKED with manual-done message, got res=%+v err=%v", pushRes, pushErr)
+	}
+	if mockCfg.importCalls != 0 {
+		t.Fatalf("expected 0 Tally Import Data calls while MANUAL_DONE, got %d", mockCfg.importCalls)
+	}
+
+	// VerifyPushStatus rejects MANUAL_DONE
+	if _, verErr := env.svc.VerifyPushStatus(manualLogID); verErr == nil ||
+		!strings.Contains(verErr.Error(), "manual entries are not verified against Tally") {
+		t.Fatalf("expected VerifyPushStatus to reject MANUAL_DONE, got %v", verErr)
+	}
+
+	// UndoManualEntryDone rejects blank reason
+	if undoErr := env.svc.UndoManualEntryDone(manualLogID, "   "); undoErr == nil {
+		t.Fatalf("expected UndoManualEntryDone with blank reason to fail")
+	}
+
+	// Push BOE live -> PUSHED, then verify UndoManualEntryDone rejects non-MANUAL_DONE row
+	boePushRes, err := env.svc.PushVoucher(env.defaultPushReq(tally.EntryKindBOE))
+	if err != nil || boePushRes.Status != "PUSHED" {
+		t.Fatalf("PushVoucher BOE failed: res=%+v err=%v", boePushRes, err)
+	}
+	if undoErr := env.svc.UndoManualEntryDone(boePushRes.LogID, "reason"); undoErr == nil {
+		t.Fatalf("expected UndoManualEntryDone on PUSHED log to fail")
+	}
+
+	// Close mock server to prove UndoManualEntryDone works with zero Tally connectivity
+	srv.Close()
+	if err := env.svc.UndoManualEntryDone(manualLogID, "Entered wrong invoice"); err != nil {
+		t.Fatalf("UndoManualEntryDone failed without Tally connectivity: %v", err)
+	}
+
+	// Status transitioned to RESET with audit log
+	var status, resetReason, resetBy string
+	if err := env.db.QueryRow(`SELECT status, reset_reason, reset_by FROM tally_voucher_logs WHERE id = ?`, manualLogID).Scan(&status, &resetReason, &resetBy); err != nil {
+		t.Fatalf("query undone log: %v", err)
+	}
+	if status != "RESET" || resetReason != "Entered wrong invoice" || resetBy != "admin" {
+		t.Fatalf("unexpected undone log state: status=%q reason=%q by=%q", status, resetReason, resetBy)
+	}
+	var undoAuditMeta string
+	if err := env.db.QueryRow(`SELECT COALESCE(metadata, '') FROM audit_logs WHERE table_name = 'tally_voucher_logs' AND row_id = ? AND action = 'UPDATE' ORDER BY rowid DESC LIMIT 1`, manualLogID).Scan(&undoAuditMeta); err != nil || !strings.Contains(undoAuditMeta, "UNDO_MANUAL_DONE") {
+		t.Fatalf("expected UNDO_MANUAL_DONE in audit_logs metadata, got %q (err=%v)", undoAuditMeta, err)
+	}
+
+	// ExportVoucherXML and PushVoucher work again after undo (restart a live mock server for PushVoucher)
+	srv2 := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv2.URL, true)
+
+	if xmlRes, xmlErr := env.svc.ExportVoucherXML(req); xmlErr != nil || xmlRes.XMLContent == "" {
+		t.Fatalf("expected ExportVoucherXML to succeed after undo, got res=%+v err=%v", xmlRes, xmlErr)
+	}
+	if pushOK, pErr := env.svc.PushVoucher(req); pErr != nil || pushOK.Status != "PUSHED" {
+		t.Fatalf("expected PushVoucher to succeed after undo, got res=%+v err=%v", pushOK, pErr)
+	}
+}
+
+func TestManualDone_DriftDetectionAfterSourceChange(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	manRes, err := env.svc.MarkManualEntryDone(models.TallyManualDoneRequest{
+		ShipmentID:         env.shipmentID,
+		EntryKind:          tally.EntryKindBOE,
+		TallyVoucherNumber: "MAN-BOE-1",
+	})
+	if err != nil {
+		t.Fatalf("MarkManualEntryDone BOE failed: %v", err)
+	}
+	if manRes.BOE == nil || manRes.BOE.SourceHash == "" {
+		t.Fatalf("expected BOE MANUAL_DONE log with populated source_hash, got %+v", manRes.BOE)
+	}
+
+	// Mutate boe_calculations IGSTTotal & CustomsDutyTotal
+	var resJSON string
+	if err := env.db.QueryRow(`SELECT calculation_result_json FROM boe_calculations WHERE id = ?`, env.boeCalcID).Scan(&resJSON); err != nil {
+		t.Fatalf("read calculation_result_json: %v", err)
+	}
+	var calcRes models.BOECalculationResult
+	if err := json.Unmarshal([]byte(resJSON), &calcRes); err != nil {
+		t.Fatalf("unmarshal calculation_result_json: %v", err)
+	}
+	calcRes.IGSTTotal += 5000
+	calcRes.CustomsDutyTotal += 5000
+	mutatedBytes, _ := json.Marshal(calcRes)
+	if _, err := env.db.Exec(`UPDATE boe_calculations SET calculation_result_json = ? WHERE id = ?`, string(mutatedBytes), env.boeCalcID); err != nil {
+		t.Fatalf("mutate boe_calculations: %v", err)
+	}
+
+	rows, err := env.svc.ListEligibleShipments("")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListEligibleShipments failed: len=%d err=%v", len(rows), err)
+	}
+	if !rows[0].ChangedAfterPush || !rows[0].BOEChangedAfterPush || len(rows[0].DriftDiffs) == 0 {
+		t.Fatalf("expected ChangedAfterPush=true, BOEChangedAfterPush=true, and non-empty DriftDiffs, got %+v", rows[0])
+	}
+}

@@ -91,8 +91,10 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		tallyPkgPrefix + "ExportVoucherXML": true,
 		tallyPkgPrefix + "PushVoucher":      true,
 		tallyPkgPrefix + "PushBothVouchers": true,
-		tallyPkgPrefix + "VerifyPushStatus": true,
-		tallyPkgPrefix + "ResetPushLock":    true,
+		tallyPkgPrefix + "VerifyPushStatus":    true,
+		tallyPkgPrefix + "ResetPushLock":       true,
+		tallyPkgPrefix + "MarkManualEntryDone": true,
+		tallyPkgPrefix + "UndoManualEntryDone": true,
 	}
 	tallyType := reflect.TypeOf(tally.NewControlService(rt.Tally))
 	if tallyType == nil {
@@ -264,6 +266,8 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		{"tally.ResetPushLock", fnv32a(tallyPkgPrefix + "ResetPushLock")},
 		{"tally.SaveSettings", fnv32a(tallyPkgPrefix + "SaveSettings")},
 		{"tally.SaveMappings", fnv32a(tallyPkgPrefix + "SaveMappings")},
+		{"tally.MarkManualEntryDone", fnv32a(tallyPkgPrefix + "MarkManualEntryDone")},
+		{"tally.UndoManualEntryDone", fnv32a(tallyPkgPrefix + "UndoManualEntryDone")},
 	}
 	for _, tc := range blockedCases {
 		rec := sendCall(map[string]any{

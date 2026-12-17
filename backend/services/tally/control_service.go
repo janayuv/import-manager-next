@@ -98,3 +98,13 @@ func (c *ControlService) VerifyPushStatus(logID string) (models.TallyVerifyResul
 func (c *ControlService) ResetPushLock(logID, reason string) error {
 	return c.svc.ResetPushLock(logID, reason)
 }
+
+// MarkManualEntryDone marks one or both vouchers of a shipment as manually entered in Tally Prime.
+func (c *ControlService) MarkManualEntryDone(req models.TallyManualDoneRequest) (models.TallyManualDoneResult, error) {
+	return c.svc.MarkManualEntryDone(req)
+}
+
+// UndoManualEntryDone transitions a MANUAL_DONE log back to RESET without requiring Tally connectivity.
+func (c *ControlService) UndoManualEntryDone(logID, reason string) error {
+	return c.svc.UndoManualEntryDone(logID, reason)
+}

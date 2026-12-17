@@ -28,7 +28,21 @@ const (
 	defaultReadTimeoutSeconds  = 10
 	defaultWriteTimeoutSeconds = 15
 	maxTimeoutSeconds          = 120
+	EntryKindBoth              = "BOTH"
 )
+
+var activeLockStatuses = []string{"PUSHING", "PUSHED", "UNKNOWN", "INCIDENT", "MANUAL_DONE"}
+
+const activeLockStatusSQL = "'PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT', 'MANUAL_DONE'"
+
+func isActiveLockStatus(status string) bool {
+	for _, s := range activeLockStatuses {
+		if s == status {
+			return true
+		}
+	}
+	return false
+}
 
 var errWaitingForCompanySwitch = errors.New("Waiting for company switch to finish")
 
@@ -719,9 +733,9 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 
 	where := []string{
 		"s.deleted_at IS NULL",
-		`(EXISTS (SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL)
+		fmt.Sprintf(`(EXISTS (SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL)
 		  OR COALESCE(s.boe_id, '') != ''
-		  OR EXISTS (SELECT 1 FROM tally_voucher_logs tvl WHERE tvl.shipment_id = s.id AND tvl.status IN ('PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT', 'XML_EXPORTED')))`,
+		  OR EXISTS (SELECT 1 FROM tally_voucher_logs tvl WHERE tvl.shipment_id = s.id AND tvl.status IN (%s, 'XML_EXPORTED')))`, activeLockStatusSQL),
 	}
 	var args []any
 	if q := strings.TrimSpace(search); q != "" {
@@ -1413,6 +1427,8 @@ func (s *Service) VerifyPushStatus(logID string) (models.TallyVerifyResult, erro
 	}
 	switch logRow.Status {
 	case "UNKNOWN", "INCIDENT", "XML_EXPORTED":
+	case "MANUAL_DONE":
+		return models.TallyVerifyResult{}, fmt.Errorf("cannot verify log %q: manual entries are not verified against Tally", logRow.ID)
 	default:
 		return models.TallyVerifyResult{}, fmt.Errorf("cannot verify log %q in status %q (only UNKNOWN, INCIDENT, or XML_EXPORTED can be verified)", logRow.ID, logRow.Status)
 	}
@@ -1612,6 +1628,309 @@ func (s *Service) ResetPushLock(logID, reason string) error {
 		if s.audit != nil {
 			return s.audit.RecordTableAuditTx(tx, "tally_voucher_logs", logRow.ID, "UPDATE", sess.UserID, logRow, afterRow, map[string]any{
 				"action": "RESET_PUSH_LOCK",
+				"reason": cleanReason,
+			})
+		}
+		return nil
+	})
+}
+
+// MarkManualEntryDone records one or both vouchers of a shipment as manually entered in Tally Prime
+// without requiring live Tally connectivity, delivery completion, or BOE reconciliation.
+func (s *Service) MarkManualEntryDone(req models.TallyManualDoneRequest) (models.TallyManualDoneResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return models.TallyManualDoneResult{}, errWaitingForCompanySwitch
+	}
+	sess, err := s.requirePerm(security.PermTallyPush)
+	if err != nil {
+		return models.TallyManualDoneResult{}, err
+	}
+
+	db := s.db
+	compID := s.resolveCompanyIDLocked()
+	if db == nil {
+		return models.TallyManualDoneResult{}, errors.New("database is not initialized")
+	}
+
+	sid := strings.TrimSpace(req.ShipmentID)
+	if sid == "" {
+		return models.TallyManualDoneResult{}, errors.New("shipmentId is required")
+	}
+
+	reqKind := strings.ToUpper(strings.TrimSpace(req.EntryKind))
+	var kinds []string
+	switch reqKind {
+	case EntryKindInvoice:
+		kinds = []string{EntryKindInvoice}
+	case EntryKindBOE:
+		kinds = []string{EntryKindBOE}
+	case EntryKindBoth:
+		kinds = []string{EntryKindInvoice, EntryKindBOE}
+	default:
+		return models.TallyManualDoneResult{}, fmt.Errorf("invalid tally entry kind %q (allowed: INVOICE, BOE, BOTH)", req.EntryKind)
+	}
+
+	operatorVoucherDate := ""
+	if rawDate := strings.TrimSpace(req.VoucherDate); rawDate != "" {
+		norm, dErr := validation.NormalizeDate(rawDate)
+		if dErr != nil || norm == "" {
+			return models.TallyManualDoneResult{}, fmt.Errorf("invalid voucher date %q", rawDate)
+		}
+		operatorVoucherDate = norm
+	}
+	trimmedVoucherNo := strings.TrimSpace(req.TallyVoucherNumber)
+	trimmedNote := strings.TrimSpace(req.Note)
+
+	sh, shErr := repositories.NewShipmentRepository(db).GetByID(sid)
+	if shErr != nil {
+		return models.TallyManualDoneResult{}, shErr
+	}
+	calcCtx, boe, err := loadSavedShipmentCalcAndBOE(db, sh)
+	if err != nil {
+		return models.TallyManualDoneResult{}, err
+	}
+
+	var sup models.Supplier
+	if strings.TrimSpace(calcCtx.Shipment.SupplierID) != "" {
+		if loadedSup, sErr := repositories.NewSupplierRepository(db).GetByID(calcCtx.Shipment.SupplierID); sErr == nil {
+			sup = loadedSup
+		}
+	}
+	settings, err := loadTallySettings(db)
+	if err != nil {
+		return models.TallyManualDoneResult{}, err
+	}
+	settings = withDefaultTallySettings(settings)
+
+	currentInputs, currentHash, hasInputs := computeCurrentSourceInputsBestEffort(calcCtx, boe)
+	sourceHash := ""
+	sourceSnapshotJSON := ""
+	if hasInputs {
+		if snapBytes, mErr := json.Marshal(currentInputs); mErr == nil {
+			sourceHash = currentHash
+			sourceSnapshotJSON = string(snapBytes)
+		}
+	}
+
+	previewsByKind := make(map[string]*models.TallyVoucherPreview, len(kinds))
+	if boe != nil {
+		for _, kind := range kinds {
+			mapperIn, mapErr := buildMapperInputForShipment(db, compID, kind, calcCtx, boe, sup, settings, models.TallyPushRequest{
+				ShipmentID:  sid,
+				EntryKind:   kind,
+				VoucherDate: operatorVoucherDate,
+				Narration:   trimmedNote,
+			})
+			if mapErr == nil {
+				if p, pErr := BuildVoucherPreview(mapperIn); pErr == nil {
+					previewsByKind[kind] = &p
+				}
+			}
+		}
+	}
+
+	fallbackBOEID := strings.TrimSpace(calcCtx.Params.BOEID)
+	if boe != nil && strings.TrimSpace(boe.ID) != "" {
+		fallbackBOEID = strings.TrimSpace(boe.ID)
+	} else if fallbackBOEID == "" {
+		fallbackBOEID = strings.TrimSpace(calcCtx.Shipment.BOEID)
+	}
+	fallbackBOECalcID := strings.TrimSpace(calcCtx.Params.ID)
+	fallbackBOERefNo := ""
+	if boe != nil {
+		fallbackBOERefNo = strings.TrimSpace(boe.BENumber)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	var result models.TallyManualDoneResult
+	var markedKinds []string
+
+	err = transactions.WithinTx(context.Background(), db, func(tx *sql.Tx) error {
+		result = models.TallyManualDoneResult{ShipmentID: sid}
+		markedKinds = nil
+
+		lockQuery := fmt.Sprintf(`
+			SELECT id, status, COALESCE(tally_voucher_number, '')
+			FROM tally_voucher_logs
+			WHERE shipment_id = ? AND entry_kind = ?
+			  AND status IN (%s)
+			ORDER BY pushed_at DESC, rowid DESC
+			LIMIT 1`, activeLockStatusSQL)
+
+		for _, kind := range kinds {
+			var activeID, activeStatus, activeVchNo string
+			qErr := tx.QueryRow(lockQuery, sid, kind).Scan(&activeID, &activeStatus, &activeVchNo)
+			if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+				return fmt.Errorf("check active tally lock for %s: %w", kind, qErr)
+			}
+			if qErr == nil && isActiveLockStatus(activeStatus) {
+				switch activeStatus {
+				case "PUSHING":
+					return fmt.Errorf("cannot mark %s done manually: a push is already in progress (log %s)", kind, activeID)
+				case "UNKNOWN":
+					return fmt.Errorf("cannot mark %s done manually: previous push status is UNKNOWN — run Verify in Tally first (log %s)", kind, activeID)
+				case "INCIDENT":
+					return fmt.Errorf("cannot mark %s done manually: previous push recorded an ALTERED incident — verify or reset lock first (log %s)", kind, activeID)
+				case "PUSHED", "MANUAL_DONE":
+					if reqKind == EntryKindBoth {
+						result.Skipped = append(result.Skipped, kind)
+						continue
+					}
+					if activeStatus == "PUSHED" {
+						if activeVchNo != "" {
+							return fmt.Errorf("%s voucher is already pushed (Voucher #%s, log %s)", kind, activeVchNo, activeID)
+						}
+						return fmt.Errorf("%s voucher is already pushed (log %s)", kind, activeID)
+					}
+					if activeVchNo != "" {
+						return fmt.Errorf("%s voucher is already marked done manually (Voucher #%s, log %s)", kind, activeVchNo, activeID)
+					}
+					return fmt.Errorf("%s voucher is already marked done manually (log %s)", kind, activeID)
+				}
+			}
+
+			previewPtr := previewsByKind[kind]
+			vType := settings.InvoiceVoucherType
+			if kind == EntryKindBOE {
+				vType = settings.BOEVoucherType
+			}
+			vDate := operatorVoucherDate
+			totalAmt := int64(0)
+			primaryRef := strings.TrimSpace(calcCtx.Shipment.InvoiceNumber)
+			boeRef := fallbackBOERefNo
+			refType := ""
+			boeID := fallbackBOEID
+			boeCalcID := fallbackBOECalcID
+
+			if previewPtr != nil {
+				if strings.TrimSpace(previewPtr.VoucherType) != "" {
+					vType = previewPtr.VoucherType
+				}
+				if vDate == "" {
+					vDate = strings.TrimSpace(previewPtr.VoucherDate)
+				}
+				totalAmt = previewPtr.TotalAmountINR
+				primaryRef = previewPtr.PrimaryRefNo
+				boeRef = previewPtr.BOERefNo
+				refType = previewPtr.RefType
+				if strings.TrimSpace(previewPtr.BOEID) != "" {
+					boeID = previewPtr.BOEID
+				}
+				if strings.TrimSpace(previewPtr.BOECalcID) != "" {
+					boeCalcID = previewPtr.BOECalcID
+				}
+			}
+
+			logID := uuid.NewString()
+			logRow := models.TallyVoucherLog{
+				ID:                 logID,
+				ShipmentID:         sid,
+				BOEID:              boeID,
+				BOECalcID:          boeCalcID,
+				EntryKind:          kind,
+				VoucherType:        vType,
+				VoucherDate:        vDate,
+				TotalAmountINR:     totalAmt,
+				PrimaryRefNo:       primaryRef,
+				BOERefNo:           boeRef,
+				RefType:            refType,
+				Narration:          trimmedNote,
+				RemoteID:           "MANUAL-" + uuid.NewString(),
+				Status:             "MANUAL_DONE",
+				TallyVoucherNumber: trimmedVoucherNo,
+				TallyCompanyGUID:   strings.TrimSpace(settings.TallyCompanyGUID),
+				SourceHash:         sourceHash,
+				SourceSnapshotJSON: sourceSnapshotJSON,
+				PushedBy:           sess.UserID,
+				PushedAt:           now,
+			}
+
+			if iErr := insertTallyLogTx(tx, logRow); iErr != nil {
+				return iErr
+			}
+			if s.audit != nil {
+				if aErr := s.audit.RecordTableAuditTx(tx, "tally_voucher_logs", logID, "INSERT", sess.UserID, nil, logRow, map[string]any{"action": "MARK_MANUAL_DONE"}); aErr != nil {
+					return aErr
+				}
+			}
+
+			rowCopy := logRow
+			if kind == EntryKindInvoice {
+				result.Invoice = &rowCopy
+			} else {
+				result.BOE = &rowCopy
+			}
+			markedKinds = append(markedKinds, kind)
+		}
+		return nil
+	})
+	if err != nil {
+		return models.TallyManualDoneResult{}, err
+	}
+
+	switch {
+	case len(markedKinds) == 0 && len(result.Skipped) > 0:
+		result.Message = fmt.Sprintf("Entries already completed (skipped: %s)", strings.Join(result.Skipped, ", "))
+	case len(result.Skipped) > 0:
+		result.Message = fmt.Sprintf("Marked %s done manually (skipped: %s)", strings.Join(markedKinds, ", "), strings.Join(result.Skipped, ", "))
+	default:
+		result.Message = fmt.Sprintf("Marked %s done manually", strings.Join(markedKinds, " and "))
+	}
+	return result, nil
+}
+
+// UndoManualEntryDone transitions a MANUAL_DONE log row to RESET with a required reason
+// and audit trail, without requiring live Tally connectivity.
+func (s *Service) UndoManualEntryDone(logID, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching {
+		return errWaitingForCompanySwitch
+	}
+	sess, err := s.requirePerm(security.PermTallyPush)
+	if err != nil {
+		return err
+	}
+	cleanReason := strings.TrimSpace(reason)
+	if cleanReason == "" {
+		return errors.New("undo reason is required")
+	}
+
+	db := s.db
+	if db == nil {
+		return errors.New("database is not initialized")
+	}
+
+	logRow, err := loadTallyLogByID(db, logID)
+	if err != nil {
+		return err
+	}
+	if logRow.Status != "MANUAL_DONE" {
+		return fmt.Errorf("cannot undo manual entry for log %q in status %q (only MANUAL_DONE can be undone)", logRow.ID, logRow.Status)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	return transactions.WithinTx(context.Background(), db, func(tx *sql.Tx) error {
+		if _, uErr := tx.Exec(`
+			UPDATE tally_voucher_logs
+			SET status = 'RESET',
+			    reset_reason = ?,
+			    reset_by = ?,
+			    reset_at = ?
+			WHERE id = ?`,
+			cleanReason, sess.UserID, now, logRow.ID,
+		); uErr != nil {
+			return fmt.Errorf("undo manual entry for log %q: %w", logRow.ID, uErr)
+		}
+		afterRow, aErr := loadTallyLogByIDTx(tx, logRow.ID)
+		if aErr != nil {
+			return aErr
+		}
+		if s.audit != nil {
+			return s.audit.RecordTableAuditTx(tx, "tally_voucher_logs", logRow.ID, "UPDATE", sess.UserID, logRow, afterRow, map[string]any{
+				"action": "UNDO_MANUAL_DONE",
 				"reason": cleanReason,
 			})
 		}
@@ -2092,11 +2411,11 @@ func batchLoadRankedTallyLogs(db *sql.DB, shipmentIDs []string, baselineOnly boo
 		source_hash, source_snapshot_json, '' AS request_xml, '' AS response_xml, error_message,
 		pushed_by, pushed_at, reset_reason, reset_by, reset_at`
 
-	orderExpr := "CASE WHEN status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT') THEN 0 WHEN status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC, pushed_at DESC, rowid DESC"
+	orderExpr := fmt.Sprintf("CASE WHEN status IN (%s) THEN 0 WHEN status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC, pushed_at DESC, rowid DESC", activeLockStatusSQL)
 	statusFilter := ""
 	if baselineOnly {
-		orderExpr = "CASE WHEN status = 'PUSHED' THEN 0 ELSE 1 END ASC, pushed_at DESC, rowid DESC"
-		statusFilter = " AND status IN ('PUSHED', 'XML_EXPORTED')"
+		orderExpr = "CASE WHEN status IN ('PUSHED', 'MANUAL_DONE') THEN 0 ELSE 1 END ASC, pushed_at DESC, rowid DESC"
+		statusFilter = " AND status IN ('PUSHED', 'XML_EXPORTED', 'MANUAL_DONE')"
 	}
 
 	for start := 0; start < len(shipmentIDs); start += batchQueryChunkSize {
@@ -2464,14 +2783,14 @@ type sqlRowQueryer interface {
 
 func checkConflictingActivePushLock(q sqlRowQueryer, shipmentID, entryKind, excludeLogID string) error {
 	var conflictID, conflictStatus string
-	err := q.QueryRow(`
+	query := fmt.Sprintf(`
 		SELECT id, status
 		FROM tally_voucher_logs
 		WHERE shipment_id = ? AND entry_kind = ? AND id != ?
-		  AND status IN ('PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT')
+		  AND status IN (%s)
 		ORDER BY pushed_at DESC, rowid DESC
-		LIMIT 1`, shipmentID, entryKind, excludeLogID,
-	).Scan(&conflictID, &conflictStatus)
+		LIMIT 1`, activeLockStatusSQL)
+	err := q.QueryRow(query, shipmentID, entryKind, excludeLogID).Scan(&conflictID, &conflictStatus)
 	if err == nil {
 		return fmt.Errorf(
 			"voucher already has an active push lock (log %s, status %s); cannot verify log %s into PUSHED",
