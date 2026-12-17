@@ -80,6 +80,7 @@ const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
   readTimeoutSec: 10,
   writeTimeoutSec: 15,
   livePushEnabled: false,
+  requireDeliveryForPush: true,
 };
 
 function settingsToInput(s: TallySettings): TallySettingsInput {
@@ -100,6 +101,7 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
     readTimeoutSec: s.readTimeoutSec > 0 ? s.readTimeoutSec : 10,
     writeTimeoutSec: s.writeTimeoutSec > 0 ? s.writeTimeoutSec : 15,
     livePushEnabled: Boolean(s.livePushEnabled),
+    requireDeliveryForPush: Boolean(s.requireDeliveryForPush),
   };
 }
 
@@ -943,6 +945,26 @@ export function TallyMappingPage() {
                   disabled={!canEdit || !isAdmin}
                   onCheckedChange={(checked) =>
                     setSettingsForm((prev) => ({ ...prev, livePushEnabled: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tally-require-delivery" className="text-sm font-medium">
+                    Require delivery done before Ready / Push
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    When enabled, shipments must reach Delivered / Delivery Done before appearing as Ready in Tally Push.
+                  </p>
+                </div>
+                <Switch
+                  id="tally-require-delivery"
+                  aria-label="Require delivery done before Ready / Push"
+                  checked={settingsForm.requireDeliveryForPush}
+                  disabled={!canEdit}
+                  onCheckedChange={(checked) =>
+                    setSettingsForm((prev) => ({ ...prev, requireDeliveryForPush: checked }))
                   }
                 />
               </div>

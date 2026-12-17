@@ -46,6 +46,7 @@ import { tallyService, type TallyVoucherLog } from '@/services/tally-service';
 
 const LOG_STATUS_VARIANTS: Record<string, BadgeProps['variant']> = {
   PUSHED: 'success',
+  MANUAL_DONE: 'info',
   PUSHING: 'info',
   UNKNOWN: 'warning',
   INCIDENT: 'destructive',
@@ -57,6 +58,7 @@ const LOG_STATUS_VARIANTS: Record<string, BadgeProps['variant']> = {
 const ALL_STATUSES = [
   'ALL',
   'PUSHED',
+  'MANUAL_DONE',
   'PUSHING',
   'UNKNOWN',
   'INCIDENT',
@@ -105,6 +107,9 @@ export function TallyAuditLogTab({
   const [resetTarget, setResetTarget] = React.useState<TallyVoucherLog | null>(null);
   const [resetReason, setResetReason] = React.useState('');
   const [resetting, setResetting] = React.useState(false);
+  const [undoTarget, setUndoTarget] = React.useState<TallyVoucherLog | null>(null);
+  const [undoReason, setUndoReason] = React.useState('');
+  const [undoing, setUndoing] = React.useState(false);
 
   const loadLogs = React.useCallback(async () => {
     setLoading(true);
@@ -203,6 +208,35 @@ export function TallyAuditLogTab({
     }
   };
 
+  const openUndoDialog = (log: TallyVoucherLog) => {
+    setUndoTarget(log);
+    setUndoReason('');
+  };
+
+  const handleConfirmUndo = async () => {
+    if (!undoTarget || !canEdit) return;
+    const trimmed = undoReason.trim();
+    if (!trimmed) {
+      toast.error('Undo reason is required.');
+      return;
+    }
+    setUndoing(true);
+    try {
+      await tallyService.undoManualEntryDone(undoTarget.id, trimmed);
+      toast.success('Manual Tally entry mark undone.');
+      setUndoTarget(null);
+      setUndoReason('');
+      await loadLogs();
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        onCompanySwitchWaitDetected?.();
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUndoing(false);
+    }
+  };
+
   return (
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -292,6 +326,7 @@ export function TallyAuditLogTab({
                     log.status === 'INCIDENT' ||
                     log.status === 'XML_EXPORTED';
                   const canReset = log.status === 'PUSHED' || log.status === 'INCIDENT';
+                  const canUndoManual = log.status === 'MANUAL_DONE';
                   const isBusy = busyLogId === log.id;
                   return (
                     <TableRow key={log.id}>
@@ -377,6 +412,19 @@ export function TallyAuditLogTab({
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
                               Reset Push Lock
+                            </Button>
+                          )}
+                          {canUndoManual && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={!canEdit || isBusy}
+                              onClick={() => openUndoDialog(log)}
+                              className="h-7 gap-1 px-2 text-xs"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Undo Manual
                             </Button>
                           )}
                         </div>
@@ -507,6 +555,68 @@ export function TallyAuditLogTab({
                 <CheckCircle2 className="h-4 w-4" />
               )}
               Confirm Reset
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Undo Manual Entry Done Dialog */}
+      <Dialog
+        open={Boolean(undoTarget)}
+        onOpenChange={(open) => {
+          if (!open && !undoing) {
+            setUndoTarget(null);
+            setUndoReason('');
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <RotateCcw className="h-4 w-4 text-primary" />
+              Undo Manual Tally Entry
+            </DialogTitle>
+            <DialogDescription>
+              Reverts the manual completion lock for{' '}
+              <span className="font-mono font-semibold">{undoTarget?.remoteId}</span>{' '}
+              and returns this entry to the Tally Push queue while preserving audit history.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="tally-undo-manual-reason">Reason *</Label>
+            <Textarea
+              id="tally-undo-manual-reason"
+              value={undoReason}
+              onChange={(e) => setUndoReason(e.target.value)}
+              placeholder="Explain why the manual entry mark is being undone..."
+              rows={3}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={undoing}
+              onClick={() => {
+                setUndoTarget(null);
+                setUndoReason('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={undoing || undoReason.trim().length === 0}
+              onClick={() => void handleConfirmUndo()}
+              className="gap-1.5"
+            >
+              {undoing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4" />
+              )}
+              Confirm Undo
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -61,6 +61,7 @@ vi.mock('@/services/tally-service', () => ({
     listPushLogs: vi.fn(),
     verifyPushStatus: vi.fn(),
     resetPushLock: vi.fn(),
+    undoManualEntryDone: vi.fn(),
     isPushInProgress: vi.fn(),
   },
 }));
@@ -92,6 +93,7 @@ const defaultSettings = {
   readTimeoutSec: 10,
   writeTimeoutSec: 15,
   livePushEnabled: false,
+  requireDeliveryForPush: true,
   lastSyncedAt: '2026-12-16T10:00:00Z',
   updatedAt: '2026-12-16T10:00:00Z',
   updatedBy: 'admin',
@@ -236,6 +238,7 @@ function setupDefaultMocks() {
     message: 'Synced 7 ledgers and 2 voucher types',
   });
   vi.mocked(tallyService.listPushLogs).mockResolvedValue([]);
+  vi.mocked(tallyService.undoManualEntryDone).mockResolvedValue(undefined);
   vi.mocked(tallyService.isPushInProgress).mockResolvedValue(false);
 
   vi.mocked(supplierService.list).mockResolvedValue({
@@ -267,6 +270,9 @@ function renderPage() {
 describe('TallyMappingPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
     setupDefaultMocks();
   });
 
@@ -814,5 +820,175 @@ describe('TallyMappingPage', () => {
     expect(
       screen.getByDisplayValue('f1f3b485-828b-4a5a-85ad-c4d62db5ae79-001fb8c0'),
     ).toBeInTheDocument();
+  });
+
+  it('renders Require delivery done before Ready / Push switch, preserves explicit false, and saves toggled value', async () => {
+    const { unmount } = renderPage();
+
+    const deliveryToggle = await screen.findByRole('switch', {
+      name: /Require delivery done before Ready \/ Push/i,
+    });
+    expect(deliveryToggle).toBeChecked();
+
+    fireEvent.click(deliveryToggle);
+    expect(deliveryToggle).not.toBeChecked();
+
+    const saveButtons = screen.getAllByRole('button', { name: /Save Settings/i });
+    fireEvent.click(saveButtons[0]!);
+
+    await waitFor(() => {
+      expect(tallyService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requireDeliveryForPush: false,
+        }),
+      );
+    });
+
+    unmount();
+    vi.clearAllMocks();
+    setupDefaultMocks();
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...defaultSettings,
+      requireDeliveryForPush: false,
+    });
+
+    renderPage();
+
+    const reloadedToggle = await screen.findByRole('switch', {
+      name: /Require delivery done before Ready \/ Push/i,
+    });
+    expect(reloadedToggle).not.toBeChecked();
+
+    fireEvent.click(reloadedToggle);
+    expect(reloadedToggle).toBeChecked();
+
+    const saveButtons2 = screen.getAllByRole('button', { name: /Save Settings/i });
+    fireEvent.click(saveButtons2[0]!);
+
+    await waitFor(() => {
+      expect(tallyService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requireDeliveryForPush: true,
+        }),
+      );
+    });
+  });
+
+  it('displays MANUAL_DONE audit log with badge, status filter, Undo Manual reason dialog, and hides Verify/Reset Push Lock', async () => {
+    vi.mocked(tallyService.listPushLogs).mockResolvedValue([
+      {
+        id: 'log-pushed',
+        shipmentId: 'sh-10',
+        boeId: 'boe-10',
+        boeCalcId: 'calc-10',
+        entryKind: 'INVOICE',
+        voucherType: 'Purchase',
+        voucherDate: '2026-11-10',
+        totalAmountInr: 100000,
+        primaryRefNo: 'INV-010/10.11.26',
+        boeRefNo: '',
+        refType: 'New Ref',
+        narration: 'Being Raw Materials Cleared',
+        remoteId: 'IMPMGR-comp1-sh10-INVOICE',
+        status: 'PUSHED',
+        tallyMasterId: 'MID-10',
+        tallyVoucherNumber: 'PUR-10',
+        tallyCompanyGuid: 'guid-tally-999',
+        alteredCount: 0,
+        sourceHash: 'hash10',
+        sourceSnapshotJson: '{}',
+        requestXml: '<ENVELOPE />',
+        responseXml: '<RESPONSE />',
+        errorMessage: '',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-16T09:00:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+      {
+        id: 'log-manual',
+        shipmentId: 'sh-11',
+        boeId: 'boe-11',
+        boeCalcId: 'calc-11',
+        entryKind: 'BOE',
+        voucherType: 'Import Purchases',
+        voucherDate: '2026-11-11',
+        totalAmountInr: 55000,
+        primaryRefNo: 'INV-011/11.11.26',
+        boeRefNo: 'BOE-011/11.11.26',
+        refType: 'New Ref',
+        narration: 'Entered manually in Tally',
+        remoteId: 'IMPMGR-comp1-sh11-BOE',
+        status: 'MANUAL_DONE',
+        tallyMasterId: '',
+        tallyVoucherNumber: 'MAN-011',
+        tallyCompanyGuid: '',
+        alteredCount: 0,
+        sourceHash: 'hash11',
+        sourceSnapshotJson: '{}',
+        requestXml: '',
+        responseXml: '',
+        errorMessage: '',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-16T09:30:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+    ]);
+
+    renderPage();
+
+    const auditTab = await screen.findByRole('tab', { name: /Push History|Audit Log/i });
+    fireEvent.mouseDown(auditTab, { button: 0 });
+    fireEvent.click(auditTab);
+
+    const manualRemoteEl = await screen.findByText('IMPMGR-comp1-sh11-BOE');
+    const manualRow = manualRemoteEl.closest('tr')!;
+    expect(within(manualRow).getByText('MANUAL_DONE')).toBeInTheDocument();
+    expect(within(manualRow).queryByRole('button', { name: /Verify in Tally/i })).not.toBeInTheDocument();
+    expect(within(manualRow).queryByRole('button', { name: /Reset Push Lock/i })).not.toBeInTheDocument();
+
+    const undoBtn = within(manualRow).getByRole('button', { name: /Undo Manual/i });
+    expect(undoBtn).toBeInTheDocument();
+
+    // Filter by MANUAL_DONE status
+    const statusFilterTrigger = screen.getByRole('combobox', { name: /Filter by status/i });
+    fireEvent.keyDown(statusFilterTrigger, { key: 'Enter' });
+    const manualDoneOption = await screen.findByRole('option', { name: 'MANUAL_DONE' });
+    fireEvent.click(manualDoneOption);
+
+    await waitFor(() => {
+      expect(screen.queryByText('IMPMGR-comp1-sh10-INVOICE')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('IMPMGR-comp1-sh11-BOE')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Verify in Tally/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Reset Push Lock/i })).not.toBeInTheDocument();
+
+    // Open Undo Manual dialog and require a non-blank reason
+    fireEvent.click(screen.getByRole('button', { name: /Undo Manual/i }));
+    const dialog = await screen.findByRole('dialog');
+    const confirmBtn = within(dialog).getByRole('button', { name: /Confirm Undo|Undo Manual/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const reasonInput = within(dialog).getByLabelText(/Reason/i);
+    fireEvent.change(reasonInput, { target: { value: '   ' } });
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.change(reasonInput, { target: { value: 'Entered in wrong Tally period' } });
+    expect(confirmBtn).not.toBeDisabled();
+
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-manual',
+        'Entered in wrong Tally period',
+      );
+    });
+    await waitFor(() => {
+      expect(tallyService.listPushLogs).toHaveBeenCalledTimes(2);
+    });
   });
 });
