@@ -74,23 +74,27 @@ vi.mock('@/services/boe-service', () => ({
   },
 }));
 
-vi.mock('@/services/tally-service', () => ({
-  tallyService: {
-    getSettings: vi.fn(),
-    listEligibleShipments: vi.fn(),
-    previewShipmentVouchers: vi.fn(),
-    runSafetyCheck: vi.fn(),
-    exportVoucherXml: vi.fn(),
-    pushVoucher: vi.fn(),
-    pushBothVouchers: vi.fn(),
-    verifyPushStatus: vi.fn(),
-    resetPushLock: vi.fn(),
-    markManualEntryDone: vi.fn(),
-    undoManualEntryDone: vi.fn(),
-    listPushLogs: vi.fn(),
-    isPushInProgress: vi.fn(),
-  },
-}));
+vi.mock('@/services/tally-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/tally-service')>();
+  return {
+    ...actual,
+    tallyService: {
+      getSettings: vi.fn(),
+      listEligibleShipments: vi.fn(),
+      previewShipmentVouchers: vi.fn(),
+      runSafetyCheck: vi.fn(),
+      exportVoucherXml: vi.fn(),
+      pushVoucher: vi.fn(),
+      pushBothVouchers: vi.fn(),
+      verifyPushStatus: vi.fn(),
+      resetPushLock: vi.fn(),
+      markManualEntryDone: vi.fn(),
+      undoManualEntryDone: vi.fn(),
+      listPushLogs: vi.fn(),
+      isPushInProgress: vi.fn(),
+    },
+  };
+});
 
 const baseSettings: TallySettings = {
   id: 1,
@@ -1579,5 +1583,188 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
         'BOE calc added now',
       );
     });
+  });
+
+  it('disables Both Done on half-INCIDENT/UNKNOWN rows, shows Completed entry skip banner for half-completed rows, and supports dual-MANUAL_DONE Undo selector', async () => {
+    const baseRow = queueFixtures[0]!;
+    const halfCompletedRow: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-HALF-PUSHED',
+      invoiceNumber: 'INV-HALF-PUSHED',
+      invoiceStatus: 'PUSHED',
+      invoiceVoucherNumber: 'PUR-501',
+      invoiceLogId: 'log-half-inv',
+      boeStatus: '',
+      boeVoucherNumber: '',
+      boeLogId: '',
+    };
+    const dualManualRow: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-DUAL-MAN',
+      invoiceNumber: 'INV-DUAL-MAN',
+      invoiceStatus: 'MANUAL_DONE',
+      invoiceVoucherNumber: 'MAN-INV-9',
+      invoiceLogId: 'log-dual-inv-9',
+      boeStatus: 'MANUAL_DONE',
+      boeVoucherNumber: 'MAN-BOE-9',
+      boeLogId: 'log-dual-boe-9',
+    };
+    const incidentRow = queueFixtures.find((r) => r.shipmentId === 'SHP-INCIDENT-6')!;
+    const unknownRow = queueFixtures.find((r) => r.shipmentId === 'SHP-PUSHED-5')!;
+
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([
+      incidentRow,
+      unknownRow,
+      halfCompletedRow,
+      dualManualRow,
+    ]);
+
+    renderTallyPush();
+
+    // 1. Half-INCIDENT row (SHP-INCIDENT-6: Invoice=INCIDENT, BOE=FAILED):
+    // Invoice Done & Both Done disabled, BOE Done remains enabled.
+    const incTr = (await screen.findByText('INV-INC-6')).closest('tr')!;
+    fireEvent.click(within(incTr).getByRole('button', { name: /Mark Done/i }));
+    expect(await screen.findByRole('button', { name: /Invoice Done/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /BOE Done/i })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: /Both Done/i })).toBeDisabled();
+    // Close popover
+    fireEvent.click(within(incTr).getByRole('button', { name: /Mark Done/i }));
+
+    // 2. Half-UNKNOWN row (SHP-PUSHED-5: Invoice=PUSHED, BOE=UNKNOWN):
+    // Both entries are locked, so the Mark Done trigger itself is disabled.
+    const unkTr = screen.getByText('INV-PUSH-5').closest('tr')!;
+    expect(within(unkTr).getByRole('button', { name: /Mark Done/i })).toBeDisabled();
+
+    // 3. Half-PUSHED row (Invoice=PUSHED, BOE=unlocked): Both Done enabled and shows Completed entry skip banner.
+    const halfTr = screen.getByText('INV-HALF-PUSHED').closest('tr')!;
+    fireEvent.click(within(halfTr).getByRole('button', { name: /Mark Done/i }));
+    const bothDoneBtn = await screen.findByRole('button', { name: /Both Done/i });
+    expect(bothDoneBtn).not.toBeDisabled();
+    fireEvent.click(bothDoneBtn);
+
+    const markDialog = await screen.findByRole('dialog');
+    expect(within(markDialog).getByText(/Completed entry will be skipped/i)).toBeInTheDocument();
+    expect(
+      within(markDialog).getByText(/One entry is already completed \(Pushed \/ Manual Done\)/i),
+    ).toBeInTheDocument();
+    fireEvent.click(within(markDialog).getByRole('button', { name: /Cancel/i }));
+
+    // 4. Dual-MANUAL_DONE row in Entry Finished Shipments: Undo dialog lets operator pick Invoice or BOE.
+    const dualTr = screen.getByText('INV-DUAL-MAN').closest('tr')!;
+    fireEvent.click(within(dualTr).getByRole('button', { name: /Undo Manual/i }));
+
+    const undoDialog = await screen.findByRole('dialog');
+    expect(within(undoDialog).getByText(/Entry to Undo/i)).toBeInTheDocument();
+    fireEvent.click(within(undoDialog).getByRole('button', { name: /BOE \(#MAN-BOE-9\)/i }));
+    fireEvent.change(within(undoDialog).getByLabelText(/Undo Reason/i), {
+      target: { value: 'Re-push BOE via Tally' },
+    });
+    fireEvent.click(within(undoDialog).getByRole('button', { name: /Confirm Undo/i }));
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-dual-boe-9',
+        'Re-push BOE via Tally',
+      );
+    });
+  });
+
+  it('clears stale BLOCK safety report after Undo Manual Done so Download Tally XML is re-enabled', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    const manualDoneLog = {
+      id: 'log-man-stale-1',
+      shipmentId: 'SHP-STALE-SAFETY',
+      boeId: 'boe-1',
+      boeCalcId: 'calc-1',
+      entryKind: 'INVOICE',
+      voucherType: 'Purchase',
+      voucherDate: '2026-11-05',
+      totalAmountInr: 1507369,
+      primaryRefNo: 'CNF-2610-03/08.10.26',
+      boeRefNo: '',
+      refType: 'New Ref',
+      narration: 'Manually entered',
+      remoteId: 'MANUAL-comp-1-SHP-STALE-SAFETY-INVOICE-1',
+      status: 'MANUAL_DONE',
+      tallyMasterId: '',
+      tallyVoucherNumber: 'MAN-500',
+      tallyCompanyGuid: '',
+      alteredCount: 0,
+      sourceHash: 'hash-inv-1',
+      sourceSnapshotJson: '{}',
+      requestXml: '',
+      responseXml: '',
+      errorMessage: '',
+      pushedBy: 'admin',
+      pushedAt: '2026-12-17T10:00:00Z',
+      resetReason: '',
+      resetBy: '',
+      resetAt: '',
+    };
+
+    vi.mocked(tallyService.previewShipmentVouchers)
+      .mockResolvedValueOnce(
+        makePreviewFixture({
+          shipmentId: 'SHP-STALE-SAFETY',
+          logs: [manualDoneLog],
+        }),
+      )
+      .mockResolvedValue(
+        makePreviewFixture({
+          shipmentId: 'SHP-STALE-SAFETY',
+          logs: [{ ...manualDoneLog, status: 'RESET', resetReason: 'Undone' }],
+        }),
+      );
+
+    vi.mocked(tallyService.runSafetyCheck).mockResolvedValue({
+      ...passingSafetyReport('INVOICE', true),
+      canPush: false,
+      canExportXml: false,
+      blockingReasons: ['Invoice voucher already marked MANUAL_DONE'],
+      checks: [
+        {
+          id: 'local_lock_and_eligibility',
+          name: 'Local Lock & Eligibility',
+          status: 'BLOCK',
+          passed: false,
+          message: 'Invoice voucher already marked MANUAL_DONE',
+        },
+      ],
+    });
+
+    renderTallyPush('/tally-push?shipmentId=SHP-STALE-SAFETY');
+    const dialog = await screen.findByRole('dialog');
+
+    // Run Safety Check while MANUAL_DONE -> returns BLOCK and canExportXml: false
+    fireEvent.click(within(dialog).getByRole('button', { name: /Run Safety Check/i }));
+    await waitFor(() => {
+      expect(within(dialog).getByText('BLOCK')).toBeInTheDocument();
+    });
+    expect(within(dialog).getByRole('button', { name: /Download Tally XML/i })).toBeDisabled();
+
+    // Undo Manual Done -> clears stale safety report and reloads unlocked preview
+    fireEvent.click(within(dialog).getByRole('button', { name: /Undo Manual Done/i }));
+    fireEvent.change(await within(dialog).findByLabelText(/Undo Reason/i), {
+      target: { value: 'Need XML export instead' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Undo/i }));
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-man-stale-1',
+        'Need XML export instead',
+      );
+    });
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', { name: /Download Tally XML/i }),
+      ).not.toBeDisabled();
+    });
+    expect(within(dialog).queryByText('BLOCK')).not.toBeInTheDocument();
   });
 });

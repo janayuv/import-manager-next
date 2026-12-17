@@ -51,6 +51,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import {
+  ACTIVE_BLOCKING_STATUSES,
+  FINISHED_ENTRY_STATUSES,
+  LOCKED_LOG_STATUSES,
   tallyService,
   type TallyPushQueueRow,
   type TallySettings,
@@ -68,12 +71,10 @@ type QueueStatusFilter =
 
 type ManualEntryKindChoice = 'INVOICE' | 'BOE' | 'BOTH';
 
-const FINISHED_STATUSES = new Set(['PUSHED', 'MANUAL_DONE']);
 const INACTIVE_LOG_STATUSES = new Set(['', 'RESET', 'FAILED']);
-const LOCKED_LOG_STATUSES = new Set(['PUSHING', 'PUSHED', 'MANUAL_DONE', 'UNKNOWN', 'INCIDENT']);
 
 function isRowFinished(row: TallyPushQueueRow): boolean {
-  return FINISHED_STATUSES.has(row.invoiceStatus) && FINISHED_STATUSES.has(row.boeStatus);
+  return FINISHED_ENTRY_STATUSES.has(row.invoiceStatus) && FINISHED_ENTRY_STATUSES.has(row.boeStatus);
 }
 
 function hasActiveOrPendingLog(row: TallyPushQueueRow): boolean {
@@ -82,6 +83,10 @@ function hasActiveOrPendingLog(row: TallyPushQueueRow): boolean {
 
 function isEntryLocked(status: string): boolean {
   return LOCKED_LOG_STATUSES.has(status);
+}
+
+function isEntryBlockingBoth(status: string): boolean {
+  return ACTIVE_BLOCKING_STATUSES.has(status);
 }
 
 function matchesQueueSearch(row: TallyPushQueueRow, query: string): boolean {
@@ -450,6 +455,14 @@ export function TallyPushPage() {
     setFinishedPage(1);
   }, [search, finishedPageSize]);
 
+  React.useEffect(() => {
+    setCurrentPage((prev) => Math.min(prev, totalPages));
+  }, [totalPages]);
+
+  React.useEffect(() => {
+    setFinishedPage((prev) => Math.min(prev, finishedTotalPages));
+  }, [finishedTotalPages]);
+
   const metrics = React.useMemo(() => {
     let readyCount = 0;
     let pendingXmlCount = 0;
@@ -673,7 +686,7 @@ export function TallyPushPage() {
                   description={
                     rows.length === 0
                       ? 'Shipments appear here once they have a linked Bill of Entry or duty calculation.'
-                      : 'Try clearing or adjusting your search query or status filter.'
+                      : 'Try clearing or adjusting your search query, status filter, or the Delivered only / Hide finished toggles.'
                   }
                 />
               ) : (
@@ -853,8 +866,10 @@ export function TallyPushPage() {
                                         variant="ghost"
                                         size="sm"
                                         disabled={
-                                          isEntryLocked(row.invoiceStatus) &&
-                                          isEntryLocked(row.boeStatus)
+                                          isEntryBlockingBoth(row.invoiceStatus) ||
+                                          isEntryBlockingBoth(row.boeStatus) ||
+                                          (isEntryLocked(row.invoiceStatus) &&
+                                            isEntryLocked(row.boeStatus))
                                         }
                                         onClick={() => openQuickMarkDialog(row, 'BOTH')}
                                         className="justify-start text-xs"
@@ -1196,12 +1211,14 @@ export function TallyPushPage() {
 
           <div className="space-y-3">
             {quickMarkTarget?.entryKind === 'BOTH' &&
-              (isEntryLocked(quickMarkTarget.row.invoiceStatus) ||
-                isEntryLocked(quickMarkTarget.row.boeStatus)) && (
+              ((FINISHED_ENTRY_STATUSES.has(quickMarkTarget.row.invoiceStatus) &&
+                !isEntryLocked(quickMarkTarget.row.boeStatus)) ||
+                (FINISHED_ENTRY_STATUSES.has(quickMarkTarget.row.boeStatus) &&
+                  !isEntryLocked(quickMarkTarget.row.invoiceStatus))) && (
                 <StatusBanner
                   variant="info"
-                  title="Locked entry will be skipped"
-                  description="One entry is already locked (Pushed/Manual Done/Active); only the unlocked entry will be marked as Manual Done."
+                  title="Completed entry will be skipped"
+                  description="One entry is already completed (Pushed / Manual Done); only the remaining entry will be marked as Manual Done."
                 />
               )}
 

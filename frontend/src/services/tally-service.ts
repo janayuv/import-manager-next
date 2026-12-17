@@ -68,6 +68,17 @@ export type {
 
 const TallyBindings = wrapServiceBindings(RawTallyBindings);
 
+export const FINISHED_ENTRY_STATUSES: ReadonlySet<string> = new Set(['PUSHED', 'MANUAL_DONE']);
+export const ACTIVE_BLOCKING_STATUSES: ReadonlySet<string> = new Set([
+  'PUSHING',
+  'UNKNOWN',
+  'INCIDENT',
+]);
+export const LOCKED_LOG_STATUSES: ReadonlySet<string> = new Set([
+  ...FINISHED_ENTRY_STATUSES,
+  ...ACTIVE_BLOCKING_STATUSES,
+]);
+
 export const tallyService = {
   getSettings(): Promise<TallySettings> {
     return TallyBindings.GetSettings();

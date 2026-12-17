@@ -34,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import {
+  LOCKED_LOG_STATUSES,
   tallyService,
   type TallyDriftDiff,
   type TallyPushRequest,
@@ -62,8 +63,6 @@ const EMPTY_EDITS: EditableVoucherFields = {
   boeRefNo: '',
   narration: '',
 };
-
-const LOCKED_LOG_STATUSES = new Set(['PUSHING', 'PUSHED', 'MANUAL_DONE', 'UNKNOWN', 'INCIDENT']);
 
 const CHECK_STATUS_VARIANT: Record<string, BadgeProps['variant']> = {
   PASS: 'success',
@@ -504,16 +503,21 @@ export function TallyVoucherPreviewDialog({
 
   const handleConfirmMarkManualDone = async () => {
     if (!canPushPerm || !manualDoneKind || !shipmentId) return;
+    const mutatedKind = manualDoneKind;
     setMarkingManualDone(true);
     try {
       const res = await tallyService.markManualEntryDone({
         shipmentId,
-        entryKind: manualDoneKind,
+        entryKind: mutatedKind,
         tallyVoucherNumber: manualVoucherNumber.trim(),
         voucherDate: manualVoucherDate.trim(),
         note: manualNote.trim(),
       });
-      toast.success(res.message || `Marked ${manualDoneKind} entry as manually done.`);
+      toast.success(res.message || `Marked ${mutatedKind} entry as manually done.`);
+      setSafetyReports((prev) => ({
+        ...prev,
+        [mutatedKind]: null,
+      }));
       setManualDoneKind(null);
       setManualVoucherNumber('');
       setManualVoucherDate('');
@@ -537,10 +541,19 @@ export function TallyVoucherPreviewDialog({
       toast.error('Undo reason is required.');
       return;
     }
+    const mutatedKind: EntryKind | null =
+      undoManualTarget.entryKind === 'INVOICE'
+        ? 'INVOICE'
+        : undoManualTarget.entryKind === 'BOE'
+          ? 'BOE'
+          : null;
     setUndoingManual(true);
     try {
       await tallyService.undoManualEntryDone(undoManualTarget.id, trimmed);
       toast.success('Manual done status undone.');
+      setSafetyReports((prev) =>
+        mutatedKind ? { ...prev, [mutatedKind]: null } : { INVOICE: null, BOE: null },
+      );
       setUndoManualTarget(null);
       setUndoManualReason('');
       await loadPreviews(true);
