@@ -78,11 +78,20 @@ export function ListPushLogs(shipmentID: string): $CancellablePromise<models$0.T
 }
 
 /**
+ * MarkManualEntryDone marks one or both vouchers of a shipment as manually entered in Tally Prime.
+ */
+export function MarkManualEntryDone(req: models$0.TallyManualDoneRequest): $CancellablePromise<models$0.TallyManualDoneResult> {
+    return $Call.ByID(2085230264, req).then(($result: any) => {
+        return $$createType8($result);
+    });
+}
+
+/**
  * PreviewShipmentVouchers builds both Invoice Entry and BOE Entry previews for a shipment.
  */
 export function PreviewShipmentVouchers(shipmentID: string): $CancellablePromise<models$0.TallyShipmentPreviews> {
     return $Call.ByID(1810682476, shipmentID).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType9($result);
     });
 }
 
@@ -91,7 +100,7 @@ export function PreviewShipmentVouchers(shipmentID: string): $CancellablePromise
  */
 export function PushBothVouchers(invoiceReq: models$0.TallyPushRequest, boeReq: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyPushBothResult> {
     return $Call.ByID(2951398343, invoiceReq, boeReq).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
 }
 
@@ -100,7 +109,7 @@ export function PushBothVouchers(invoiceReq: models$0.TallyPushRequest, boeReq: 
  */
 export function PushVoucher(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyPushResult> {
     return $Call.ByID(4076551123, req).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType11($result);
     });
 }
 
@@ -116,7 +125,7 @@ export function ResetPushLock(logID: string, reason: string): $CancellablePromis
  */
 export function RunSafetyCheck(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallySafetyReport> {
     return $Call.ByID(309936630, req).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType12($result);
     });
 }
 
@@ -143,7 +152,7 @@ export function SaveSettings($in: models$0.TallySettingsInput): $CancellableProm
  */
 export function SyncFromTally(): $CancellablePromise<models$0.TallySyncResult> {
     return $Call.ByID(2640753946).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType13($result);
     });
 }
 
@@ -152,8 +161,15 @@ export function SyncFromTally(): $CancellablePromise<models$0.TallySyncResult> {
  */
 export function TestConnection(serverURL: string, readTimeoutSec: number): $CancellablePromise<models$0.TallyConnectionResult> {
     return $Call.ByID(1062770451, serverURL, readTimeoutSec).then(($result: any) => {
-        return $$createType13($result);
+        return $$createType14($result);
     });
+}
+
+/**
+ * UndoManualEntryDone transitions a MANUAL_DONE log back to RESET without requiring Tally connectivity.
+ */
+export function UndoManualEntryDone(logID: string, reason: string): $CancellablePromise<void> {
+    return $Call.ByID(4146041925, logID, reason);
 }
 
 /**
@@ -161,7 +177,7 @@ export function TestConnection(serverURL: string, readTimeoutSec: number): $Canc
  */
 export function VerifyPushStatus(logID: string): $CancellablePromise<models$0.TallyVerifyResult> {
     return $Call.ByID(718970644, logID).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType15($result);
     });
 }
 
@@ -174,10 +190,11 @@ const $$createType4 = models$0.TallyPushQueueRow.createFrom;
 const $$createType5 = $Create.Array($$createType4);
 const $$createType6 = models$0.TallyVoucherLog.createFrom;
 const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = models$0.TallyShipmentPreviews.createFrom;
-const $$createType9 = models$0.TallyPushBothResult.createFrom;
-const $$createType10 = models$0.TallyPushResult.createFrom;
-const $$createType11 = models$0.TallySafetyReport.createFrom;
-const $$createType12 = models$0.TallySyncResult.createFrom;
-const $$createType13 = models$0.TallyConnectionResult.createFrom;
-const $$createType14 = models$0.TallyVerifyResult.createFrom;
+const $$createType8 = models$0.TallyManualDoneResult.createFrom;
+const $$createType9 = models$0.TallyShipmentPreviews.createFrom;
+const $$createType10 = models$0.TallyPushBothResult.createFrom;
+const $$createType11 = models$0.TallyPushResult.createFrom;
+const $$createType12 = models$0.TallySafetyReport.createFrom;
+const $$createType13 = models$0.TallySyncResult.createFrom;
+const $$createType14 = models$0.TallyConnectionResult.createFrom;
+const $$createType15 = models$0.TallyVerifyResult.createFrom;

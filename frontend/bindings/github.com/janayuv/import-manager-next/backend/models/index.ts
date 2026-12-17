@@ -292,6 +292,8 @@ export {
     TallyDriftDiff,
     TallyLedger,
     TallyLoadedCompany,
+    TallyManualDoneRequest,
+    TallyManualDoneResult,
     TallyMappingsBundle,
     TallyMappingsInput,
     TallyPushBothResult,

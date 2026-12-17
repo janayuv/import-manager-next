@@ -8,6 +8,8 @@ import type {
   TallyDriftDiff,
   TallyLedger,
   TallyLoadedCompany,
+  TallyManualDoneRequest,
+  TallyManualDoneResult,
   TallyMappingsBundle,
   TallyMappingsInput,
   TallyPushBothResult,
@@ -39,6 +41,8 @@ export type {
   TallyDriftDiff,
   TallyLedger,
   TallyLoadedCompany,
+  TallyManualDoneRequest,
+  TallyManualDoneResult,
   TallyMappingsBundle,
   TallyMappingsInput,
   TallyPushBothResult,
@@ -109,6 +113,12 @@ export const tallyService = {
   },
   resetPushLock(logId: string, reason: string): Promise<void> {
     return TallyBindings.ResetPushLock(logId, reason);
+  },
+  markManualEntryDone(req: TallyManualDoneRequest): Promise<TallyManualDoneResult> {
+    return TallyBindings.MarkManualEntryDone(req);
+  },
+  undoManualEntryDone(logId: string, reason: string): Promise<void> {
+    return TallyBindings.UndoManualEntryDone(logId, reason);
   },
   listPushLogs(shipmentId = ''): Promise<TallyVoucherLog[]> {
     return TallyBindings.ListPushLogs(shipmentId).then((r) => r ?? []);

@@ -18609,6 +18609,84 @@ export class TallyLoadedCompany {
 }
 
 /**
+ * TallyManualDoneRequest marks one or both vouchers of a shipment as manually entered in Tally.
+ */
+export class TallyManualDoneRequest {
+    "shipmentId": string;
+
+    /**
+     * "INVOICE", "BOE", or "BOTH"
+     */
+    "entryKind": string;
+    "tallyVoucherNumber"?: string;
+    "voucherDate"?: string;
+    "note"?: string;
+
+    /** Creates a new TallyManualDoneRequest instance. */
+    constructor($$source: Partial<TallyManualDoneRequest> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("entryKind" in $$source)) {
+            this["entryKind"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyManualDoneRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyManualDoneRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TallyManualDoneRequest($$parsedSource as Partial<TallyManualDoneRequest>);
+    }
+}
+
+/**
+ * TallyManualDoneResult reports the outcome of marking vouchers as manually done in Tally.
+ */
+export class TallyManualDoneResult {
+    "shipmentId": string;
+    "invoice"?: TallyVoucherLog | null;
+    "boe"?: TallyVoucherLog | null;
+    "skipped"?: string[];
+    "message": string;
+
+    /** Creates a new TallyManualDoneResult instance. */
+    constructor($$source: Partial<TallyManualDoneResult> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TallyManualDoneResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TallyManualDoneResult {
+        const $$createField1_0 = $$createType241;
+        const $$createField2_0 = $$createType241;
+        const $$createField3_0 = $$createType5;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("invoice" in $$parsedSource) {
+            $$parsedSource["invoice"] = $$createField1_0($$parsedSource["invoice"]);
+        }
+        if ("boe" in $$parsedSource) {
+            $$parsedSource["boe"] = $$createField2_0($$parsedSource["boe"]);
+        }
+        if ("skipped" in $$parsedSource) {
+            $$parsedSource["skipped"] = $$createField3_0($$parsedSource["skipped"]);
+        }
+        return new TallyManualDoneResult($$parsedSource as Partial<TallyManualDoneResult>);
+    }
+}
+
+/**
  * TallyMappingsBundle returns current supplier and goods-category mappings together.
  */
 export class TallyMappingsBundle {
@@ -18631,8 +18709,8 @@ export class TallyMappingsBundle {
      * Creates a new TallyMappingsBundle instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyMappingsBundle {
-        const $$createField0_0 = $$createType241;
-        const $$createField1_0 = $$createType243;
+        const $$createField0_0 = $$createType243;
+        const $$createField1_0 = $$createType245;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("supplierMappings" in $$parsedSource) {
             $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
@@ -18667,8 +18745,8 @@ export class TallyMappingsInput {
      * Creates a new TallyMappingsInput instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyMappingsInput {
-        const $$createField0_0 = $$createType245;
-        const $$createField1_0 = $$createType247;
+        const $$createField0_0 = $$createType247;
+        const $$createField1_0 = $$createType249;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("supplierMappings" in $$parsedSource) {
             $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
@@ -18705,8 +18783,8 @@ export class TallyPushBothResult {
      * Creates a new TallyPushBothResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushBothResult {
-        const $$createField0_0 = $$createType249;
-        const $$createField1_0 = $$createType249;
+        const $$createField0_0 = $$createType251;
+        const $$createField1_0 = $$createType251;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
             $$parsedSource["invoice"] = $$createField0_0($$parsedSource["invoice"]);
@@ -18736,6 +18814,8 @@ export class TallyPushQueueRow {
     "beNumber": string;
     "beDate": string;
     "deliveryDate": string;
+    "deliveryDone": boolean;
+    "shipmentStatus": string;
     "invoiceAmountInr": number;
     "customsDutyTotalInr": number;
     "eligible": boolean;
@@ -18796,6 +18876,12 @@ export class TallyPushQueueRow {
         if (!("deliveryDate" in $$source)) {
             this["deliveryDate"] = "";
         }
+        if (!("deliveryDone" in $$source)) {
+            this["deliveryDone"] = false;
+        }
+        if (!("shipmentStatus" in $$source)) {
+            this["shipmentStatus"] = "";
+        }
         if (!("invoiceAmountInr" in $$source)) {
             this["invoiceAmountInr"] = 0;
         }
@@ -18846,10 +18932,10 @@ export class TallyPushQueueRow {
      * Creates a new TallyPushQueueRow instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushQueueRow {
-        const $$createField28_0 = $$createType251;
+        const $$createField30_0 = $$createType253;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("driftDiffs" in $$parsedSource) {
-            $$parsedSource["driftDiffs"] = $$createField28_0($$parsedSource["driftDiffs"]);
+            $$parsedSource["driftDiffs"] = $$createField30_0($$parsedSource["driftDiffs"]);
         }
         return new TallyPushQueueRow($$parsedSource as Partial<TallyPushQueueRow>);
     }
@@ -18960,7 +19046,7 @@ export class TallyPushResult {
      * Creates a new TallyPushResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushResult {
-        const $$createField9_0 = $$createType252;
+        const $$createField9_0 = $$createType254;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("safetyReport" in $$parsedSource) {
             $$parsedSource["safetyReport"] = $$createField9_0($$parsedSource["safetyReport"]);
@@ -19065,7 +19151,7 @@ export class TallySafetyReport {
      * Creates a new TallySafetyReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TallySafetyReport {
-        const $$createField6_0 = $$createType254;
+        const $$createField6_0 = $$createType256;
         const $$createField7_0 = $$createType5;
         const $$createField8_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
@@ -19103,6 +19189,7 @@ export class TallySettings {
     "readTimeoutSec": number;
     "writeTimeoutSec": number;
     "livePushEnabled": boolean;
+    "requireDeliveryForPush": boolean;
     "lastSyncedAt": string;
     "updatedAt": string;
     "updatedBy": string;
@@ -19160,6 +19247,9 @@ export class TallySettings {
         if (!("livePushEnabled" in $$source)) {
             this["livePushEnabled"] = false;
         }
+        if (!("requireDeliveryForPush" in $$source)) {
+            this["requireDeliveryForPush"] = false;
+        }
         if (!("lastSyncedAt" in $$source)) {
             this["lastSyncedAt"] = "";
         }
@@ -19202,6 +19292,7 @@ export class TallySettingsInput {
     "readTimeoutSec": number;
     "writeTimeoutSec": number;
     "livePushEnabled": boolean;
+    "requireDeliveryForPush": boolean;
 
     /** Creates a new TallySettingsInput instance. */
     constructor($$source: Partial<TallySettingsInput> = {}) {
@@ -19253,6 +19344,9 @@ export class TallySettingsInput {
         if (!("livePushEnabled" in $$source)) {
             this["livePushEnabled"] = false;
         }
+        if (!("requireDeliveryForPush" in $$source)) {
+            this["requireDeliveryForPush"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -19298,9 +19392,9 @@ export class TallyShipmentPreviews {
      * Creates a new TallyShipmentPreviews instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyShipmentPreviews {
-        const $$createField3_0 = $$createType256;
-        const $$createField4_0 = $$createType256;
-        const $$createField7_0 = $$createType258;
+        const $$createField3_0 = $$createType258;
+        const $$createField4_0 = $$createType258;
+        const $$createField7_0 = $$createType259;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
             $$parsedSource["invoice"] = $$createField3_0($$parsedSource["invoice"]);
@@ -19796,8 +19890,8 @@ export class TallyVoucherPreview {
      * Creates a new TallyVoucherPreview instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyVoucherPreview {
-        const $$createField24_0 = $$createType259;
-        const $$createField25_0 = $$createType261;
+        const $$createField24_0 = $$createType260;
+        const $$createField25_0 = $$createType262;
         const $$createField27_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("sourceInputs" in $$parsedSource) {
@@ -19956,7 +20050,7 @@ export class TallyXMLResult {
      * Creates a new TallyXMLResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyXMLResult {
-        const $$createField8_0 = $$createType252;
+        const $$createField8_0 = $$createType254;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("safetyReport" in $$parsedSource) {
             $$parsedSource["safetyReport"] = $$createField8_0($$parsedSource["safetyReport"]);
@@ -20099,9 +20193,9 @@ export class TransitShipmentReport {
      * Creates a new TransitShipmentReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TransitShipmentReport {
-        const $$createField0_0 = $$createType262;
-        const $$createField1_0 = $$createType264;
-        const $$createField2_0 = $$createType266;
+        const $$createField0_0 = $$createType263;
+        const $$createField1_0 = $$createType265;
+        const $$createField2_0 = $$createType267;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("summary" in $$parsedSource) {
             $$parsedSource["summary"] = $$createField0_0($$parsedSource["summary"]);
@@ -21319,30 +21413,31 @@ const $$createType236 = TallyVoucherType.createFrom;
 const $$createType237 = $Create.Array($$createType236);
 const $$createType238 = TallyLoadedCompany.createFrom;
 const $$createType239 = $Create.Array($$createType238);
-const $$createType240 = TallySupplierMapping.createFrom;
-const $$createType241 = $Create.Array($$createType240);
-const $$createType242 = TallyCategoryMapping.createFrom;
+const $$createType240 = TallyVoucherLog.createFrom;
+const $$createType241 = $Create.Nullable($$createType240);
+const $$createType242 = TallySupplierMapping.createFrom;
 const $$createType243 = $Create.Array($$createType242);
-const $$createType244 = TallySupplierMappingInput.createFrom;
+const $$createType244 = TallyCategoryMapping.createFrom;
 const $$createType245 = $Create.Array($$createType244);
-const $$createType246 = TallyCategoryMappingInput.createFrom;
+const $$createType246 = TallySupplierMappingInput.createFrom;
 const $$createType247 = $Create.Array($$createType246);
-const $$createType248 = TallyPushResult.createFrom;
-const $$createType249 = $Create.Nullable($$createType248);
-const $$createType250 = TallyDriftDiff.createFrom;
-const $$createType251 = $Create.Array($$createType250);
-const $$createType252 = TallySafetyReport.createFrom;
-const $$createType253 = TallySafetyCheck.createFrom;
-const $$createType254 = $Create.Array($$createType253);
-const $$createType255 = TallyVoucherPreview.createFrom;
-const $$createType256 = $Create.Nullable($$createType255);
-const $$createType257 = TallyVoucherLog.createFrom;
-const $$createType258 = $Create.Array($$createType257);
-const $$createType259 = TallyVoucherSourceInputs.createFrom;
-const $$createType260 = TallyVoucherLine.createFrom;
-const $$createType261 = $Create.Array($$createType260);
-const $$createType262 = TransitShipmentSummary.createFrom;
-const $$createType263 = TransitStatusCount.createFrom;
-const $$createType264 = $Create.Array($$createType263);
-const $$createType265 = TransitShipmentItem.createFrom;
-const $$createType266 = $Create.Array($$createType265);
+const $$createType248 = TallyCategoryMappingInput.createFrom;
+const $$createType249 = $Create.Array($$createType248);
+const $$createType250 = TallyPushResult.createFrom;
+const $$createType251 = $Create.Nullable($$createType250);
+const $$createType252 = TallyDriftDiff.createFrom;
+const $$createType253 = $Create.Array($$createType252);
+const $$createType254 = TallySafetyReport.createFrom;
+const $$createType255 = TallySafetyCheck.createFrom;
+const $$createType256 = $Create.Array($$createType255);
+const $$createType257 = TallyVoucherPreview.createFrom;
+const $$createType258 = $Create.Nullable($$createType257);
+const $$createType259 = $Create.Array($$createType240);
+const $$createType260 = TallyVoucherSourceInputs.createFrom;
+const $$createType261 = TallyVoucherLine.createFrom;
+const $$createType262 = $Create.Array($$createType261);
+const $$createType263 = TransitShipmentSummary.createFrom;
+const $$createType264 = TransitStatusCount.createFrom;
+const $$createType265 = $Create.Array($$createType264);
+const $$createType266 = TransitShipmentItem.createFrom;
+const $$createType267 = $Create.Array($$createType266);
