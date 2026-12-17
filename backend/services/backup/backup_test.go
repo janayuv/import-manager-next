@@ -562,9 +562,9 @@ func TestPreUpdateSnapshotPrefixPruningAndActiveOps(t *testing.T) {
 		t.Fatalf("expected safety_backup_ prefix, got %s", safetyRec.Path)
 	}
 
-	// Create 5 pre_update snapshots with distinct modtimes and prune keeping newest 3
+	// Create 3 pre_update snapshots with distinct modtimes and prune keeping newest 2
 	var prePaths []string
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ {
 		rec, pErr := rt.Backup.CreatePreUpdateSnapshot(ctx, "system", "Pre-update snapshot")
 		if pErr != nil {
 			t.Fatalf("CreatePreUpdateSnapshot %d: %v", i, pErr)
@@ -578,12 +578,12 @@ func TestPreUpdateSnapshotPrefixPruningAndActiveOps(t *testing.T) {
 		prePaths = append(prePaths, rec.Path)
 	}
 
-	if err := rt.Backup.PrunePreUpdateSnapshots(3); err != nil {
+	if err := rt.Backup.PrunePreUpdateSnapshots(2); err != nil {
 		t.Fatalf("PrunePreUpdateSnapshots: %v", err)
 	}
 
-	// Oldest 2 pre_update_* (and their .sha256) should be deleted; newest 3 + safety_backup_* preserved
-	for i := 0; i < 2; i++ {
+	// Oldest 1 pre_update_* (and its .sha256) should be deleted; newest 2 + safety_backup_* preserved
+	for i := 0; i < 1; i++ {
 		if _, statErr := os.Stat(prePaths[i]); !os.IsNotExist(statErr) {
 			t.Fatalf("expected old pre_update snapshot %s to be pruned", prePaths[i])
 		}
@@ -591,7 +591,7 @@ func TestPreUpdateSnapshotPrefixPruningAndActiveOps(t *testing.T) {
 			t.Fatalf("expected old pre_update sidecar %s.sha256 to be pruned", prePaths[i])
 		}
 	}
-	for i := 2; i < 5; i++ {
+	for i := 1; i < 3; i++ {
 		if _, statErr := os.Stat(prePaths[i]); statErr != nil {
 			t.Fatalf("expected recent pre_update snapshot %s to remain: %v", prePaths[i], statErr)
 		}

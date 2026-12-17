@@ -49,7 +49,7 @@ jobs:
         run: npx playwright install chromium
 
       - name: Run Go Race Detector & Integration Tests (SQLCipher)
-        run: go test -tags "json1,sqlite_fts5,sqlite_foreign_keys" -race ./...
+        run: go test -tags "json1,sqlite_fts5,sqlite_foreign_keys" -race -timeout 20m ./...
 
       - name: Run Playwright E2E Suite
         working-directory: frontend

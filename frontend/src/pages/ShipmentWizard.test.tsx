@@ -923,6 +923,9 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
     await waitFor(() => expect(screen.getByRole('button', { name: /Move to Warehouse/i })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Confirm (Direct Delivery|Dispatch from Warehouse)/i })).toBeEnabled(),
+    );
 
     // Switch to Move to Warehouse
     fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
@@ -1016,6 +1019,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
     const delDateInput = await screen.findByLabelText(/^Delivery Date/i);
+    await waitFor(() => expect(delDateInput).toBeEnabled());
     expect(delDateInput).toHaveValue('2026-11-18');
 
     // Edit delivery date, switch to Move to Warehouse, and switch back
@@ -1530,6 +1534,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     renderWizard('/shipment-wizard?shipmentId=SHP-001');
     const delDateInput = await screen.findByLabelText(/^Delivery Date/i);
+    await waitFor(() => expect(delDateInput).toBeEnabled());
     expect(delDateInput).toHaveValue('2026-11-18');
 
     // Edit delivery date & warehouse name, then trigger an unrelated state update
