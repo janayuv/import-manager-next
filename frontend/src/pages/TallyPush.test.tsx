@@ -85,6 +85,8 @@ vi.mock('@/services/tally-service', () => ({
     pushBothVouchers: vi.fn(),
     verifyPushStatus: vi.fn(),
     resetPushLock: vi.fn(),
+    markManualEntryDone: vi.fn(),
+    undoManualEntryDone: vi.fn(),
     listPushLogs: vi.fn(),
     isPushInProgress: vi.fn(),
   },
@@ -108,6 +110,7 @@ const baseSettings: TallySettings = {
   readTimeoutSec: 10,
   writeTimeoutSec: 15,
   livePushEnabled: false,
+  requireDeliveryForPush: true,
   lastSyncedAt: '2026-12-16T10:00:00Z',
   updatedAt: '2026-12-16T10:00:00Z',
   updatedBy: 'admin',
@@ -129,6 +132,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '4808561',
     beDate: '2026-11-02',
     deliveryDate: '2026-11-05',
+    deliveryDone: true,
+    shipmentStatus: 'delivered',
     invoiceAmountInr: 1507369,
     customsDutyTotalInr: 325293,
     eligible: true,
@@ -160,6 +165,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '',
     beDate: '',
     deliveryDate: '',
+    deliveryDone: false,
+    shipmentStatus: 'in-transit',
     invoiceAmountInr: 0,
     customsDutyTotalInr: 0,
     eligible: false,
@@ -191,6 +198,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '9911223',
     beDate: '2026-11-01',
     deliveryDate: '2026-11-04',
+    deliveryDone: true,
+    shipmentStatus: 'delivered',
     invoiceAmountInr: 850000,
     customsDutyTotalInr: 120000,
     eligible: false,
@@ -222,6 +231,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '5511223',
     beDate: '2026-11-02',
     deliveryDate: '2026-11-06',
+    deliveryDone: true,
+    shipmentStatus: 'delivered',
     invoiceAmountInr: 680000,
     customsDutyTotalInr: 95000,
     eligible: true,
@@ -253,6 +264,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '6611223',
     beDate: '2026-11-03',
     deliveryDate: '2026-11-07',
+    deliveryDone: true,
+    shipmentStatus: 'delivered',
     invoiceAmountInr: 1020000,
     customsDutyTotalInr: 180000,
     eligible: true,
@@ -291,6 +304,8 @@ const queueFixtures: TallyPushQueueRow[] = [
     beNumber: '7711223',
     beDate: '2026-11-04',
     deliveryDate: '2026-11-08',
+    deliveryDone: true,
+    shipmentStatus: 'delivered',
     invoiceAmountInr: 765000,
     customsDutyTotalInr: 110000,
     eligible: true,
@@ -620,6 +635,12 @@ function setupDefaultMocks() {
     message: 'Verified in Tally: found voucher #IMP-555',
   });
   vi.mocked(tallyService.resetPushLock).mockResolvedValue(undefined);
+  vi.mocked(tallyService.markManualEntryDone).mockResolvedValue({
+    shipmentId: 'SHP-READY-1',
+    skipped: [],
+    message: 'Marked manual entry done',
+  });
+  vi.mocked(tallyService.undoManualEntryDone).mockResolvedValue(undefined);
   vi.mocked(tallyService.isPushInProgress).mockResolvedValue(false);
 }
 
@@ -637,6 +658,9 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setupDefaultMocks();
+    if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
     if (!URL.createObjectURL) {
       URL.createObjectURL = vi.fn(() => 'blob:mock-url');
     } else {
@@ -654,9 +678,9 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
 
     expect(await screen.findByText('CNF-2610-03')).toBeInTheDocument();
 
-    // Eligibility badges
+    // Eligibility badges: SHP-AWAIT-2 is undelivered with no active log, so hidden until Delivered only is turned OFF
     expect(screen.getAllByText('Ready').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Awaiting BOE Data')).toBeInTheDocument();
+    expect(screen.queryByText('Awaiting BOE Data')).not.toBeInTheDocument();
     expect(screen.getByText('BCD override')).toBeInTheDocument();
 
     // Voucher status badges
@@ -665,6 +689,10 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
     expect(screen.getByText('Verify in Tally (Unknown)')).toBeInTheDocument();
     expect(screen.getByText('Incident (Altered in Tally)')).toBeInTheDocument();
     expect(screen.getByText('Failed')).toBeInTheDocument();
+
+    // Toggling Delivered only OFF reveals the undelivered SHP-AWAIT-2 row
+    fireEvent.click(screen.getByRole('switch', { name: /Delivered only/i }));
+    expect(await screen.findByText('Awaiting BOE Data')).toBeInTheDocument();
 
     // Changed after push + field-level drift diff inspection
     const changedBtn = screen.getByRole('button', { name: /Changed after push/i });
@@ -1060,6 +1088,385 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
           voucherNumber: 'IMP/26-27/007',
         }),
       );
+    });
+  });
+
+  it('filters undelivered rows with Delivered only toggle (default ON), preserves undelivered rows with active logs, and resets pagination on toggle', async () => {
+    const baseRow = queueFixtures[0]!;
+    const deliveredRows: TallyPushQueueRow[] = Array.from({ length: 11 }, (_, i) => {
+      const idx = String(i + 1).padStart(2, '0');
+      return {
+        ...baseRow,
+        shipmentId: `SHP-DEL-${idx}`,
+        invoiceNumber: `INV-DEL-${idx}`,
+        beNumber: `5800${idx}`,
+        deliveryDone: true,
+        shipmentStatus: 'delivered',
+      };
+    });
+    const undeliveredNoLog: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-UNDEL-NO-LOG',
+      invoiceNumber: 'INV-UNDEL-NO-LOG',
+      deliveryDate: '',
+      deliveryDone: false,
+      shipmentStatus: 'in-transit',
+      eligible: false,
+      eligibilityBadge: 'Awaiting Delivery',
+      ineligibleReason: 'Awaiting Delivery',
+      invoiceStatus: '',
+      boeStatus: '',
+    };
+    const undeliveredResetFail: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-UNDEL-RESET',
+      invoiceNumber: 'INV-UNDEL-RESET',
+      deliveryDate: '',
+      deliveryDone: false,
+      shipmentStatus: 'customs-clearance',
+      eligible: false,
+      eligibilityBadge: 'Awaiting Delivery',
+      ineligibleReason: 'Awaiting Delivery',
+      invoiceStatus: 'RESET',
+      boeStatus: 'FAILED',
+    };
+    const undeliveredActiveLog: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-UNDEL-ACTIVE',
+      invoiceNumber: 'INV-UNDEL-ACTIVE',
+      deliveryDate: '',
+      deliveryDone: false,
+      shipmentStatus: 'in-transit',
+      eligible: false,
+      eligibilityBadge: 'Awaiting Delivery',
+      ineligibleReason: 'Awaiting Delivery',
+      invoiceStatus: 'MANUAL_DONE',
+      invoiceVoucherNumber: 'MAN-1',
+      invoiceLogId: 'log-undel-active',
+      boeStatus: '',
+    };
+
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([
+      ...deliveredRows,
+      undeliveredActiveLog,
+      undeliveredNoLog,
+      undeliveredResetFail,
+    ]);
+
+    renderTallyPush();
+
+    expect(await screen.findByText('INV-DEL-01')).toBeInTheDocument();
+    const deliveredSwitch = screen.getByRole('switch', { name: /Delivered only/i });
+    expect(deliveredSwitch).toHaveAttribute('data-state', 'checked');
+
+    // Undelivered rows without active logs are hidden; undelivered row with MANUAL_DONE log stays visible.
+    expect(screen.queryByText('INV-UNDEL-NO-LOG')).not.toBeInTheDocument();
+    expect(screen.queryByText('INV-UNDEL-RESET')).not.toBeInTheDocument();
+
+    // Go to Page 2 to see row 12 (undeliveredActiveLog) and verify pagination reset on toggle.
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(await screen.findByText('INV-UNDEL-ACTIVE')).toBeInTheDocument();
+    expect(screen.getByText('Manual Done (Vch #MAN-1)')).toBeInTheDocument();
+    expect(screen.getByText(/Page 2 of 2/i)).toBeInTheDocument();
+
+    // Turn Delivered only OFF -> resets to Page 1 and includes undelivered rows with Awaiting Delivery.
+    fireEvent.click(deliveredSwitch);
+    expect(deliveredSwitch).toHaveAttribute('data-state', 'unchecked');
+    expect(await screen.findByText(/Page 1 of 2/i)).toBeInTheDocument();
+
+    // Navigate to Page 2 to confirm the two undelivered rows are now present in the queue.
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(await screen.findByText('INV-UNDEL-NO-LOG')).toBeInTheDocument();
+    expect(screen.getByText('INV-UNDEL-RESET')).toBeInTheDocument();
+    expect(screen.getAllByText('Awaiting Delivery').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('moves finished shipments into Entry Finished Shipments table when Hide finished is ON, disables PUSHED filter, and paginates finished table', async () => {
+    const baseRow = queueFixtures[0]!;
+    const activeRow: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-ACTIVE-1',
+      invoiceNumber: 'INV-ACTIVE-1',
+      invoiceStatus: 'PUSHED',
+      invoiceVoucherNumber: 'PUR-10',
+      boeStatus: '',
+    };
+    const finishedRows: TallyPushQueueRow[] = Array.from({ length: 12 }, (_, i) => {
+      const idx = String(i + 1).padStart(2, '0');
+      const isFirst = i === 0;
+      return {
+        ...baseRow,
+        shipmentId: `SHP-FIN-${idx}`,
+        invoiceNumber: `INV-FIN-${idx}`,
+        beNumber: `6900${idx}`,
+        invoiceStatus: 'PUSHED',
+        invoiceVoucherNumber: `PUR-7${idx}`,
+        invoiceLogId: `log-fin-inv-${idx}`,
+        boeStatus: 'MANUAL_DONE',
+        boeVoucherNumber: `MAN-7${idx}`,
+        boeLogId: `log-fin-boe-${idx}`,
+        changedAfterPush: isFirst,
+        invoiceChangedAfterPush: isFirst,
+        driftDiffs: isFirst
+          ? [
+              {
+                entryKind: 'INVOICE',
+                field: 'invoiceAmountInr',
+                pushedValue: '1500000',
+                currentValue: '1507369',
+              },
+            ]
+          : [],
+      };
+    });
+
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([activeRow, ...finishedRows]);
+
+    renderTallyPush();
+
+    expect(await screen.findByText('INV-ACTIVE-1')).toBeInTheDocument();
+    const hideFinishedSwitch = screen.getByRole('switch', { name: /Hide finished/i });
+    expect(hideFinishedSwitch).toHaveAttribute('data-state', 'checked');
+
+    // Main queue only has SHP-ACTIVE-1; finished rows are in Entry Finished Shipments.
+    expect(screen.getByText(/Showing 1–1 of 1 shipments \(Page 1 of 1\)/i)).toBeInTheDocument();
+    const finishedCard = screen.getByText('Entry Finished Shipments').closest('.rounded-xl, .rounded-lg, [class*="card"]') ??
+      screen.getByText('Entry Finished Shipments').parentElement!.parentElement!;
+    expect(within(finishedCard as HTMLElement).getByText('INV-FIN-01')).toBeInTheDocument();
+    expect(within(finishedCard as HTMLElement).getByText('Pushed (Vch #PUR-701)')).toBeInTheDocument();
+    expect(within(finishedCard as HTMLElement).getByText('Manual Done (Vch #MAN-701)')).toBeInTheDocument();
+    expect(
+      within(finishedCard as HTMLElement).getByText(/Showing 1–10 of 12 finished shipments \(Page 1 of 2\)/i),
+    ).toBeInTheDocument();
+
+    // Drift badge in finished table opens diff dialog
+    fireEvent.click(within(finishedCard as HTMLElement).getByRole('button', { name: /Changed after entry/i }));
+    const driftDialog = await screen.findByRole('dialog');
+    expect(within(driftDialog).getByText('1500000')).toBeInTheDocument();
+    fireEvent.click(within(driftDialog).getAllByRole('button', { name: /^Close$/i })[0]!);
+
+    // Finished table has independent pagination
+    fireEvent.click(within(finishedCard as HTMLElement).getByRole('button', { name: /^Next$/i }));
+    expect(
+      await within(finishedCard as HTMLElement).findByText(
+        /Showing 11–12 of 12 finished shipments \(Page 2 of 2\)/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(finishedCard as HTMLElement).getByText('INV-FIN-12')).toBeInTheDocument();
+
+    // When Hide finished is ON, PUSHED status filter option is disabled
+    const filterTrigger = screen.getByRole('combobox', { name: /Filter queue by status/i });
+    fireEvent.keyDown(filterTrigger, { key: 'Enter' });
+    const pushedOpt = await screen.findByRole('option', { name: /Pushed Entries/i });
+    expect(pushedOpt).toHaveAttribute('aria-disabled', 'true');
+    // Close dropdown by pressing Escape
+    fireEvent.keyDown(pushedOpt, { key: 'Escape' });
+
+    // Turning Hide finished OFF returns finished rows to the main queue and enables PUSHED filter
+    fireEvent.click(hideFinishedSwitch);
+    expect(hideFinishedSwitch).toHaveAttribute('data-state', 'unchecked');
+    expect(await screen.findByText(/Showing 1–10 of 13 shipments \(Page 1 of 2\)/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(filterTrigger, { key: 'Enter' });
+    const enabledPushedOpt = await screen.findByRole('option', { name: /Pushed Entries/i });
+    expect(enabledPushedOpt).not.toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(enabledPushedOpt);
+
+    // Turning Hide finished back ON while PUSHED was active auto-resets statusFilter to ALL
+    fireEvent.click(hideFinishedSwitch);
+    expect(await screen.findByText(/Showing 1–1 of 1 shipments \(Page 1 of 1\)/i)).toBeInTheDocument();
+  });
+
+  it('supports quick Mark Done (Invoice / BOE / Both) on queue rows and Undo Manual with required reason in Entry Finished Shipments', async () => {
+    const baseRow = queueFixtures[0]!;
+    const undeliveredMarkRow: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-UNDEL-MARK',
+      invoiceNumber: 'INV-UNDEL-MARK',
+      deliveryDate: '',
+      deliveryDone: false,
+      shipmentStatus: 'in-transit',
+      eligible: false,
+      eligibilityBadge: 'Awaiting Delivery',
+      ineligibleReason: 'Awaiting Delivery',
+      invoiceStatus: '',
+      boeStatus: '',
+    };
+    const finishedManualRow: TallyPushQueueRow = {
+      ...baseRow,
+      shipmentId: 'SHP-FIN-MANUAL',
+      invoiceNumber: 'INV-FIN-MANUAL',
+      invoiceStatus: 'MANUAL_DONE',
+      invoiceVoucherNumber: 'MAN-88',
+      invoiceLogId: 'log-man-inv-88',
+      boeStatus: 'PUSHED',
+      boeVoucherNumber: 'IMP-88',
+      boeLogId: 'log-push-boe-88',
+    };
+
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([
+      undeliveredMarkRow,
+      finishedManualRow,
+    ]);
+
+    renderTallyPush();
+
+    // Wait for finished card to render; turn Delivered only OFF to see undeliveredMarkRow in queue
+    expect(await screen.findByText('INV-FIN-MANUAL')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: /Delivered only/i }));
+    expect(await screen.findByText('INV-UNDEL-MARK')).toBeInTheDocument();
+
+    // Click Mark Done on SHP-UNDEL-MARK row and pick Both Done
+    const queueRow = screen.getByText('INV-UNDEL-MARK').closest('tr')!;
+    fireEvent.click(within(queueRow).getByRole('button', { name: /Mark Done/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Both Done/i }));
+
+    const markDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(markDialog).getByLabelText(/Voucher No\./i), {
+      target: { value: 'MAN-200' },
+    });
+    fireEvent.change(within(markDialog).getByLabelText(/Voucher Date/i), {
+      target: { value: '2026-12-17' },
+    });
+    fireEvent.change(within(markDialog).getByLabelText(/Note/i), {
+      target: { value: 'Entered directly in Tally' },
+    });
+    fireEvent.click(within(markDialog).getByRole('button', { name: /Confirm Mark Done/i }));
+
+    await waitFor(() => {
+      expect(tallyService.markManualEntryDone).toHaveBeenCalledWith({
+        shipmentId: 'SHP-UNDEL-MARK',
+        entryKind: 'BOTH',
+        tallyVoucherNumber: 'MAN-200',
+        voucherDate: '2026-12-17',
+        note: 'Entered directly in Tally',
+      });
+    });
+    await waitFor(() => {
+      expect(tallyService.listEligibleShipments).toHaveBeenCalledTimes(2);
+    });
+
+    // Click Undo Manual on SHP-FIN-MANUAL row in Entry Finished Shipments
+    const finishedRow = screen.getByText('INV-FIN-MANUAL').closest('tr')!;
+    fireEvent.click(within(finishedRow).getByRole('button', { name: /Undo Manual/i }));
+
+    const undoDialog = await screen.findByRole('dialog');
+    const confirmUndoBtn = within(undoDialog).getByRole('button', { name: /Confirm Undo/i });
+    expect(confirmUndoBtn).toBeDisabled();
+
+    fireEvent.change(within(undoDialog).getByLabelText(/Undo Reason/i), {
+      target: { value: 'Entered against wrong supplier' },
+    });
+    expect(confirmUndoBtn).not.toBeDisabled();
+    fireEvent.click(confirmUndoBtn);
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-man-inv-88',
+        'Entered against wrong supplier',
+      );
+    });
+  });
+
+  it('handles MANUAL_DONE state, Mark as Done Manually, Undo Manual Done, and Awaiting Delivery banner in TallyVoucherPreviewDialog', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    vi.mocked(tallyService.previewShipmentVouchers).mockResolvedValue(
+      makePreviewFixture({
+        shipmentId: 'SHP-AWAIT-DEL',
+        eligible: false,
+        ineligibleReason: 'Awaiting Delivery',
+        logs: [
+          {
+            id: 'log-man-101',
+            shipmentId: 'SHP-AWAIT-DEL',
+            boeId: 'boe-1',
+            boeCalcId: 'calc-1',
+            entryKind: 'INVOICE',
+            voucherType: 'Purchase',
+            voucherDate: '2026-12-17',
+            totalAmountInr: 1507369,
+            primaryRefNo: 'CNF-2610-03/08.10.26',
+            boeRefNo: '',
+            refType: 'New Ref',
+            narration: 'Manually entered',
+            remoteId: 'MANUAL-comp-1-SHP-AWAIT-DEL-INVOICE-1',
+            status: 'MANUAL_DONE',
+            tallyMasterId: '',
+            tallyVoucherNumber: 'MAN-101',
+            tallyCompanyGuid: '',
+            alteredCount: 0,
+            sourceHash: 'hash-inv-1',
+            sourceSnapshotJson: '{}',
+            requestXml: '',
+            responseXml: '',
+            errorMessage: '',
+            pushedBy: 'admin',
+            pushedAt: '2026-12-17T10:00:00Z',
+            resetReason: '',
+            resetBy: '',
+            resetAt: '',
+          },
+        ],
+      }),
+    );
+
+    renderTallyPush('/tally-push?shipmentId=SHP-AWAIT-DEL');
+    const dialog = await screen.findByRole('dialog');
+
+    // Awaiting Delivery banner explains delivery completion requirement
+    expect(await within(dialog).findByText(/Shipment not eligible: Awaiting Delivery/i)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Delivery must be marked completed/i),
+    ).toBeInTheDocument();
+
+    // Invoice tab shows Manual Done badge, disables XML/Push/Push Both, hides Verify/Reset Push Lock
+    expect(within(dialog).getByText('Manual Done')).toBeInTheDocument();
+    expect(within(dialog).getByText('Vch #MAN-101')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Download Tally XML/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Confirm & Push to Tally/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Push Both/i })).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: /Verify in Tally/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Reset Push Lock/i })).not.toBeInTheDocument();
+
+    // Undo Manual Done flow on Invoice tab
+    fireEvent.click(within(dialog).getByRole('button', { name: /Undo Manual Done/i }));
+    fireEvent.change(await within(dialog).findByLabelText(/Undo Reason/i), {
+      target: { value: 'Mistyped voucher' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Undo/i }));
+
+    await waitFor(() => {
+      expect(tallyService.undoManualEntryDone).toHaveBeenCalledWith(
+        'log-man-101',
+        'Mistyped voucher',
+      );
+    });
+
+    // Switch to 2. BOE Entry tab (unlocked) and use Mark as Done Manually even though Awaiting Delivery
+    const boeTab = within(dialog).getByRole('tab', { name: /2\. BOE Entry/i });
+    fireEvent.mouseDown(boeTab, { button: 0 });
+    fireEvent.click(boeTab);
+
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Mark as Done Manually/i }));
+    fireEvent.change(await within(dialog).findByLabelText(/Manual Voucher No\./i), {
+      target: { value: 'MAN-BOE-1' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Manual Note/i), {
+      target: { value: 'Manual BOE' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Manual Done/i }));
+
+    await waitFor(() => {
+      expect(tallyService.markManualEntryDone).toHaveBeenCalledWith({
+        shipmentId: 'SHP-AWAIT-DEL',
+        entryKind: 'BOE',
+        tallyVoucherNumber: 'MAN-BOE-1',
+        voucherDate: '',
+        note: 'Manual BOE',
+      });
     });
   });
 });

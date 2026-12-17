@@ -63,7 +63,7 @@ const EMPTY_EDITS: EditableVoucherFields = {
   narration: '',
 };
 
-const LOCKED_LOG_STATUSES = new Set(['PUSHING', 'PUSHED', 'UNKNOWN', 'INCIDENT']);
+const LOCKED_LOG_STATUSES = new Set(['PUSHING', 'PUSHED', 'MANUAL_DONE', 'UNKNOWN', 'INCIDENT']);
 
 const CHECK_STATUS_VARIANT: Record<string, BadgeProps['variant']> = {
   PASS: 'success',
@@ -114,7 +114,7 @@ function findRelevantLog(logs: TallyVoucherLog[] | undefined, entryKind: EntryKi
     if (status === 'INCIDENT') return 0;
     if (status === 'UNKNOWN') return 1;
     if (status === 'PUSHING') return 2;
-    if (status === 'PUSHED') return 3;
+    if (status === 'PUSHED' || status === 'MANUAL_DONE') return 3;
     if (status === 'XML_EXPORTED') return 4;
     return 5;
   };
@@ -196,6 +196,16 @@ export function TallyVoucherPreviewDialog({
   const [resetReason, setResetReason] = React.useState('');
   const [resettingLock, setResettingLock] = React.useState(false);
 
+  const [manualDoneKind, setManualDoneKind] = React.useState<EntryKind | null>(null);
+  const [manualVoucherNumber, setManualVoucherNumber] = React.useState('');
+  const [manualVoucherDate, setManualVoucherDate] = React.useState('');
+  const [manualNote, setManualNote] = React.useState('');
+  const [markingManualDone, setMarkingManualDone] = React.useState(false);
+
+  const [undoManualTarget, setUndoManualTarget] = React.useState<TallyVoucherLog | null>(null);
+  const [undoManualReason, setUndoManualReason] = React.useState('');
+  const [undoingManual, setUndoingManual] = React.useState(false);
+
   const settingsRef = React.useRef(settings);
   settingsRef.current = settings;
   const onCompanySwitchWaitDetectedRef = React.useRef(onCompanySwitchWaitDetected);
@@ -247,6 +257,12 @@ export function TallyVoucherPreviewDialog({
     setBothSummary(null);
     setResetTarget(null);
     setResetReason('');
+    setManualDoneKind(null);
+    setManualVoucherNumber('');
+    setManualVoucherDate('');
+    setManualNote('');
+    setUndoManualTarget(null);
+    setUndoManualReason('');
     void loadPreviews(false);
   }, [loadPreviews, open, shipmentId]);
 
@@ -486,6 +502,59 @@ export function TallyVoucherPreviewDialog({
     }
   };
 
+  const handleConfirmMarkManualDone = async () => {
+    if (!canPushPerm || !manualDoneKind || !shipmentId) return;
+    setMarkingManualDone(true);
+    try {
+      const res = await tallyService.markManualEntryDone({
+        shipmentId,
+        entryKind: manualDoneKind,
+        tallyVoucherNumber: manualVoucherNumber.trim(),
+        voucherDate: manualVoucherDate.trim(),
+        note: manualNote.trim(),
+      });
+      toast.success(res.message || `Marked ${manualDoneKind} entry as manually done.`);
+      setManualDoneKind(null);
+      setManualVoucherNumber('');
+      setManualVoucherDate('');
+      setManualNote('');
+      await loadPreviews(true);
+      onMutated?.();
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        onCompanySwitchWaitDetected?.();
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMarkingManualDone(false);
+    }
+  };
+
+  const handleConfirmUndoManual = async () => {
+    if (!canPushPerm || !undoManualTarget) return;
+    const trimmed = undoManualReason.trim();
+    if (!trimmed) {
+      toast.error('Undo reason is required.');
+      return;
+    }
+    setUndoingManual(true);
+    try {
+      await tallyService.undoManualEntryDone(undoManualTarget.id, trimmed);
+      toast.success('Manual done status undone.');
+      setUndoManualTarget(null);
+      setUndoManualReason('');
+      await loadPreviews(true);
+      onMutated?.();
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        onCompanySwitchWaitDetected?.();
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUndoingManual(false);
+    }
+  };
+
   const canDownloadXml =
     canPushPerm &&
     Boolean(previews?.eligible) &&
@@ -556,6 +625,8 @@ export function TallyVoucherPreviewDialog({
         kindLog.status === 'XML_EXPORTED');
     const canResetKindLog =
       kindLog && (kindLog.status === 'PUSHED' || kindLog.status === 'INCIDENT');
+    const isKindLocked = Boolean(kindLog && LOCKED_LOG_STATUSES.has(kindLog.status));
+    const canUndoManualKindLog = kindLog?.status === 'MANUAL_DONE';
 
     const isManualNumbering =
       (preview.numberingMethod ?? '').trim().toLowerCase().includes('manual') ||
@@ -607,14 +678,16 @@ export function TallyVoucherPreviewDialog({
                 variant={
                   kindLog.status === 'PUSHED'
                     ? 'success'
-                    : kindLog.status === 'UNKNOWN'
-                      ? 'warning'
-                      : kindLog.status === 'INCIDENT' || kindLog.status === 'FAILED'
-                        ? 'destructive'
-                        : 'secondary'
+                    : kindLog.status === 'MANUAL_DONE'
+                      ? 'info'
+                      : kindLog.status === 'UNKNOWN'
+                        ? 'warning'
+                        : kindLog.status === 'INCIDENT' || kindLog.status === 'FAILED'
+                          ? 'destructive'
+                          : 'secondary'
                 }
               >
-                {kindLog.status}
+                {kindLog.status === 'MANUAL_DONE' ? 'Manual Done' : kindLog.status}
               </Badge>
               {kindLog.tallyVoucherNumber && (
                 <span className="font-mono">Vch #{kindLog.tallyVoucherNumber}</span>
@@ -658,6 +731,179 @@ export function TallyVoucherPreviewDialog({
                   Reset Push Lock
                 </Button>
               )}
+              {canUndoManualKindLog && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canPushPerm}
+                  onClick={() => {
+                    setUndoManualTarget(kindLog);
+                    setUndoManualReason('');
+                    setManualDoneKind(null);
+                  }}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Undo Manual Done
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!isKindLocked && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">
+              Already entered this {kind === 'INVOICE' ? 'Invoice' : 'BOE'} voucher directly in Tally Prime?
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canPushPerm}
+              onClick={() => {
+                setManualDoneKind(kind);
+                setManualVoucherNumber('');
+                setManualVoucherDate('');
+                setManualNote('');
+                setUndoManualTarget(null);
+              }}
+              className="h-7 gap-1 px-2.5 text-xs"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Mark as Done Manually
+            </Button>
+          </div>
+        )}
+
+        {manualDoneKind === kind && (
+          <div className="rounded-md border border-info-border bg-info-subtle p-3 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold">
+                Mark {kind === 'INVOICE' ? 'Invoice Entry' : 'BOE Entry'} as Done Manually
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                Does not require Tally connectivity or delivery completion.
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={`manual-voucher-no-${kind}`} className="text-xs">
+                  Manual Voucher No. (optional)
+                </Label>
+                <Input
+                  id={`manual-voucher-no-${kind}`}
+                  value={manualVoucherNumber}
+                  onChange={(e) => setManualVoucherNumber(e.target.value)}
+                  placeholder="e.g. PUR-2026-01"
+                  disabled={markingManualDone}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`manual-voucher-date-${kind}`} className="text-xs">
+                  Manual Voucher Date (optional)
+                </Label>
+                <Input
+                  id={`manual-voucher-date-${kind}`}
+                  type="date"
+                  value={manualVoucherDate}
+                  onChange={(e) => setManualVoucherDate(e.target.value)}
+                  disabled={markingManualDone}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`manual-note-${kind}`} className="text-xs">
+                Manual Note (optional)
+              </Label>
+              <Textarea
+                id={`manual-note-${kind}`}
+                rows={2}
+                value={manualNote}
+                onChange={(e) => setManualNote(e.target.value)}
+                placeholder="Optional note about manual entry in Tally..."
+                disabled={markingManualDone}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={markingManualDone}
+                onClick={() => setManualDoneKind(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={markingManualDone}
+                onClick={() => void handleConfirmMarkManualDone()}
+                className="gap-1.5"
+              >
+                {markingManualDone ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Confirm Manual Done
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {undoManualTarget && undoManualTarget.entryKind === kind && (
+          <div className="rounded-md border border-warning-border bg-warning-subtle p-3 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <AlertTriangle className="h-4 w-4 text-warning" />
+              Undo Manual Done for {undoManualTarget.entryKind}
+              {undoManualTarget.tallyVoucherNumber ? ` (Vch #${undoManualTarget.tallyVoucherNumber})` : ''}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Returns this entry to the active queue so it can be pushed or exported later. No Tally connection required.
+            </p>
+            <div className="space-y-1">
+              <Label htmlFor={`manual-undo-reason-${kind}`} className="text-xs">
+                Undo Reason *
+              </Label>
+              <Textarea
+                id={`manual-undo-reason-${kind}`}
+                rows={2}
+                value={undoManualReason}
+                onChange={(e) => setUndoManualReason(e.target.value)}
+                placeholder="Explain why manual done is being undone..."
+                disabled={undoingManual}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={undoingManual}
+                onClick={() => {
+                  setUndoManualTarget(null);
+                  setUndoManualReason('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={undoingManual || undoManualReason.trim().length === 0}
+                onClick={() => void handleConfirmUndoManual()}
+                className="gap-1.5"
+              >
+                {undoingManual ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Confirm Undo
+              </Button>
             </div>
           </div>
         )}
@@ -925,7 +1171,11 @@ export function TallyVoucherPreviewDialog({
               <StatusBanner
                 variant="destructive"
                 title={`Shipment not eligible: ${previews.ineligibleReason || 'Blocked'}`}
-                description="Resolve the BOE reconciliation or override block before exporting XML or pushing to Tally."
+                description={
+                  previews.ineligibleReason === 'Awaiting Delivery'
+                    ? 'Delivery must be marked completed before XML export or pushing to Tally (or disable "Require delivery done before Ready / Push" in Tally Settings). You can still mark vouchers as Done Manually below.'
+                    : 'Resolve the BOE reconciliation or override block before exporting XML or pushing to Tally.'
+                }
               />
             )}
 
