@@ -19,6 +19,7 @@ type TallySettings struct {
 	ReadTimeoutSec         int    `json:"readTimeoutSec"`
 	WriteTimeoutSec        int    `json:"writeTimeoutSec"`
 	LivePushEnabled        bool   `json:"livePushEnabled"`
+	RequireDeliveryForPush bool   `json:"requireDeliveryForPush"`
 	LastSyncedAt           string `json:"lastSyncedAt"`
 	UpdatedAt              string `json:"updatedAt"`
 	UpdatedBy              string `json:"updatedBy"`
@@ -42,6 +43,7 @@ type TallySettingsInput struct {
 	ReadTimeoutSec         int    `json:"readTimeoutSec"`
 	WriteTimeoutSec        int    `json:"writeTimeoutSec"`
 	LivePushEnabled        bool   `json:"livePushEnabled"`
+	RequireDeliveryForPush bool   `json:"requireDeliveryForPush"`
 }
 
 // TallyLedger mirrors a cached ledger master synced read-only from Tally Prime.
@@ -279,6 +281,8 @@ type TallyPushQueueRow struct {
 	BENumber                string           `json:"beNumber"`
 	BEDate                  string           `json:"beDate"`
 	DeliveryDate            string           `json:"deliveryDate"`
+	DeliveryDone            bool             `json:"deliveryDone"`
+	ShipmentStatus          string           `json:"shipmentStatus"`
 	InvoiceAmountINR        int64            `json:"invoiceAmountInr"`
 	CustomsDutyTotalINR     int64            `json:"customsDutyTotalInr"`
 	Eligible                bool             `json:"eligible"`
@@ -373,4 +377,22 @@ type TallyXMLResult struct {
 	Notice              string            `json:"notice"`
 	XMLContent          string            `json:"xmlContent"`
 	SafetyReport        TallySafetyReport `json:"safetyReport"`
+}
+
+// TallyManualDoneRequest marks one or both vouchers of a shipment as manually entered in Tally.
+type TallyManualDoneRequest struct {
+	ShipmentID         string `json:"shipmentId"`
+	EntryKind          string `json:"entryKind"` // "INVOICE", "BOE", or "BOTH"
+	TallyVoucherNumber string `json:"tallyVoucherNumber,omitempty"`
+	VoucherDate        string `json:"voucherDate,omitempty"`
+	Note               string `json:"note,omitempty"`
+}
+
+// TallyManualDoneResult reports the outcome of marking vouchers as manually done in Tally.
+type TallyManualDoneResult struct {
+	ShipmentID string           `json:"shipmentId"`
+	Invoice    *TallyVoucherLog `json:"invoice,omitempty"`
+	BOE        *TallyVoucherLog `json:"boe,omitempty"`
+	Skipped    []string         `json:"skipped,omitempty"`
+	Message    string           `json:"message"`
 }

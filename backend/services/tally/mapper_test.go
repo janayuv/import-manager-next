@@ -418,3 +418,96 @@ func TestMapper_EdgeCases(t *testing.T) {
 		t.Fatalf("expected error for zero CustomsDutyTotal")
 	}
 }
+
+func TestIsShipmentDeliveryDone(t *testing.T) {
+	cases := []struct {
+		name                string
+		status              string
+		factoryDeliveryDate string
+		dateOfDelivery      string
+		want                bool
+	}{
+		// Terminal delivered statuses -> true even with empty dates
+		{name: "delivered empty dates", status: "delivered", want: true},
+		{name: "finalized empty dates", status: "finalized", want: true},
+		{name: "closed empty dates", status: "closed", want: true},
+		{name: "completed empty dates", status: "completed", want: true},
+		{name: "DELIVERED mixed case", status: "DeLiVeReD", want: true},
+		{name: "FINALIZED mixed case", status: " Finalized ", want: true},
+		{name: "CLOSED uppercase", status: "CLOSED", want: true},
+		{name: "COMPLETED uppercase", status: "COMPLETED", want: true},
+
+		// Explicit non-delivered statuses -> false even with dates
+		{name: "partially-delivered empty", status: "partially-delivered", want: false},
+		{name: "partially-delivered with factory date", status: "partially-delivered", factoryDeliveryDate: "2026-12-16", dateOfDelivery: "2026-12-16", want: false},
+		{name: "in-warehouse empty", status: "in-warehouse", want: false},
+		{name: "in-warehouse with date", status: "in-warehouse", factoryDeliveryDate: "2026-12-16", want: false},
+		{name: "cancelled empty", status: "cancelled", want: false},
+		{name: "cancelled with date", status: "cancelled", factoryDeliveryDate: "2026-12-16", dateOfDelivery: "2026-12-16", want: false},
+		{name: "Partially-Delivered mixed case with date", status: "Partially-Delivered", factoryDeliveryDate: "2026-12-16", want: false},
+		{name: "In-Warehouse mixed case with date", status: "IN-WAREHOUSE", dateOfDelivery: "2026-12-16", want: false},
+		{name: "Cancelled mixed case with date", status: "Cancelled", factoryDeliveryDate: "2026-12-16", want: false},
+
+		// Other statuses -> true iff either date is non-empty
+		{name: "docs-rcvd empty", status: "docs-rcvd", want: false},
+		{name: "docs-rcvd whitespace dates", status: "docs-rcvd", factoryDeliveryDate: "  ", dateOfDelivery: " ", want: false},
+		{name: "docs-rcvd factory date", status: "docs-rcvd", factoryDeliveryDate: "2026-12-16", want: true},
+		{name: "docs-rcvd delivery date", status: "docs-rcvd", dateOfDelivery: "2026-12-16", want: true},
+		{name: "in-transit empty", status: "in-transit", want: false},
+		{name: "in-transit with date", status: "in-transit", factoryDeliveryDate: "2026-12-16", want: true},
+		{name: "customs-clearance empty", status: "customs-clearance", want: false},
+		{name: "customs-clearance with date", status: "customs-clearance", dateOfDelivery: "2026-12-16", want: true},
+		{name: "ready-dly empty", status: "ready-dly", want: false},
+		{name: "ready-dly with date", status: "ready-dly", factoryDeliveryDate: "2026-12-16", want: true},
+		{name: "Docs-Rcvd mixed case with date", status: "Docs-Rcvd", factoryDeliveryDate: "2026-12-16", want: true},
+		{name: "empty status empty dates", status: "", want: false},
+		{name: "empty status with date", status: "", dateOfDelivery: "2026-12-16", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := IsShipmentDeliveryDone(tc.status, tc.factoryDeliveryDate, tc.dateOfDelivery)
+			if got != tc.want {
+				t.Fatalf("IsShipmentDeliveryDone(%q, %q, %q) = %v, want %v",
+					tc.status, tc.factoryDeliveryDate, tc.dateOfDelivery, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvaluateEligibilityWithDelivery(t *testing.T) {
+	in := baseMapperInput("INVOICE")
+	in.Context.Shipment.Status = "docs-rcvd"
+	in.Context.Shipment.FactoryDeliveryDate = ""
+	in.Context.Shipment.DateOfDelivery = ""
+
+	// Reconciled but undelivered with requireDelivery=true -> Awaiting Delivery
+	if ok, badge := EvaluateEligibilityWithDelivery(in.Context, in.BOE, true); ok || badge != "Awaiting Delivery" {
+		t.Fatalf("expected (false, %q), got (%v, %q)", "Awaiting Delivery", ok, badge)
+	}
+
+	// Same shipment with requireDelivery=false -> Ready
+	if ok, badge := EvaluateEligibilityWithDelivery(in.Context, in.BOE, false); !ok || badge != "Ready" {
+		t.Fatalf("expected (true, %q) when requireDelivery=false, got (%v, %q)", "Ready", ok, badge)
+	}
+
+	// Existing BOE checks take precedence over Awaiting Delivery
+	disc := in.Context
+	disc.Params.Status = "Discrepancy Found"
+	if ok, badge := EvaluateEligibilityWithDelivery(disc, in.BOE, true); ok || badge != "Discrepancy Found" {
+		t.Fatalf("expected (false, %q) when discrepancy exists on undelivered shipment, got (%v, %q)", "Discrepancy Found", ok, badge)
+	}
+
+	// Once delivered (by factory date or status) -> Ready
+	deliveredByDate := in.Context
+	deliveredByDate.Shipment.FactoryDeliveryDate = "2026-12-16"
+	if ok, badge := EvaluateEligibilityWithDelivery(deliveredByDate, in.BOE, true); !ok || badge != "Ready" {
+		t.Fatalf("expected (true, %q) once FactoryDeliveryDate set, got (%v, %q)", "Ready", ok, badge)
+	}
+
+	deliveredByStatus := in.Context
+	deliveredByStatus.Shipment.Status = "delivered"
+	if ok, badge := EvaluateEligibilityWithDelivery(deliveredByStatus, in.BOE, true); !ok || badge != "Ready" {
+		t.Fatalf("expected (true, %q) once status=delivered, got (%v, %q)", "Ready", ok, badge)
+	}
+}

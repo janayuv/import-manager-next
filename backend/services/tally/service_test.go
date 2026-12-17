@@ -227,6 +227,7 @@ func (e *testEnv) configureDefaultSettingsAndMappings(serverURL string, livePush
 		ReadTimeoutSec:         2,
 		WriteTimeoutSec:        2,
 		LivePushEnabled:        livePush,
+		RequireDeliveryForPush: true,
 	})
 	if err != nil {
 		e.t.Fatalf("SaveSettings: %v", err)
@@ -1191,5 +1192,138 @@ func TestBeginDBSwitch_WaitsForPushAndRejectsNewCalls(t *testing.T) {
 	}
 	if !strings.Contains(xmlRes.RemoteID, "COMP-2") {
 		t.Fatalf("expected COMP-2 remoteId after SetDB, got %q", xmlRes.RemoteID)
+	}
+}
+
+func TestDeliveryGate_BlocksPushAndXMLExportWhenRequireDeliveryEnabled(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+
+	// Default settings before SaveSettings must have RequireDeliveryForPush == true
+	initialSettings, err := env.svc.GetSettings()
+	if err != nil {
+		t.Fatalf("initial GetSettings: %v", err)
+	}
+	if !initialSettings.RequireDeliveryForPush {
+		t.Fatalf("expected default RequireDeliveryForPush == true, got false")
+	}
+
+	// Save settings with RequireDeliveryForPush enabled + live push enabled
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+	savedSettings, err := env.svc.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings after configure: %v", err)
+	}
+	if !savedSettings.RequireDeliveryForPush {
+		t.Fatalf("expected RequireDeliveryForPush == true after configure, got false")
+	}
+
+	// Make shipment undelivered: status='docs-rcvd' and empty delivery dates
+	if _, err := env.db.Exec(`UPDATE shipments SET status = 'docs-rcvd', factory_delivery_date = '', date_of_delivery = '' WHERE id = ?`, env.shipmentID); err != nil {
+		t.Fatalf("clear delivery dates: %v", err)
+	}
+
+	// ListEligibleShipments must report Awaiting Delivery and DeliveryDone=false
+	rows, err := env.svc.ListEligibleShipments("")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListEligibleShipments failed: len=%d err=%v", len(rows), err)
+	}
+	if rows[0].Eligible || rows[0].EligibilityBadge != "Awaiting Delivery" || rows[0].DeliveryDone || rows[0].ShipmentStatus != "docs-rcvd" {
+		t.Fatalf("expected ineligible Awaiting Delivery with DeliveryDone=false, got %+v", rows[0])
+	}
+
+	// PreviewShipmentVouchers must also report Awaiting Delivery
+	previews, err := env.svc.PreviewShipmentVouchers(env.shipmentID)
+	if err != nil {
+		t.Fatalf("PreviewShipmentVouchers: %v", err)
+	}
+	if previews.Eligible || previews.IneligibleReason != "Awaiting Delivery" {
+		t.Fatalf("expected preview Eligible=false IneligibleReason='Awaiting Delivery', got eligible=%v reason=%q", previews.Eligible, previews.IneligibleReason)
+	}
+
+	// Supply VoucherDate on the request so Check 2 does not mask Check 1's Awaiting Delivery block
+	req := models.TallyPushRequest{
+		ShipmentID:   env.shipmentID,
+		EntryKind:    tally.EntryKindInvoice,
+		VoucherDate:  "2026-12-16",
+		PrimaryRefNo: previews.Invoice.PrimaryRefNo,
+		BOERefNo:     previews.Invoice.BOERefNo,
+		Narration:    previews.Invoice.Narration,
+	}
+
+	// PushVoucher must be BLOCKED with Awaiting Delivery
+	pushRes, pushErr := env.svc.PushVoucher(req)
+	if pushErr == nil || pushRes.Status != "BLOCKED" || !strings.Contains(pushRes.Message, "Awaiting Delivery") {
+		t.Fatalf("expected PushVoucher BLOCKED mentioning 'Awaiting Delivery', got res=%+v err=%v", pushRes, pushErr)
+	}
+
+	// ExportVoucherXML must also fail with Awaiting Delivery
+	if _, xmlErr := env.svc.ExportVoucherXML(req); xmlErr == nil || !strings.Contains(xmlErr.Error(), "Awaiting Delivery") {
+		t.Fatalf("expected ExportVoucherXML error mentioning 'Awaiting Delivery', got %v", xmlErr)
+	}
+
+	// Disable RequireDeliveryForPush in settings -> persists 0 in DB and immediately unblocks
+	_, err = env.svc.SaveSettings(models.TallySettingsInput{
+		ServerURL:              srv.URL,
+		TallyCompanyName:       "Test Import Company",
+		TallyCompanyGUID:       "guid-abc-123",
+		TallyLockDate:          "2026-03-31",
+		InvoiceVoucherType:     "Purchase",
+		BOEVoucherType:         "Import Purchases",
+		DefaultPurchaseLedger:  "Raw Materials - Imported",
+		IGSTLedger:             "IGST Receivable (IMPORT)",
+		CustomsDutyLedger:      "Customs Duty Paid(Raw Matl)",
+		CustomsAdvanceLedger:   "Customs Duty Advance",
+		InvoiceSupplierRefType: "New Ref",
+		BOEAdvanceRefType:      "New Ref",
+		ReadTimeoutSec:         2,
+		WriteTimeoutSec:        2,
+		LivePushEnabled:        true,
+		RequireDeliveryForPush: false,
+	})
+	if err != nil {
+		t.Fatalf("SaveSettings RequireDeliveryForPush=false: %v", err)
+	}
+
+	afterSettings, err := env.svc.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings after disabling gate: %v", err)
+	}
+	if afterSettings.RequireDeliveryForPush {
+		t.Fatalf("expected RequireDeliveryForPush == false, got true")
+	}
+	var dbFlag int
+	if err := env.db.QueryRow(`SELECT require_delivery_for_push FROM tally_settings WHERE id = 1`).Scan(&dbFlag); err != nil || dbFlag != 0 {
+		t.Fatalf("expected tally_settings.require_delivery_for_push = 0 in DB, got %d (err=%v)", dbFlag, err)
+	}
+
+	rowsAfter, err := env.svc.ListEligibleShipments("")
+	if err != nil || len(rowsAfter) != 1 {
+		t.Fatalf("ListEligibleShipments after disabling gate: len=%d err=%v", len(rowsAfter), err)
+	}
+	if !rowsAfter[0].Eligible || rowsAfter[0].EligibilityBadge != "Ready" || rowsAfter[0].DeliveryDone {
+		t.Fatalf("expected Eligible=true Badge='Ready' DeliveryDone=false, got %+v", rowsAfter[0])
+	}
+
+	previewsAfter, err := env.svc.PreviewShipmentVouchers(env.shipmentID)
+	if err != nil {
+		t.Fatalf("PreviewShipmentVouchers after disabling gate: %v", err)
+	}
+	if !previewsAfter.Eligible || previewsAfter.IneligibleReason != "" {
+		t.Fatalf("expected preview Eligible=true after disabling gate, got eligible=%v reason=%q", previewsAfter.Eligible, previewsAfter.IneligibleReason)
+	}
+
+	xmlRes, err := env.svc.ExportVoucherXML(req)
+	if err != nil {
+		t.Fatalf("expected ExportVoucherXML to succeed when RequireDeliveryForPush=false, got %v", err)
+	}
+	if xmlRes.XMLContent == "" {
+		t.Fatalf("expected non-empty XMLContent")
+	}
+
+	pushOK, err := env.svc.PushVoucher(req)
+	if err != nil || pushOK.Status != "PUSHED" {
+		t.Fatalf("expected PushVoucher to succeed when RequireDeliveryForPush=false, got res=%+v err=%v", pushOK, err)
 	}
 }

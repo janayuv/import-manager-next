@@ -29,6 +29,7 @@ func CheckLocalLockAndEligibility(
 	entryKind string,
 	preview *models.TallyVoucherPreview,
 	expectedSourceHash string,
+	requireDelivery bool,
 ) (models.TallySafetyCheck, string, []string) {
 	check := models.TallySafetyCheck{
 		ID:     "local_lock_and_eligibility",
@@ -39,7 +40,7 @@ func CheckLocalLockAndEligibility(
 
 	var blockReasons []string
 
-	eligible, badge := EvaluateEligibility(ctx, boe)
+	eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, requireDelivery)
 	if !eligible {
 		reason := fmt.Sprintf("shipment is not eligible for Tally push (%s)", badge)
 		blockReasons = append(blockReasons, reason)

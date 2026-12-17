@@ -257,6 +257,10 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 	if in.LivePushEnabled {
 		livePushInt = 1
 	}
+	requireDeliveryInt := 0
+	if in.RequireDeliveryForPush {
+		requireDeliveryInt = 1
+	}
 
 	after := models.TallySettings{
 		ID:                     1,
@@ -276,6 +280,7 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 		ReadTimeoutSec:         readTimeout,
 		WriteTimeoutSec:        writeTimeout,
 		LivePushEnabled:        in.LivePushEnabled,
+		RequireDeliveryForPush: in.RequireDeliveryForPush,
 		LastSyncedAt:           before.LastSyncedAt,
 		UpdatedAt:              now,
 		UpdatedBy:              sess.UserID,
@@ -288,8 +293,8 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 				customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 				invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-				live_push_enabled, last_synced_at, updated_at, updated_by
-			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				live_push_enabled, require_delivery_for_push, last_synced_at, updated_at, updated_by
+			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				server_url = excluded.server_url,
 				tally_company_name = excluded.tally_company_name,
@@ -307,13 +312,14 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				read_timeout_sec = excluded.read_timeout_sec,
 				write_timeout_sec = excluded.write_timeout_sec,
 				live_push_enabled = excluded.live_push_enabled,
+				require_delivery_for_push = excluded.require_delivery_for_push,
 				updated_at = excluded.updated_at,
 				updated_by = excluded.updated_by`,
 			after.ServerURL, after.TallyCompanyName, after.TallyCompanyGUID, after.TallyLockDate,
 			after.InvoiceVoucherType, after.BOEVoucherType, after.DefaultPurchaseLedger, after.IGSTLedger,
 			after.CustomsDutyLedger, after.CustomsAdvanceLedger, after.BOERefPrefix,
 			after.InvoiceSupplierRefType, after.BOEAdvanceRefType, after.ReadTimeoutSec, after.WriteTimeoutSec,
-			livePushInt, after.LastSyncedAt, after.UpdatedAt, after.UpdatedBy,
+			livePushInt, requireDeliveryInt, after.LastSyncedAt, after.UpdatedAt, after.UpdatedBy,
 		); execErr != nil {
 			return fmt.Errorf("save tally_settings: %w", execErr)
 		}
@@ -706,6 +712,11 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 		return nil, errors.New("database is not initialized")
 	}
 
+	settings, err := loadTallySettings(db)
+	if err != nil {
+		return nil, err
+	}
+
 	where := []string{
 		"s.deleted_at IS NULL",
 		`(EXISTS (SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL)
@@ -730,6 +741,9 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 		SELECT s.id, s.supplier_id, COALESCE(sup.supplier_name, ''), COALESCE(sup.short_name, ''),
 		       s.invoice_number, s.invoice_date, COALESCE(s.goods_category, ''),
 		       s.invoice_value, s.invoice_currency, COALESCE(s.boe_id, ''),
+		       COALESCE(s.status, 'docs-rcvd'),
+		       COALESCE(s.factory_delivery_date, ''),
+		       COALESCE(s.date_of_delivery, ''),
 		       COALESCE(NULLIF(TRIM(s.factory_delivery_date), ''), NULLIF(TRIM(s.date_of_delivery), ''), '')
 		FROM shipments s
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
@@ -755,6 +769,7 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			&sr.sh.ID, &sr.sh.SupplierID, &sr.sh.SupplierName, &sr.supShortName,
 			&sr.sh.InvoiceNumber, &sr.sh.InvoiceDate, &sr.sh.GoodsCategory,
 			&sr.sh.InvoiceValue, &sr.sh.InvoiceCurrency, &sr.sh.BOEID,
+			&sr.sh.Status, &sr.sh.FactoryDeliveryDate, &sr.sh.DateOfDelivery,
 			&sr.deliveryDate,
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan tally queue shipment: %w", scanErr)
@@ -822,7 +837,8 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			boe = boeByID[targetBOEID]
 		}
 
-		eligible, badge := EvaluateEligibility(ctx, boe)
+		deliveryDone := IsShipmentDeliveryDone(sr.sh.Status, sr.sh.FactoryDeliveryDate, sr.sh.DateOfDelivery)
+		eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush)
 
 		row := models.TallyPushQueueRow{
 			ShipmentID:        sr.sh.ID,
@@ -837,6 +853,8 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			InvoiceValue:      sr.sh.InvoiceValue,
 			GoodsCategory:     sr.sh.GoodsCategory,
 			DeliveryDate:      sr.deliveryDate,
+			DeliveryDone:      deliveryDone,
+			ShipmentStatus:    sr.sh.Status,
 			Eligible:          eligible,
 			EligibilityBadge:  badge,
 		}
@@ -912,7 +930,7 @@ func (s *Service) PreviewShipmentVouchers(shipmentID string) (models.TallyShipme
 	if err != nil {
 		return models.TallyShipmentPreviews{}, err
 	}
-	eligible, reason := EvaluateEligibility(ctx, boe)
+	eligible, reason := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush)
 
 	out := models.TallyShipmentPreviews{
 		ShipmentID: strings.TrimSpace(shipmentID),
@@ -1701,7 +1719,7 @@ func (s *Service) evaluateSafetyFromInputs(
 	}
 
 	// Check 1: Local lock & eligibility
-	chk1, xmlLogID, blk1 := CheckLocalLockAndEligibility(db, calcCtx, boe, kind, previewPtr, req.ExpectedSourceHash)
+	chk1, xmlLogID, blk1 := CheckLocalLockAndEligibility(db, calcCtx, boe, kind, previewPtr, req.ExpectedSourceHash, settings.RequireDeliveryForPush)
 
 	if offlineOnly {
 		chk2, blk2, warn2 := CheckMathInputsAndBooksPeriod(previewPtr, calcCtx, settings, cachedVTypes, nil, true)
@@ -2176,12 +2194,13 @@ func loadBOEDetailByID(db *sql.DB, boeID string) (*models.BOEDetail, error) {
 func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 	var s models.TallySettings
 	var liveInt int
+	var requireDeliveryInt int
 	err := db.QueryRow(`
 		SELECT id, server_url, tally_company_name, tally_company_guid, tally_lock_date,
 		       invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 		       customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 		       invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-		       live_push_enabled, last_synced_at, updated_at, updated_by
+		       live_push_enabled, require_delivery_for_push, last_synced_at, updated_at, updated_by
 		FROM tally_settings
 		WHERE id = 1`,
 	).Scan(
@@ -2189,20 +2208,22 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		&s.InvoiceVoucherType, &s.BOEVoucherType, &s.DefaultPurchaseLedger, &s.IGSTLedger,
 		&s.CustomsDutyLedger, &s.CustomsAdvanceLedger, &s.BOERefPrefix,
 		&s.InvoiceSupplierRefType, &s.BOEAdvanceRefType, &s.ReadTimeoutSec, &s.WriteTimeoutSec,
-		&liveInt, &s.LastSyncedAt, &s.UpdatedAt, &s.UpdatedBy,
+		&liveInt, &requireDeliveryInt, &s.LastSyncedAt, &s.UpdatedAt, &s.UpdatedBy,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return withDefaultTallySettings(models.TallySettings{
-			ID:              1,
-			ServerURL:       "http://localhost:9000",
-			ReadTimeoutSec:  defaultReadTimeoutSeconds,
-			WriteTimeoutSec: defaultWriteTimeoutSeconds,
+			ID:                     1,
+			ServerURL:              "http://localhost:9000",
+			ReadTimeoutSec:         defaultReadTimeoutSeconds,
+			WriteTimeoutSec:        defaultWriteTimeoutSeconds,
+			RequireDeliveryForPush: true,
 		}), nil
 	}
 	if err != nil {
 		return models.TallySettings{}, fmt.Errorf("load tally_settings: %w", err)
 	}
 	s.LivePushEnabled = liveInt == 1
+	s.RequireDeliveryForPush = requireDeliveryInt == 1
 	return withDefaultTallySettings(s), nil
 }
 

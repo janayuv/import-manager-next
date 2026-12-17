@@ -52,9 +52,27 @@ type MapperInput struct {
 	NarrationOverride    string
 }
 
+// IsShipmentDeliveryDone reports whether a shipment has completed factory delivery.
+func IsShipmentDeliveryDone(status, factoryDeliveryDate, dateOfDelivery string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "finalized", "closed", "completed", "delivered":
+		return true
+	case "partially-delivered", "in-warehouse", "cancelled":
+		return false
+	default:
+		return strings.TrimSpace(factoryDeliveryDate) != "" || strings.TrimSpace(dateOfDelivery) != ""
+	}
+}
+
 // EvaluateEligibility checks whether a shipment's latest BOE calculation and linked BOE satisfy
 // all Tally Preview/Push prerequisites and returns a user-facing status badge when ineligible.
 func EvaluateEligibility(ctx models.BOECalculationContext, boe *models.BOEDetail) (bool, string) {
+	return EvaluateEligibilityWithDelivery(ctx, boe, false)
+}
+
+// EvaluateEligibilityWithDelivery checks whether a shipment's latest BOE calculation, linked BOE,
+// and (when requireDelivery is true) delivery completion satisfy Tally Preview/Push prerequisites.
+func EvaluateEligibilityWithDelivery(ctx models.BOECalculationContext, boe *models.BOEDetail, requireDelivery bool) (bool, string) {
 	if !ctx.HasSaved {
 		return false, "Awaiting BOE Data"
 	}
@@ -73,6 +91,9 @@ func EvaluateEligibility(ctx models.BOECalculationContext, boe *models.BOEDetail
 			return false, "Awaiting BOE Data"
 		}
 		return false, status
+	}
+	if requireDelivery && !IsShipmentDeliveryDone(ctx.Shipment.Status, ctx.Shipment.FactoryDeliveryDate, ctx.Shipment.DateOfDelivery) {
+		return false, "Awaiting Delivery"
 	}
 	return true, "Ready"
 }
