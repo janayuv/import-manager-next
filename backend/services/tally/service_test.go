@@ -516,6 +516,76 @@ func TestPushVoucher_CompanyGUIDLockAndBooksPeriod(t *testing.T) {
 	if _, err := env.svc.PushVoucher(env.defaultPushReq(tally.EntryKindInvoice)); err == nil || !strings.Contains(err.Error(), "Manual") {
 		t.Fatalf("expected Manual numbering block, got err=%v", err)
 	}
+
+	// 6. Supplying VoucherNumber unblocks Manual numbering
+	reqWithNum := env.defaultPushReq(tally.EntryKindInvoice)
+	reqWithNum.VoucherNumber = "PUR/26-27/901"
+	repWithNum, err := env.svc.RunSafetyCheck(reqWithNum)
+	if err != nil || !repWithNum.CanPush {
+		t.Fatalf("expected Manual numbering with supplied VoucherNumber to pass, got canPush=%v blocking=%v err=%v", repWithNum.CanPush, repWithNum.BlockingReasons, err)
+	}
+}
+
+func TestPushVoucher_ManualNumberingSuppliedAndDuplicateBlocked(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	mockCfg.voucherTypesXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHERTYPE NAME="Purchase"><NAME>Purchase</NAME><PARENT>Purchase</PARENT><NUMBERINGMETHOD>Automatic</NUMBERINGMETHOD></VOUCHERTYPE>
+		<VOUCHERTYPE NAME="Import Purchases"><NAME>Import Purchases</NAME><PARENT>Purchase</PARENT><NUMBERINGMETHOD>Manual</NUMBERINGMETHOD></VOUCHERTYPE>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	var lastImport string
+	mockCfg.importResponseFn = func(body string) string {
+		lastImport = body
+		return `<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><EXCEPTIONS>0</EXCEPTIONS><LASTMID>7701</LASTMID></RESPONSE>`
+	}
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	if _, err := env.svc.SyncFromTally(); err != nil {
+		t.Fatalf("SyncFromTally: %v", err)
+	}
+
+	// Preview exposes NumberingMethod from synced cache
+	previews, err := env.svc.PreviewShipmentVouchers(env.shipmentID)
+	if err != nil || previews.BOE == nil || previews.BOE.NumberingMethod != "Manual" {
+		t.Fatalf("expected BOE preview NumberingMethod=Manual, got %+v err=%v", previews.BOE, err)
+	}
+
+	// Without VoucherNumber, BOE push is blocked
+	req := env.defaultPushReq(tally.EntryKindBOE)
+	if _, err := env.svc.PushVoucher(req); err == nil || !strings.Contains(err.Error(), "Manual") {
+		t.Fatalf("expected Manual numbering block without VoucherNumber, got err=%v", err)
+	}
+
+	// Duplicate manual VoucherNumber already in Tally is blocked in Check 5
+	mockCfg.mu.Lock()
+	mockCfg.existingVouchers = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER REMOTEID="OTHER-REMOTE"><MASTERID>55</MASTERID><VOUCHERNUMBER>IMP/26-27/001</VOUCHERNUMBER><VOUCHERTYPENAME>Import Purchases</VOUCHERTYPENAME><DATE>20261216</DATE><REFERENCE>OTHER-REF</REFERENCE><REMOTEID>OTHER-REMOTE</REMOTEID><AMOUNT>-1000.00</AMOUNT></VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	req.VoucherNumber = "IMP/26-27/001"
+	if _, err := env.svc.PushVoucher(req); err == nil || !strings.Contains(err.Error(), "VOUCHER_NUMBER") {
+		t.Fatalf("expected duplicate manual voucher number block (VOUCHER_NUMBER), got err=%v", err)
+	}
+
+	// Clear existing duplicate and push with fresh manual VoucherNumber
+	mockCfg.mu.Lock()
+	mockCfg.existingVouchers = `<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	req.VoucherNumber = "IMP/26-27/002"
+	res, err := env.svc.PushVoucher(req)
+	if err != nil || res.Status != "PUSHED" {
+		t.Fatalf("expected BOE push with manual VoucherNumber to succeed, got res=%+v err=%v", res, err)
+	}
+	if res.TallyVoucherNumber != "IMP/26-27/002" {
+		t.Fatalf("expected TallyVoucherNumber fallback to IMP/26-27/002, got %q", res.TallyVoucherNumber)
+	}
+
+	if !strings.Contains(lastImport, "<VOUCHERNUMBER>IMP/26-27/002</VOUCHERNUMBER>") {
+		t.Fatalf("expected <VOUCHERNUMBER>IMP/26-27/002</VOUCHERNUMBER> in sent XML, got:\n%s", lastImport)
+	}
 }
 
 func TestPushVoucher_AgstRefMissingOrInsufficientBill(t *testing.T) {

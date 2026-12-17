@@ -79,6 +79,7 @@ type tallyXMLVoucher struct {
 	Date            string               `xml:"DATE"`
 	EffectiveDate   string               `xml:"EFFECTIVEDATE"`
 	VoucherTypeName string               `xml:"VOUCHERTYPENAME"`
+	VoucherNumber   string               `xml:"VOUCHERNUMBER,omitempty"`
 	PersistedView   string               `xml:"PERSISTEDVIEW"`
 	IsInvoice       string               `xml:"ISINVOICE"`
 	Reference       string               `xml:"REFERENCE,omitempty"`
@@ -201,6 +202,7 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 		Date:            vchDate,
 		EffectiveDate:   vchDate,
 		VoucherTypeName: vchType,
+		VoucherNumber:   strings.TrimSpace(preview.VoucherNumber),
 		PersistedView:   "Accounting Voucher View",
 		IsInvoice:       "No",
 		Reference:       strings.TrimSpace(preview.PrimaryRefNo),

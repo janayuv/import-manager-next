@@ -43,9 +43,11 @@ type MapperInput struct {
 	PurchaseBillwise     bool
 	IGSTBillwise         bool
 	CustomsDutyBillwise  bool
-	AdvanceBillwise      bool
-	VoucherDateOverride  string
-	PrimaryRefNoOverride string
+	AdvanceBillwise       bool
+	NumberingMethod       string
+	VoucherDateOverride   string
+	VoucherNumberOverride string
+	PrimaryRefNoOverride  string
 	BOERefNoOverride     string
 	NarrationOverride    string
 }
@@ -209,6 +211,8 @@ func BuildVoucherPreview(input MapperInput) (models.TallyVoucherPreview, error) 
 		ShipmentID:                  strings.TrimSpace(sh.ID),
 		BOEID:                       strings.TrimSpace(input.BOE.ID),
 		BOECalcID:                   strings.TrimSpace(input.Context.Params.ID),
+		NumberingMethod:             strings.TrimSpace(input.NumberingMethod),
+		VoucherNumber:               strings.TrimSpace(input.VoucherNumberOverride),
 		VoucherDate:                 voucherDateNorm,
 		MissingDeliveryDate:         missingDeliveryDate,
 		PrimaryRefNo:                primaryRefNo,

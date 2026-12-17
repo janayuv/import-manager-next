@@ -680,4 +680,139 @@ describe('TallyMappingPage', () => {
     const mobileDialog = await screen.findByRole('dialog', { name: /Mobile navigation/i });
     expect(within(mobileDialog).queryByRole('button', { name: /Tally Prime/i })).not.toBeInTheDocument();
   });
+
+  it('re-queries Tally on Use Currently Open Tally Company instead of reusing stale loadedCompanies', async () => {
+    vi.mocked(tallyService.testConnection)
+      .mockResolvedValueOnce({
+        connected: true,
+        serverUrl: 'http://localhost:9000',
+        loadedCompanies: [
+          {
+            name: 'Company A',
+            guid: 'guid-company-a',
+            booksFrom: '2026-04-01',
+            startingFrom: '2026-04-01',
+            endingAt: '2027-03-31',
+            companyNumber: '10001',
+          },
+        ],
+        message: 'Connected (1 company)',
+      })
+      .mockResolvedValueOnce({
+        connected: true,
+        serverUrl: 'http://localhost:9000',
+        loadedCompanies: [
+          {
+            name: 'Company B',
+            guid: 'guid-company-b',
+            booksFrom: '2026-04-01',
+            startingFrom: '2026-04-01',
+            endingAt: '2027-03-31',
+            companyNumber: '10002',
+          },
+        ],
+        message: 'Connected (1 company)',
+      });
+
+    renderPage();
+    await screen.findByDisplayValue('http://localhost:9000');
+
+    fireEvent.click(screen.getByRole('button', { name: /Test & Sync from Tally/i }));
+    await waitFor(() => {
+      expect(tallyService.syncFromTally).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Use Currently Open Tally Company/i }));
+
+    await waitFor(() => {
+      expect(tallyService.testConnection).toHaveBeenCalledTimes(2);
+      expect(screen.getByDisplayValue('Company B')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('guid-company-b')).toBeInTheDocument();
+    });
+  });
+
+  it('shows all loaded Tally companies for selection when multiple companies are open, and shows loaded company picker on GUID mismatch', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...defaultSettings,
+      tallyCompanyName: 'Inzi Controls India Ltd (24-26)',
+      tallyCompanyGuid: 'f1f3b485-828b-4a5a-85ad-c4d62db5ae79-001fb8c0',
+    });
+    vi.mocked(tallyService.testConnection).mockResolvedValueOnce({
+      connected: true,
+      serverUrl: 'http://localhost:9000',
+      loadedCompanies: [
+        {
+          name: 'Inzi Controls India Limited Pune Plant',
+          guid: '24cf3c2d-31a2-4554-ab6e-3c86f3d753ff',
+          booksFrom: '2026-04-01',
+          startingFrom: '2026-04-01',
+          endingAt: '2027-03-31',
+          companyNumber: '010009',
+        },
+      ],
+      message: 'Connected (1 company)',
+    });
+    vi.mocked(tallyService.syncFromTally).mockRejectedValueOnce(
+      new Error(
+        'configured Tally company GUID "f1f3b485-828b-4a5a-85ad-c4d62db5ae79-001fb8c0" is not loaded in Tally Prime (loaded: Inzi Controls India Limited Pune Plant (24cf3c2d-31a2-4554-ab6e-3c86f3d753ff))',
+      ),
+    );
+
+    renderPage();
+    await screen.findByDisplayValue('Inzi Controls India Ltd (24-26)');
+
+    fireEvent.click(screen.getByRole('button', { name: /Test & Sync from Tally/i }));
+
+    const loadedBtn = await screen.findByRole('button', {
+      name: /Inzi Controls India Limited Pune Plant/i,
+    });
+    expect(
+      screen.getByText(/Configured company is not currently open in Tally/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(loadedBtn);
+    expect(screen.getByDisplayValue('Inzi Controls India Limited Pune Plant')).toBeInTheDocument();
+    expect(
+      screen.getByDisplayValue('24cf3c2d-31a2-4554-ab6e-3c86f3d753ff'),
+    ).toBeInTheDocument();
+
+    // When multiple companies are open, Use Currently Open Tally Company lets user pick instead of overwriting
+    vi.mocked(tallyService.testConnection).mockResolvedValueOnce({
+      connected: true,
+      serverUrl: 'http://localhost:9000',
+      loadedCompanies: [
+        {
+          name: 'Inzi Controls India Limited Pune Plant',
+          guid: '24cf3c2d-31a2-4554-ab6e-3c86f3d753ff',
+          booksFrom: '2026-04-01',
+          startingFrom: '2026-04-01',
+          endingAt: '2027-03-31',
+          companyNumber: '010009',
+        },
+        {
+          name: 'Inzi Controls India Ltd (24-26)',
+          guid: 'f1f3b485-828b-4a5a-85ad-c4d62db5ae79-001fb8c0',
+          booksFrom: '2026-04-01',
+          startingFrom: '2026-04-01',
+          endingAt: '2027-03-31',
+          companyNumber: '102425',
+        },
+      ],
+      message: 'Connected (2 companies)',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Use Currently Open Tally Company/i }));
+
+    const desiredBtn = await screen.findByRole('button', {
+      name: /Inzi Controls India Ltd \(24-26\)/i,
+    });
+    // Should not blindly overwrite the form until user clicks desired company
+    expect(screen.getByDisplayValue('Inzi Controls India Limited Pune Plant')).toBeInTheDocument();
+
+    fireEvent.click(desiredBtn);
+    expect(screen.getByDisplayValue('Inzi Controls India Ltd (24-26)')).toBeInTheDocument();
+    expect(
+      screen.getByDisplayValue('f1f3b485-828b-4a5a-85ad-c4d62db5ae79-001fb8c0'),
+    ).toBeInTheDocument();
+  });
 });

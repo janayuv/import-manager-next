@@ -49,6 +49,7 @@ type EntryKind = 'INVOICE' | 'BOE';
 
 interface EditableVoucherFields {
   voucherDate: string;
+  voucherNumber: string;
   primaryRefNo: string;
   boeRefNo: string;
   narration: string;
@@ -56,6 +57,7 @@ interface EditableVoucherFields {
 
 const EMPTY_EDITS: EditableVoucherFields = {
   voucherDate: '',
+  voucherNumber: '',
   primaryRefNo: '',
   boeRefNo: '',
   narration: '',
@@ -96,6 +98,7 @@ function editsFromPreview(preview?: TallyVoucherPreview | null): EditableVoucher
   if (!preview) return { ...EMPTY_EDITS };
   return {
     voucherDate: preview.voucherDate || '',
+    voucherNumber: preview.voucherNumber || '',
     primaryRefNo: preview.primaryRefNo || '',
     boeRefNo: preview.boeRefNo || '',
     narration: preview.narration || '',
@@ -309,6 +312,7 @@ export function TallyVoucherPreviewDialog({
       shipmentId: shipmentId ?? '',
       entryKind: kind,
       voucherDate: current.voucherDate.trim(),
+      voucherNumber: current.voucherNumber.trim(),
       primaryRefNo: current.primaryRefNo.trim(),
       boeRefNo: current.boeRefNo.trim(),
       narration: current.narration.trim(),
@@ -553,6 +557,14 @@ export function TallyVoucherPreviewDialog({
     const canResetKindLog =
       kindLog && (kindLog.status === 'PUSHED' || kindLog.status === 'INCIDENT');
 
+    const isManualNumbering =
+      (preview.numberingMethod ?? '').trim().toLowerCase().includes('manual') ||
+      Boolean(
+        kindSafety?.checks?.some(
+          (c) => c.status === 'BLOCK' && c.message.toLowerCase().includes('manual numbering'),
+        ),
+      );
+
     return (
       <div className="space-y-4">
         {preview.invoiceValueMismatchWarning && (
@@ -568,6 +580,14 @@ export function TallyVoucherPreviewDialog({
             variant="warning"
             title="Delivery Date Missing"
             description="Shipment delivery date is empty. Enter a valid Voucher Date below before downloading XML or pushing to Tally."
+          />
+        )}
+
+        {isManualNumbering && fieldEdits.voucherNumber.trim() === '' && (
+          <StatusBanner
+            variant="warning"
+            title="Manual Voucher Number Required"
+            description={`Voucher type "${preview.voucherType}" uses Manual numbering in Tally. Enter a Voucher Number below before downloading XML or pushing to Tally.`}
           />
         )}
 
@@ -660,7 +680,7 @@ export function TallyVoucherPreviewDialog({
             </Button>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="space-y-1">
               <Label htmlFor={`voucher-date-${kind}`} className="text-xs">
                 Voucher Date
@@ -670,6 +690,26 @@ export function TallyVoucherPreviewDialog({
                 type="date"
                 value={fieldEdits.voucherDate}
                 onChange={(e) => updateField(kind, 'voucherDate', e.target.value)}
+                disabled={!canPushPerm}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <Label htmlFor={`voucher-number-${kind}`} className="text-xs">
+                  {isManualNumbering ? 'Voucher Number *' : 'Voucher Number'}
+                </Label>
+                {isManualNumbering && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                    Manual
+                  </Badge>
+                )}
+              </div>
+              <Input
+                id={`voucher-number-${kind}`}
+                value={fieldEdits.voucherNumber}
+                onChange={(e) => updateField(kind, 'voucherNumber', e.target.value)}
+                placeholder={isManualNumbering ? 'e.g. IMP/26-27/001' : 'Auto-numbered by Tally'}
                 disabled={!canPushPerm}
               />
             </div>
@@ -744,7 +784,12 @@ export function TallyVoucherPreviewDialog({
                     className={line.omittedInXml ? 'bg-muted/30 text-muted-foreground' : undefined}
                   >
                     <TableCell className="whitespace-nowrap text-xs font-medium">
-                      {preview.voucherType}
+                      <div>{preview.voucherType}</div>
+                      {fieldEdits.voucherNumber.trim() && (
+                        <div className="font-mono text-[10px] text-muted-foreground">
+                          Vch #{fieldEdits.voucherNumber.trim()}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="whitespace-nowrap font-mono text-xs">
                       {fieldEdits.voucherDate || '—'}

@@ -239,10 +239,11 @@ func CheckMathInputsAndBooksPeriod(
 		}
 	}
 
-	// Manual numbering block (TallyPushRequest does not supply manual voucher numbers)
+	// Manual numbering block when VoucherType uses Manual numbering and no voucher number is supplied
 	for _, vt := range voucherTypes {
 		if strings.EqualFold(strings.TrimSpace(vt.Name), strings.TrimSpace(preview.VoucherType)) {
-			if strings.Contains(strings.ToLower(strings.TrimSpace(vt.NumberingMethod)), "manual") {
+			if strings.Contains(strings.ToLower(strings.TrimSpace(vt.NumberingMethod)), "manual") &&
+				strings.TrimSpace(preview.VoucherNumber) == "" {
 				blockReasons = append(blockReasons, fmt.Sprintf("voucher type %q uses Manual numbering in Tally and no voucher number is supplied", vt.Name))
 			}
 			break
@@ -525,7 +526,7 @@ func CheckLiveDuplicateAndAdopt(
 		return check, nil, []string{msg}, nil
 	}
 
-	existing, err := client.FindExistingVoucher(
+	existing, err := client.FindExistingVoucherWithNumber(
 		ctx,
 		companyName,
 		fyStart,
@@ -533,6 +534,7 @@ func CheckLiveDuplicateAndAdopt(
 		preview.VoucherType,
 		preview.RemoteID,
 		preview.PrimaryRefNo,
+		preview.VoucherNumber,
 		preview.TotalAmountINR,
 	)
 	if err != nil {

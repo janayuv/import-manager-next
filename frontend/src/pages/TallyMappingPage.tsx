@@ -551,10 +551,6 @@ export function TallyMappingPage() {
 
   const handleUseCurrentlyOpenCompany = async () => {
     if (!canEdit) return;
-    if (loadedCompanies.length > 0) {
-      applyLoadedCompany(loadedCompanies[0]!);
-      return;
-    }
     setPickingCompany(true);
     try {
       const conn = await tallyService.testConnection(
@@ -567,7 +563,13 @@ export function TallyMappingPage() {
         toast.error(conn.message || 'No open company detected in Tally Prime.');
         return;
       }
-      applyLoadedCompany(companiesList[0]!);
+      if (companiesList.length === 1) {
+        applyLoadedCompany(companiesList[0]!);
+      } else {
+        toast.info(
+          `Found ${companiesList.length} open companies in Tally. Click the desired company under "Loaded in Tally" below, then click Save Settings.`,
+        );
+      }
     } catch (err) {
       if (isWaitingForCompanySwitchError(err)) {
         setWaitingForCompanySwitch(true);
@@ -842,26 +844,46 @@ export function TallyMappingPage() {
                 In TallyPrime, enable the server on port 9000 under Help (F1) &gt; Settings &gt; Connectivity. If Tally runs on another PC, use that PC&apos;s LAN IP and allow port 9000 in its firewall.
               </p>
 
-              {loadedCompanies.length > 1 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-xs">
-                  <span className="font-medium">Loaded in Tally:</span>
-                  {loadedCompanies.map((co) => (
-                    <Button
-                      key={co.guid || co.name}
-                      type="button"
-                      size="sm"
-                      variant={
-                        settingsForm.tallyCompanyGuid === co.guid ? 'default' : 'outline'
-                      }
-                      onClick={() => applyLoadedCompany(co)}
-                      disabled={!canEdit}
-                      className="h-7 text-xs"
-                    >
-                      {co.name}
-                    </Button>
-                  ))}
-                </div>
-              )}
+              {loadedCompanies.length > 0 && (() => {
+                const configuredGuid = normalizeName(settingsForm.tallyCompanyGuid);
+                const configuredName = normalizeName(settingsForm.tallyCompanyName);
+                const hasConfiguredCompany = configuredGuid !== '' || configuredName !== '';
+                const matchesLoaded = loadedCompanies.some((co) =>
+                  configuredGuid !== ''
+                    ? normalizeName(co.guid) === configuredGuid
+                    : normalizeName(co.name) === configuredName,
+                );
+                return (
+                  <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">Loaded in Tally:</span>
+                      {loadedCompanies.map((co) => (
+                        <Button
+                          key={co.guid || co.name}
+                          type="button"
+                          size="sm"
+                          variant={
+                            configuredGuid !== '' && normalizeName(co.guid) === configuredGuid
+                              ? 'default'
+                              : 'outline'
+                          }
+                          onClick={() => applyLoadedCompany(co)}
+                          disabled={!canEdit}
+                          className="h-7 text-xs"
+                        >
+                          {co.name}
+                        </Button>
+                      ))}
+                    </div>
+                    {hasConfiguredCompany && !matchesLoaded && (
+                      <p className="text-[11px] text-warning flex items-center gap-1">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        Configured company is not currently open in Tally. Open it in TallyPrime, or click a loaded company above and click Save Settings.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid gap-4 md:grid-cols-3">
                 <div className="space-y-1.5">
@@ -959,7 +981,7 @@ export function TallyMappingPage() {
                 <StatusBanner
                   variant="warning"
                   title="Manual voucher numbering detected"
-                  description="One or more selected Voucher Types use Manual numbering in Tally. Create-only pushes without an explicit voucher number may fail or require Automatic numbering."
+                  description="One or more selected Voucher Types use Manual numbering in Tally. Enter a Voucher Number in the Voucher Preview dialog before pushing or exporting XML."
                 />
               )}
 

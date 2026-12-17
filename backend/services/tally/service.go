@@ -1332,14 +1332,16 @@ func (s *Service) pushVoucherLocked(
 	respSummaryBytes, _ := json.Marshal(outcome)
 	respSummary := string(respSummaryBytes)
 
+	vchNo := firstNonEmpty(outcome.VoucherNumber, preview.VoucherNumber)
+
 	if outcome.AlteredIncident {
 		result.Status = "INCIDENT"
 		result.TallyMasterID = outcome.MasterID
-		result.TallyVoucherNumber = outcome.VoucherNumber
+		result.TallyVoucherNumber = vchNo
 		result.AlteredCount = outcome.Altered
 		result.Message = fmt.Sprintf("CRITICAL: Tally reported ALTERED=%d for Create request (MasterID %s); run Verify in Tally or Reset Push Lock", outcome.Altered, outcome.MasterID)
 
-		if uErr := updateLogOutcomeTx(db, s.audit, sess.UserID, pushingRow, "INCIDENT", outcome.MasterID, outcome.VoucherNumber, outcome.Altered, respSummary, result.Message); uErr != nil {
+		if uErr := updateLogOutcomeTx(db, s.audit, sess.UserID, pushingRow, "INCIDENT", outcome.MasterID, vchNo, outcome.Altered, respSummary, result.Message); uErr != nil {
 			return result, uErr
 		}
 		return result, nil
@@ -1348,10 +1350,10 @@ func (s *Service) pushVoucherLocked(
 	if outcome.Success {
 		result.Status = "PUSHED"
 		result.TallyMasterID = outcome.MasterID
-		result.TallyVoucherNumber = outcome.VoucherNumber
-		result.Message = fmt.Sprintf("Pushed %s voucher to Tally (MasterID %s, Voucher #%s)", preview.EntryKind, outcome.MasterID, outcome.VoucherNumber)
+		result.TallyVoucherNumber = vchNo
+		result.Message = fmt.Sprintf("Pushed %s voucher to Tally (MasterID %s, Voucher #%s)", preview.EntryKind, outcome.MasterID, vchNo)
 
-		if uErr := updateLogOutcomeTx(db, s.audit, sess.UserID, pushingRow, "PUSHED", outcome.MasterID, outcome.VoucherNumber, 0, respSummary, ""); uErr != nil {
+		if uErr := updateLogOutcomeTx(db, s.audit, sess.UserID, pushingRow, "PUSHED", outcome.MasterID, vchNo, 0, respSummary, ""); uErr != nil {
 			return result, uErr
 		}
 		return result, nil
@@ -1901,24 +1903,33 @@ func buildMapperInputForShipment(
 
 	billwiseMap := loadLedgerBillwiseMap(db)
 
+	vtypeName := settings.InvoiceVoucherType
+	if strings.EqualFold(strings.TrimSpace(entryKind), EntryKindBOE) {
+		vtypeName = settings.BOEVoucherType
+	}
+	var numberingMethod string
+	_ = db.QueryRow(`SELECT numbering_method FROM tally_voucher_type_cache WHERE name = ? COLLATE NOCASE`, strings.TrimSpace(vtypeName)).Scan(&numberingMethod)
+
 	return MapperInput{
-		CompanyID:            compID,
-		EntryKind:            entryKind,
-		Context:              ctx,
-		BOE:                  boe,
-		Supplier:             sup,
-		Settings:             settings,
-		SupplierLedgerName:   strings.TrimSpace(supplierLedger),
-		SupplierBillwise:     billwiseMap[strings.ToLower(strings.TrimSpace(supplierLedger))],
-		PurchaseLedgerName:   strings.TrimSpace(purchaseLedger),
-		PurchaseBillwise:     billwiseMap[strings.ToLower(strings.TrimSpace(purchaseLedger))],
-		IGSTBillwise:         billwiseMap[strings.ToLower(strings.TrimSpace(settings.IGSTLedger))],
-		CustomsDutyBillwise:  billwiseMap[strings.ToLower(strings.TrimSpace(settings.CustomsDutyLedger))],
-		AdvanceBillwise:      billwiseMap[strings.ToLower(strings.TrimSpace(settings.CustomsAdvanceLedger))],
-		VoucherDateOverride:  req.VoucherDate,
-		PrimaryRefNoOverride: req.PrimaryRefNo,
-		BOERefNoOverride:     req.BOERefNo,
-		NarrationOverride:    req.Narration,
+		CompanyID:             compID,
+		EntryKind:             entryKind,
+		Context:               ctx,
+		BOE:                   boe,
+		Supplier:              sup,
+		Settings:              settings,
+		SupplierLedgerName:    strings.TrimSpace(supplierLedger),
+		SupplierBillwise:      billwiseMap[strings.ToLower(strings.TrimSpace(supplierLedger))],
+		PurchaseLedgerName:    strings.TrimSpace(purchaseLedger),
+		PurchaseBillwise:      billwiseMap[strings.ToLower(strings.TrimSpace(purchaseLedger))],
+		IGSTBillwise:          billwiseMap[strings.ToLower(strings.TrimSpace(settings.IGSTLedger))],
+		CustomsDutyBillwise:   billwiseMap[strings.ToLower(strings.TrimSpace(settings.CustomsDutyLedger))],
+		AdvanceBillwise:       billwiseMap[strings.ToLower(strings.TrimSpace(settings.CustomsAdvanceLedger))],
+		NumberingMethod:       strings.TrimSpace(numberingMethod),
+		VoucherDateOverride:   req.VoucherDate,
+		VoucherNumberOverride: req.VoucherNumber,
+		PrimaryRefNoOverride:  req.PrimaryRefNo,
+		BOERefNoOverride:      req.BOERefNo,
+		NarrationOverride:     req.Narration,
 	}, nil
 }
 

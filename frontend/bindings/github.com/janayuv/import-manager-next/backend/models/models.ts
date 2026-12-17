@@ -18866,6 +18866,7 @@ export class TallyPushRequest {
      */
     "entryKind": string;
     "voucherDate": string;
+    "voucherNumber"?: string;
     "primaryRefNo": string;
     "boeRefNo": string;
     "narration": string;
@@ -19685,6 +19686,8 @@ export class TallyVoucherPreview {
     "boeId": string;
     "boeCalcId": string;
     "voucherType": string;
+    "numberingMethod"?: string;
+    "voucherNumber"?: string;
 
     /**
      * YYYY-MM-DD or "" if MissingDeliveryDate
@@ -19793,18 +19796,18 @@ export class TallyVoucherPreview {
      * Creates a new TallyVoucherPreview instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyVoucherPreview {
-        const $$createField22_0 = $$createType259;
-        const $$createField23_0 = $$createType261;
-        const $$createField25_0 = $$createType5;
+        const $$createField24_0 = $$createType259;
+        const $$createField25_0 = $$createType261;
+        const $$createField27_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("sourceInputs" in $$parsedSource) {
-            $$parsedSource["sourceInputs"] = $$createField22_0($$parsedSource["sourceInputs"]);
+            $$parsedSource["sourceInputs"] = $$createField24_0($$parsedSource["sourceInputs"]);
         }
         if ("lines" in $$parsedSource) {
-            $$parsedSource["lines"] = $$createField23_0($$parsedSource["lines"]);
+            $$parsedSource["lines"] = $$createField25_0($$parsedSource["lines"]);
         }
         if ("warnings" in $$parsedSource) {
-            $$parsedSource["warnings"] = $$createField25_0($$parsedSource["warnings"]);
+            $$parsedSource["warnings"] = $$createField27_0($$parsedSource["warnings"]);
         }
         return new TallyVoucherPreview($$parsedSource as Partial<TallyVoucherPreview>);
     }

@@ -1000,4 +1000,66 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('INV-PAGE-05')).toBeInTheDocument();
   });
+
+  it('prompts for Voucher Number when voucher type uses Manual numbering and forwards voucherNumber on safety check and push', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    const basePrev = makePreviewFixture();
+    vi.mocked(tallyService.previewShipmentVouchers).mockResolvedValue({
+      ...basePrev,
+      boe: {
+        ...basePrev.boe!,
+        numberingMethod: 'Manual',
+      },
+    });
+    vi.mocked(tallyService.runSafetyCheck).mockResolvedValue(passingSafetyReport('BOE', true));
+
+    renderTallyPush();
+
+    const previewBtns = await screen.findAllByRole('button', { name: /Preview & Push/i });
+    fireEvent.click(previewBtns[0]!);
+
+    const dialog = await screen.findByRole('dialog');
+    const boeTab = await within(dialog).findByRole('tab', { name: /2\. BOE Entry/i });
+    fireEvent.mouseDown(boeTab, { button: 0 });
+    fireEvent.click(boeTab);
+
+    expect(
+      await within(dialog).findByText(/Manual Voucher Number Required/i),
+    ).toBeInTheDocument();
+
+    const vchNumInput = within(dialog).getByLabelText(/Voucher Number/i);
+    fireEvent.change(vchNumInput, { target: { value: 'IMP/26-27/007' } });
+
+    expect(
+      within(dialog).queryByText(/Manual Voucher Number Required/i),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getAllByText(/Vch #IMP\/26-27\/007/i).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Run Safety Check/i }));
+
+    await waitFor(() => {
+      expect(tallyService.runSafetyCheck).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entryKind: 'BOE',
+          voucherNumber: 'IMP/26-27/007',
+        }),
+      );
+    });
+
+    const pushBtn = within(dialog).getByRole('button', { name: /Confirm & Push to Tally/i });
+    await waitFor(() => expect(pushBtn).not.toBeDisabled());
+    fireEvent.click(pushBtn);
+
+    await waitFor(() => {
+      expect(tallyService.pushVoucher).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entryKind: 'BOE',
+          voucherNumber: 'IMP/26-27/007',
+        }),
+      );
+    });
+  });
 });

@@ -172,6 +172,8 @@ type TallyVoucherPreview struct {
 	BOEID                       string                   `json:"boeId"`
 	BOECalcID                   string                   `json:"boeCalcId"`
 	VoucherType                 string                   `json:"voucherType"`
+	NumberingMethod             string                   `json:"numberingMethod,omitempty"`
+	VoucherNumber               string                   `json:"voucherNumber,omitempty"`
 	VoucherDate                 string                   `json:"voucherDate"` // YYYY-MM-DD or "" if MissingDeliveryDate
 	MissingDeliveryDate         bool                     `json:"missingDeliveryDate"`
 	PrimaryRefNo                string                   `json:"primaryRefNo"`
@@ -209,12 +211,13 @@ type TallyShipmentPreviews struct {
 
 // TallyPreviewRequest carries optional operator overrides when refreshing a single voucher preview.
 type TallyPreviewRequest struct {
-	ShipmentID   string `json:"shipmentId"`
-	EntryKind    string `json:"entryKind,omitempty"`
-	VoucherDate  string `json:"voucherDate,omitempty"`
-	PrimaryRefNo string `json:"primaryRefNo,omitempty"`
-	BOERefNo     string `json:"boeRefNo,omitempty"`
-	Narration    string `json:"narration,omitempty"`
+	ShipmentID    string `json:"shipmentId"`
+	EntryKind     string `json:"entryKind,omitempty"`
+	VoucherDate   string `json:"voucherDate,omitempty"`
+	VoucherNumber string `json:"voucherNumber,omitempty"`
+	PrimaryRefNo  string `json:"primaryRefNo,omitempty"`
+	BOERefNo      string `json:"boeRefNo,omitempty"`
+	Narration     string `json:"narration,omitempty"`
 }
 
 // TallyPushRequest carries operator-confirmed voucher fields for safety checks, XML export, or live Tally push.
@@ -222,6 +225,7 @@ type TallyPushRequest struct {
 	ShipmentID         string `json:"shipmentId"`
 	EntryKind          string `json:"entryKind"` // "INVOICE" or "BOE"
 	VoucherDate        string `json:"voucherDate"`
+	VoucherNumber      string `json:"voucherNumber,omitempty"`
 	PrimaryRefNo       string `json:"primaryRefNo"`
 	BOERefNo           string `json:"boeRefNo"`
 	Narration          string `json:"narration"`

@@ -585,6 +585,16 @@ func (c *TallyClient) FindExistingVoucher(
 	companyName, fyStart, fyEnd, voucherType, remoteID, refNo string,
 	amountINR int64,
 ) (*TallyExistingVoucher, error) {
+	return c.FindExistingVoucherWithNumber(ctx, companyName, fyStart, fyEnd, voucherType, remoteID, refNo, "", amountINR)
+}
+
+// FindExistingVoucherWithNumber executes a filtered TDL Voucher collection query over [fyStart, fyEnd]
+// matching RemoteID, (VoucherTypeName + VoucherNumber), or (VoucherTypeName + Reference/Amount).
+func (c *TallyClient) FindExistingVoucherWithNumber(
+	ctx context.Context,
+	companyName, fyStart, fyEnd, voucherType, remoteID, refNo, voucherNumber string,
+	amountINR int64,
+) (*TallyExistingVoucher, error) {
 	fromDate, err := toTallyYYYYMMDD(fyStart)
 	if err != nil {
 		return nil, fmt.Errorf("invalid FY start date %q: %w", fyStart, err)
@@ -597,10 +607,14 @@ func (c *TallyClient) FindExistingVoucher(
 	remoteTrim := strings.TrimSpace(remoteID)
 	vchTypeTrim := strings.TrimSpace(voucherType)
 	refTrim := strings.TrimSpace(refNo)
+	vchNumTrim := strings.TrimSpace(voucherNumber)
 
 	var clauses []string
 	if remoteTrim != "" {
 		clauses = append(clauses, fmt.Sprintf(`($RemoteId = "%s")`, escapeTDLString(remoteTrim)))
+	}
+	if vchTypeTrim != "" && vchNumTrim != "" {
+		clauses = append(clauses, fmt.Sprintf(`($VoucherTypeName = "%s" AND $VoucherNumber = "%s")`, escapeTDLString(vchTypeTrim), escapeTDLString(vchNumTrim)))
 	}
 	if vchTypeTrim != "" && refTrim != "" {
 		clauses = append(clauses, fmt.Sprintf(`($VoucherTypeName = "%s" AND $Reference = "%s")`, escapeTDLString(vchTypeTrim), escapeTDLString(refTrim)))
@@ -697,6 +711,17 @@ func (c *TallyClient) FindExistingVoucher(
 		for i := range candidates {
 			if strings.EqualFold(candidates[i].RemoteID, remoteTrim) {
 				candidates[i].MatchedBy = "REMOTEID"
+				return &candidates[i], nil
+			}
+		}
+	}
+
+	// Explicit manual VoucherNumber match: (VoucherType, VoucherNumber)
+	if vchTypeTrim != "" && vchNumTrim != "" {
+		for i := range candidates {
+			if strings.EqualFold(candidates[i].VoucherType, vchTypeTrim) &&
+				strings.EqualFold(candidates[i].VoucherNumber, vchNumTrim) {
+				candidates[i].MatchedBy = "VOUCHER_NUMBER"
 				return &candidates[i], nil
 			}
 		}
