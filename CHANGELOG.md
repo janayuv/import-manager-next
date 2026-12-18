@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.16.0] - 2026-12-18
+
+### Added
+- **Tally Prime Expense Invoice Entry (`Expenses Journal`, CHA Reimbursement, Preview & Safety Gate)**:
+  - **Expense Vouchers Queue & Preview (`/tally-expenses`, `TallyExpensesPage`, `TallyExpensePreviewDialog`)**: Dedicated desktop queue for `expense_invoices` with KPI summary cards (`Ready`, `Needs Mapping`, `Finished`, `Attention Needed`, `Drift Detected`), `Hide finished` & `Show legacy` (`expense_go_live_date`) filters, contiguous Clearing Agent (CHA) batch grouping (`CHA <ref> · idx of count`), **Scan Tally & Match** bulk reconciliation (`MANUAL_DONE`), quick **Mark Done** / **Undo Manual**, and two-tab (`Expense Bill` + `CHA Reimbursement`) Excel-style Dr/Cr previews with linked Bill+CHA date/narration, multi-bill-allocation sub-rows, per-allocation `RefType` overrides, **Export Both XMLs**, **Push Both**, and **Retry CHA only**.
+  - **Accounting & Multi-Bill XML Engine (`0034_tally_expense_entries.sql`, `expense_mapper.go`, `xml.go`)**: Whole-INR rounding via `money.RoundNearestRupee` guaranteeing `Dr == Cr` by construction, stored GST preservation, multi-`BILLALLOCATIONS.LIST` serialization (`Gross` Cr + `/TDS` Dr on party/CHA ledgers), `AUTO` line/party/CHA reference resolution (`Air` vs `FCL`/`LCL`/`Sea`, `New Ref` vs `Agst Ref (ADD)` on shared CHA bills, `Agst Ref` advance settlement), ledger grouping & allocation merging, and bracket-aware narration templates.
+  - **Pre-Flight Safety Gate & Mappings (`expense_safety.go`, `expense_service.go`, `TallyMappingPage`, `TallyAuditLogTab`)**: Purpose-aware Check 4 (`NEW`/`SETTLE`/`ADD`) with live bill re-fetch after `EXPENSE_BILL` push, FY `Journal`-family allocation Check 5 duplicate scan, Service Provider mappings (`lineRefSource`, `tdsLedger`, `narrationTemplate`), mode-aware Expense Type mappings (`shipment_mode COLLATE NOCASE`, `narrationLabel`), `Expense Logs` audit scope, `SetDB` crash recovery on `tally_expense_logs`, active-lock soft-delete guard in `DeleteExpenseInvoice`, `dependency_guard` FK registration, `tally.push` RBAC, and `readonly_guard` coverage.
+
 ## [2.14.0] - 2026-12-16
 
 ### Added
