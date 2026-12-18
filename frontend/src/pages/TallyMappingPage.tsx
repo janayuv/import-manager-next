@@ -16,6 +16,7 @@ import { TallyAuditLogTab } from '@/components/tally/TallyAuditLogTab';
 import { TallyExpenseSettingsCard } from '@/components/tally/TallyExpenseSettingsCard';
 import {
   TallyExpenseTypesTab,
+  buildAvailableExpenseModes,
   buildExpenseTypeDraft,
   buildExpenseTypeRows,
   type ExpenseTypeDraftGroup,
@@ -198,6 +199,7 @@ export function TallyMappingPage() {
   const [expenseTypeDraft, setExpenseTypeDraft] = React.useState<
     Record<string, ExpenseTypeDraftGroup>
   >({});
+  const [expenseMappingsLoaded, setExpenseMappingsLoaded] = React.useState(false);
 
   const [savingSettings, setSavingSettings] = React.useState(false);
   const [savingMappings, setSavingMappings] = React.useState(false);
@@ -283,9 +285,10 @@ export function TallyMappingPage() {
     (
       types: ExpenseType[],
       mappings: TallyExpenseMappingsBundle['expenseTypeMappings'],
+      canonicalModes: string[],
     ) => {
       const rows = buildExpenseTypeRows(types, mappings ?? []);
-      setExpenseTypeDraft(buildExpenseTypeDraft(rows, mappings ?? []));
+      setExpenseTypeDraft(buildExpenseTypeDraft(rows, mappings ?? [], canonicalModes));
     },
     [],
   );
@@ -321,7 +324,11 @@ export function TallyMappingPage() {
         expenseService.listExpenseTypes(false),
       ]);
 
-      const firstRejected = [settingsRes, mappingsRes, mastersRes].find(
+      if (expMappingsRes.status === 'rejected') {
+        setExpenseMappingsLoaded(false);
+      }
+
+      const firstRejected = [settingsRes, mappingsRes, mastersRes, expMappingsRes].find(
         (r): r is PromiseRejectedResult => r.status === 'rejected',
       );
       if (firstRejected) {
@@ -329,13 +336,6 @@ export function TallyMappingPage() {
           setWaitingForCompanySwitch(true);
         }
         throw firstRejected.reason;
-      }
-
-      if (
-        expMappingsRes.status === 'rejected' &&
-        isWaitingForCompanySwitchError(expMappingsRes.reason)
-      ) {
-        setWaitingForCompanySwitch(true);
       }
 
       if (settingsRes.status === 'fulfilled') {
@@ -361,6 +361,7 @@ export function TallyMappingPage() {
       }
 
       let baseCategories = DEFAULT_CATEGORIES;
+      let canonicalModes = buildAvailableExpenseModes([]);
       if (optionsRes.status === 'fulfilled') {
         const apiCats = (optionsRes.value?.categories ?? [])
           .map((o) => (o.value || o.label || '').trim())
@@ -371,7 +372,8 @@ export function TallyMappingPage() {
         const apiModes = (optionsRes.value?.shipment_modes ?? [])
           .map((o) => (o.value || o.label || '').trim())
           .filter(Boolean);
-        setShipmentModeChoices(apiModes);
+        canonicalModes = buildAvailableExpenseModes(apiModes);
+        setShipmentModeChoices(canonicalModes);
       }
 
       if (mappingsRes.status === 'fulfilled') {
@@ -391,8 +393,13 @@ export function TallyMappingPage() {
       setServiceProviders(loadedProviders);
       setExpenseTypes(loadedExpenseTypes);
       setSavedExpenseMappings(loadedExpBundle);
+      setExpenseMappingsLoaded(true);
       applyServiceProviderMappings(loadedProviders, loadedExpBundle.serviceProviderMappings);
-      applyExpenseTypeMappings(loadedExpenseTypes, loadedExpBundle.expenseTypeMappings);
+      applyExpenseTypeMappings(
+        loadedExpenseTypes,
+        loadedExpBundle.expenseTypeMappings,
+        canonicalModes,
+      );
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -637,7 +644,11 @@ export function TallyMappingPage() {
           applyServiceProviderMappings(serviceProviders, nextBundle.serviceProviderMappings);
         }
         if (!expenseTypesDirty) {
-          applyExpenseTypeMappings(expenseTypes, nextBundle.expenseTypeMappings);
+          applyExpenseTypeMappings(
+            expenseTypes,
+            nextBundle.expenseTypeMappings,
+            buildAvailableExpenseModes(shipmentModeChoices),
+          );
         }
       }
       toast.success(
@@ -835,7 +846,7 @@ export function TallyMappingPage() {
   };
 
   const handleSaveServiceProviderMappings = async () => {
-    if (!canEdit) return;
+    if (!canEdit || !expenseMappingsLoaded) return;
     setSavingServiceProviders(true);
     try {
       const payload = {
@@ -893,6 +904,28 @@ export function TallyMappingPage() {
       return '';
     };
 
+    const findModeExpenseMatch = (candidates: string[], shipmentMode: string) => {
+      const escapedMode = shipmentMode.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const modePattern = new RegExp(`(?:^|[^a-z0-9])${escapedMode}(?:$|[^a-z0-9])`, 'i');
+      const directModePool = directExpenseLedgers.filter((l) => modePattern.test(l.name));
+      if (directModePool.length > 0) {
+        const m = suggestLedgerMatch(candidates, directModePool);
+        if (m) return m;
+      }
+      const anyModePool = anyExpenseLedgers.filter((l) => modePattern.test(l.name));
+      if (anyModePool.length > 0) {
+        const m = suggestLedgerMatch(candidates, anyModePool);
+        if (m) return m;
+      }
+      if (directExpenseLedgers.length === 0 && anyExpenseLedgers.length === 0) {
+        return suggestLedgerMatch(
+          candidates,
+          cachedMasters.ledgers.filter((l) => modePattern.test(l.name)),
+        );
+      }
+      return '';
+    };
+
     let suggestedCount = 0;
     const next = { ...expenseTypeDraft };
     for (const row of expenseTypeRows) {
@@ -911,11 +944,10 @@ export function TallyMappingPage() {
       }
       const nextOverrides = group.overrides.map((ov) => {
         if (ov.tallyExpenseLedger.trim() || !ov.shipmentMode.trim()) return ov;
-        const match = findExpenseMatch([
-          `${row.name}-${ov.shipmentMode}`,
-          `${row.name} ${ov.shipmentMode}`,
-          row.name,
-        ]);
+        const match = findModeExpenseMatch(
+          [`${row.name}-${ov.shipmentMode}`, `${row.name} ${ov.shipmentMode}`],
+          ov.shipmentMode,
+        );
         if (match) {
           suggestedCount += 1;
           return { ...ov, tallyExpenseLedger: match };
@@ -940,7 +972,7 @@ export function TallyMappingPage() {
   };
 
   const handleSaveExpenseTypeMappings = async () => {
-    if (!canEdit) return;
+    if (!canEdit || !expenseMappingsLoaded) return;
     const savedKeys = new Set(
       (savedExpenseMappings.expenseTypeMappings ?? []).map(
         (m) => `${m.expenseTypeId}::${normalizeName(m.shipmentMode)}`,
@@ -1023,7 +1055,11 @@ export function TallyMappingPage() {
         ...prev,
         expenseTypeMappings: nextEtMappings,
       }));
-      applyExpenseTypeMappings(expenseTypes, nextEtMappings);
+      applyExpenseTypeMappings(
+        expenseTypes,
+        nextEtMappings,
+        buildAvailableExpenseModes(shipmentModeChoices),
+      );
       toast.success('Expense type Tally mappings saved.');
     } catch (err) {
       if (isWaitingForCompanySwitchError(err)) {
@@ -1755,6 +1791,7 @@ export function TallyMappingPage() {
             cachedMasters={cachedMasters}
             defaultTdsLedger={settingsForm.expenseTdsLedger}
             canEdit={canEdit}
+            canSave={expenseMappingsLoaded}
             saving={savingServiceProviders}
             dirty={serviceProvidersDirty}
             onAutoSuggest={handleAutoSuggestServiceProviders}
@@ -1770,6 +1807,7 @@ export function TallyMappingPage() {
             cachedMasters={cachedMasters}
             shipmentModeChoices={shipmentModeChoices}
             canEdit={canEdit}
+            canSave={expenseMappingsLoaded}
             saving={savingExpenseTypes}
             dirty={expenseTypesDirty}
             onAutoSuggest={handleAutoSuggestExpenseTypes}

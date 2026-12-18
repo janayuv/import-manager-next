@@ -1773,4 +1773,178 @@ describe('TallyMappingPage', () => {
       );
     });
   });
+
+  it('canonicalizes saved Expense Type shipmentMode casing (AIR/air -> Air) in Select without marking dirty', async () => {
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'et-cf',
+        name: 'Clearing & Forwarding',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'et-wh',
+        name: 'Warehouse Charges',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    vi.mocked(tallyService.getExpenseMappings).mockResolvedValue({
+      serviceProviderMappings: [],
+      expenseTypeMappings: [
+        {
+          id: 'etm-air',
+          expenseTypeId: 'et-cf',
+          expenseTypeName: 'Clearing & Forwarding',
+          shipmentMode: 'AIR',
+          tallyExpenseLedger: 'Clearing&Forwarding-Air',
+          narrationLabel: 'Air C&F',
+          updatedAt: '2026-12-18T10:00:00Z',
+          updatedBy: 'admin',
+        },
+        {
+          id: 'etm-air-lower',
+          expenseTypeId: 'et-wh',
+          expenseTypeName: 'Warehouse Charges',
+          shipmentMode: 'air',
+          tallyExpenseLedger: 'Warehouse Charges-Air',
+          narrationLabel: 'Air Warehouse',
+          updatedAt: '2026-12-18T10:00:00Z',
+          updatedBy: 'admin',
+        },
+      ],
+    });
+    vi.mocked(optionsService.listAll).mockResolvedValue({
+      categories: [{ value: 'Raw Materials', label: 'Raw Materials' }],
+      shipment_modes: [{ value: 'air', label: 'Air Freight' }],
+    });
+
+    renderPage();
+
+    const etTab = await screen.findByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTab, { button: 0 });
+    fireEvent.click(etTab);
+
+    const cfModeTrigger = await screen.findByRole('combobox', {
+      name: /Shipment mode override for Clearing & Forwarding/i,
+    });
+    const whModeTrigger = screen.getByRole('combobox', {
+      name: /Shipment mode override for Warehouse Charges/i,
+    });
+    expect(cfModeTrigger).toHaveTextContent('Air');
+    expect(cfModeTrigger).not.toHaveTextContent('Select mode...');
+    expect(whModeTrigger).toHaveTextContent('Air');
+    expect(screen.queryByText(/Unsaved mapping changes/i)).not.toBeInTheDocument();
+  });
+
+  it('auto-suggests mode-specific Direct Expenses ledger (Clearing&Forwarding-Air) for mode overrides without falling back to generic row name', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [
+        { name: 'Clearing & Forwarding Charges', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Clearing&Forwarding-Air', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      voucherTypes: [],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'et-cf',
+        name: 'Clearing & Forwarding',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    renderPage();
+
+    const etTab = await screen.findByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTab, { button: 0 });
+    fireEvent.click(etTab);
+
+    // Add two mode overrides: Air (first unused) and FCL (second unused, no FCL ledger in cache)
+    const addOverrideBtn = await screen.findByRole('button', {
+      name: /\+ Mode Override for Clearing & Forwarding/i,
+    });
+    fireEvent.click(addOverrideBtn);
+    fireEvent.click(addOverrideBtn);
+
+    // Auto-suggest should match default -> Clearing & Forwarding Charges,
+    // Air override -> Clearing&Forwarding-Air (Pass 3), and leave FCL unmapped
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Suggest Matches/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('combobox', {
+          name: /Tally expense ledger for Clearing & Forwarding \(Air\)/i,
+        }),
+      ).toHaveTextContent('Clearing&Forwarding-Air');
+    });
+
+    expect(
+      screen.getByRole('combobox', {
+        name: /Tally expense ledger for Clearing & Forwarding$/i,
+      }),
+    ).toHaveTextContent('Clearing & Forwarding Charges');
+
+    const fclCombo = screen.getByRole('combobox', {
+      name: /Tally expense ledger for Clearing & Forwarding \(FCL\)/i,
+    });
+    expect(fclCombo).toHaveTextContent('(Unmapped / Use Default)');
+    expect(fclCombo).not.toHaveTextContent('Clearing & Forwarding Charges');
+  });
+
+  it('surfaces load error and prevents saving expense mappings when getExpenseMappings rejects', async () => {
+    vi.mocked(tallyService.getExpenseMappings).mockRejectedValue(
+      new Error('Failed to query tally_service_provider_mappings'),
+    );
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'sp-1',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33AAACM1234A1Z5',
+        state: 'Tamil Nadu',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/Failed to load Tally configuration/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Failed to query tally_service_provider_mappings/i),
+    ).toBeInTheDocument();
+
+    const spTab = screen.getByRole('tab', { name: /Service Providers/i });
+    fireEvent.mouseDown(spTab, { button: 0 });
+    fireEvent.click(spTab);
+
+    const saveSpBtn = await screen.findByRole('button', {
+      name: /Save Service Provider Mappings/i,
+    });
+    expect(saveSpBtn).toBeDisabled();
+    fireEvent.click(saveSpBtn);
+    expect(tallyService.saveExpenseMappings).not.toHaveBeenCalled();
+
+    const etTab = screen.getByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTab, { button: 0 });
+    fireEvent.click(etTab);
+    expect(
+      await screen.findByRole('button', { name: /Save Expense Type Mappings/i }),
+    ).toBeDisabled();
+  });
 });

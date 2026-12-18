@@ -99,6 +99,7 @@ export interface TallyServiceProvidersTabProps {
   cachedMasters: TallyCachedMasters;
   defaultTdsLedger: string;
   canEdit: boolean;
+  canSave?: boolean;
   saving: boolean;
   dirty: boolean;
   onAutoSuggest: () => void;
@@ -112,6 +113,7 @@ export function TallyServiceProvidersTab({
   cachedMasters,
   defaultTdsLedger,
   canEdit,
+  canSave = true,
   saving,
   dirty,
   onAutoSuggest,
@@ -198,7 +200,7 @@ export function TallyServiceProvidersTab({
           <Button
             type="button"
             onClick={onSave}
-            disabled={!canEdit || saving}
+            disabled={!canEdit || !canSave || saving}
             className="gap-1.5"
           >
             {saving ? (

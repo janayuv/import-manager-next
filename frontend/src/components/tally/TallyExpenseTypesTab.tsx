@@ -88,9 +88,40 @@ export function buildExpenseTypeRows(
   );
 }
 
+export function buildAvailableExpenseModes(
+  shipmentModeChoices: string[],
+  extraModes: string[] = [],
+): string[] {
+  const map = new Map<string, string>();
+  const addMode = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = normalizeName(trimmed);
+    if (!map.has(key)) {
+      map.set(key, trimmed);
+    }
+  };
+  for (const m of DEFAULT_EXPENSE_SHIPMENT_MODES) addMode(m);
+  for (const m of shipmentModeChoices) addMode(m);
+  for (const m of extraModes) addMode(m);
+  return Array.from(map.values());
+}
+
+export function canonicalizeShipmentMode(
+  rawMode: string,
+  canonicalModes: string[],
+): string {
+  const trimmed = rawMode.trim();
+  if (!trimmed) return '';
+  const target = normalizeName(trimmed);
+  const match = canonicalModes.find((m) => normalizeName(m) === target);
+  return match ?? trimmed;
+}
+
 export function buildExpenseTypeDraft(
   rows: ExpenseTypeRowView[],
   savedMappings: TallyExpenseTypeMapping[],
+  canonicalModes: string[] = DEFAULT_EXPENSE_SHIPMENT_MODES,
 ): Record<string, ExpenseTypeDraftGroup> {
   const next: Record<string, ExpenseTypeDraftGroup> = {};
   for (const r of rows) {
@@ -106,7 +137,7 @@ export function buildExpenseTypeDraft(
       defaultNarrationLabel: '',
       overrides: [],
     };
-    const mode = (m.shipmentMode ?? '').trim();
+    const mode = canonicalizeShipmentMode(m.shipmentMode ?? '', canonicalModes);
     if (mode === '') {
       group.defaultLedger = m.tallyExpenseLedger || '';
       group.defaultNarrationLabel = m.narrationLabel || '';
@@ -130,6 +161,7 @@ export interface TallyExpenseTypesTabProps {
   cachedMasters: TallyCachedMasters;
   shipmentModeChoices: string[];
   canEdit: boolean;
+  canSave?: boolean;
   saving: boolean;
   dirty: boolean;
   onAutoSuggest: () => void;
@@ -143,6 +175,7 @@ export function TallyExpenseTypesTab({
   cachedMasters,
   shipmentModeChoices,
   canEdit,
+  canSave = true,
   saving,
   dirty,
   onAutoSuggest,
@@ -151,23 +184,10 @@ export function TallyExpenseTypesTab({
   const [search, setSearch] = React.useState('');
 
   const availableModes = React.useMemo(() => {
-    const map = new Map<string, string>();
-    const addMode = (raw: string) => {
-      const trimmed = raw.trim();
-      if (!trimmed) return;
-      const key = trimmed.toLowerCase();
-      if (!map.has(key)) {
-        map.set(key, trimmed);
-      }
-    };
-    for (const m of DEFAULT_EXPENSE_SHIPMENT_MODES) addMode(m);
-    for (const m of shipmentModeChoices) addMode(m);
-    for (const g of Object.values(draft)) {
-      for (const ov of g.overrides) {
-        addMode(ov.shipmentMode);
-      }
-    }
-    return Array.from(map.values());
+    const extraModes = Object.values(draft).flatMap((g) =>
+      g.overrides.map((ov) => ov.shipmentMode),
+    );
+    return buildAvailableExpenseModes(shipmentModeChoices, extraModes);
   }, [draft, shipmentModeChoices]);
 
   const expenseLedgerOptions = React.useMemo(
@@ -277,7 +297,7 @@ export function TallyExpenseTypesTab({
           <Button
             type="button"
             onClick={onSave}
-            disabled={!canEdit || saving}
+            disabled={!canEdit || !canSave || saving}
             className="gap-1.5"
           >
             {saving ? (
@@ -401,6 +421,10 @@ export function TallyExpenseTypesTab({
 
                       {/* Mode-specific override sub-rows */}
                       {group.overrides.map((ov, ovIdx) => {
+                        const canonicalMode = canonicalizeShipmentMode(
+                          ov.shipmentMode,
+                          availableModes,
+                        );
                         const otherUsedModes = new Set(
                           group.overrides
                             .filter((o) => o.key !== ov.key)
@@ -417,7 +441,7 @@ export function TallyExpenseTypesTab({
 
                             <TableCell className="align-top">
                               <Select
-                                value={ov.shipmentMode}
+                                value={canonicalMode}
                                 onValueChange={(val) =>
                                   handleUpdateOverride(row.expenseTypeId, ov.key, {
                                     shipmentMode: val,
@@ -447,7 +471,7 @@ export function TallyExpenseTypesTab({
 
                             <TableCell className="align-top">
                               <MasterSelectorField
-                                ariaLabel={`Tally expense ledger for ${row.name} (${ov.shipmentMode || 'override'})`}
+                                ariaLabel={`Tally expense ledger for ${row.name} (${canonicalMode || 'override'})`}
                                 value={ov.tallyExpenseLedger}
                                 onChange={(val) =>
                                   handleUpdateOverride(row.expenseTypeId, ov.key, {
@@ -463,7 +487,7 @@ export function TallyExpenseTypesTab({
 
                             <TableCell className="align-top">
                               <Input
-                                aria-label={`Narration label for ${row.name} (${ov.shipmentMode || 'override'})`}
+                                aria-label={`Narration label for ${row.name} (${canonicalMode || 'override'})`}
                                 value={ov.narrationLabel}
                                 onChange={(e) =>
                                   handleUpdateOverride(row.expenseTypeId, ov.key, {
@@ -486,7 +510,7 @@ export function TallyExpenseTypesTab({
                                 size="sm"
                                 onClick={() => handleRemoveOverride(row.expenseTypeId, ov.key)}
                                 disabled={!canEdit}
-                                aria-label={`Remove ${ov.shipmentMode || 'mode'} override for ${row.name}`}
+                                aria-label={`Remove ${canonicalMode || 'mode'} override for ${row.name}`}
                                 className="h-8 gap-1 text-xs text-destructive hover:text-destructive"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
