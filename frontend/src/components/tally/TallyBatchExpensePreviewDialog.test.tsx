@@ -933,4 +933,45 @@ describe('TallyBatchExpensePreviewDialog', () => {
     expect(within(queue).getByText('Failed')).toBeInTheDocument();
     expect(within(queue).getByText('Not Run')).toBeInTheDocument();
   });
+
+  it('13. thrown error during exportExpenseVoucherXml stops the XML run and marks remaining items NOT_RUN', async () => {
+    vi.mocked(tallyService.exportExpenseVoucherXml).mockRejectedValueOnce(
+      new Error('XML generation failed'),
+    );
+
+    const phase1aSettings: TallySettings = {
+      ...baseSettings,
+      livePushEnabled: false,
+    };
+    const onCompanySwitchWaitDetected = vi.fn();
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-CHA-1'), scope: 'BILL_AND_CHA' },
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={phase1aSettings}
+        onCompanySwitchWaitDetected={onCompanySwitchWaitDetected}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+
+    fireEvent.click(screen.getByRole('button', { name: /Export Selected XMLs/i }));
+
+    await waitFor(() => {
+      expect(tallyService.exportExpenseVoucherXml).toHaveBeenCalledTimes(1);
+    });
+    expect(downloadXmlText).not.toHaveBeenCalled();
+    expect(onCompanySwitchWaitDetected).not.toHaveBeenCalled();
+
+    const queue = screen.getByRole('region', { name: /Batch queue/i });
+    expect(within(queue).getByText('Failed')).toBeInTheDocument();
+    expect(within(queue).getByText('Not Run')).toBeInTheDocument();
+  });
 });

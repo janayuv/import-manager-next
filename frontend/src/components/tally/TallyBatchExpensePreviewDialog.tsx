@@ -1017,10 +1017,13 @@ export function TallyBatchExpensePreviewDialog({
           if (groupKey) {
             failedChaGroupKeys.add(groupKey);
           }
-          if (isCompanyWait) {
-            markRemainingNotRun(idx + 1, 'Stopped while waiting for Tally company switch.');
-            break;
-          }
+          markRemainingNotRun(
+            idx + 1,
+            isCompanyWait
+              ? 'Stopped while waiting for Tally company switch.'
+              : 'Stopped after error.',
+          );
+          break;
         }
       }
     }
