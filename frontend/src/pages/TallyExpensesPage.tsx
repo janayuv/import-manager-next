@@ -15,7 +15,12 @@ import {
   Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { TallyBatchExpensePreviewDialog } from '@/components/tally/TallyBatchExpensePreviewDialog';
 import { TallyExpensePreviewDialog } from '@/components/tally/TallyExpensePreviewDialog';
+import {
+  TallyShipmentExpensesPanel,
+  type SelectedBatchExpenseItem,
+} from '@/components/tally/TallyShipmentExpensesPanel';
 import {
   expenseRowHasStatus,
   expenseRowNeedsAttention,
@@ -26,6 +31,8 @@ import {
   isExpenseEntryBlockingBoth,
   isExpenseEntryLocked,
   isExpenseRowFinished,
+  type BatchRunMode,
+  type ShipmentExpenseGroup,
 } from '@/components/tally/tally-expense-helpers';
 import { isWaitingForCompanySwitchError } from '@/components/tally/tally-mapping-helpers';
 import { Badge } from '@/components/ui/badge';
@@ -60,6 +67,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -117,6 +125,16 @@ export function TallyExpensesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const queryExpenseId = (searchParams.get('expenseInvoiceId') ?? '').trim();
+  const queryShipmentId = (searchParams.get('shipmentId') ?? '').trim();
+
+  const [viewMode, setViewMode] = React.useState<'ALL' | 'BY_SHIPMENT'>(() =>
+    queryShipmentId && !queryExpenseId ? 'BY_SHIPMENT' : 'ALL',
+  );
+  const [selectedShipmentId, setSelectedShipmentId] = React.useState<string>(queryShipmentId);
+  const [batchDialogState, setBatchDialogState] = React.useState<{
+    shipment: ShipmentExpenseGroup;
+    items: SelectedBatchExpenseItem[];
+  } | null>(null);
 
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -173,11 +191,24 @@ export function TallyExpensesPage() {
   const [pushInProgressDuringSwitch, setPushInProgressDuringSwitch] = React.useState(false);
   const [waitingForCompanySwitch, setWaitingForCompanySwitch] = React.useState(false);
 
+  const prevQueryShipmentIdRef = React.useRef(queryShipmentId);
+
   React.useEffect(() => {
     if (queryExpenseId) {
       setPreviewExpenseId(queryExpenseId);
+      setViewMode('ALL');
     }
   }, [queryExpenseId]);
+
+  React.useEffect(() => {
+    if (prevQueryShipmentIdRef.current !== queryShipmentId) {
+      prevQueryShipmentIdRef.current = queryShipmentId;
+      setSelectedShipmentId(queryShipmentId);
+      if (queryShipmentId && !queryExpenseId) {
+        setViewMode('BY_SHIPMENT');
+      }
+    }
+  }, [queryShipmentId, queryExpenseId]);
 
   React.useEffect(() => {
     if (!isSwitching) {
@@ -239,6 +270,35 @@ export function TallyExpensesPage() {
 
   const handleOpenPreview = (expenseInvoiceId: string) => {
     setPreviewExpenseId(expenseInvoiceId);
+  };
+
+  const handleViewModeChange = (next: string) => {
+    const nextMode: 'ALL' | 'BY_SHIPMENT' = next === 'BY_SHIPMENT' ? 'BY_SHIPMENT' : 'ALL';
+    setViewMode(nextMode);
+    if (nextMode === 'ALL' && searchParams.has('shipmentId')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('shipmentId');
+      setSearchParams(nextParams, { replace: true });
+    } else if (
+      nextMode === 'BY_SHIPMENT' &&
+      selectedShipmentId &&
+      searchParams.get('shipmentId') !== selectedShipmentId
+    ) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('shipmentId', selectedShipmentId);
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const handleSelectShipmentId = (shipmentId: string) => {
+    setSelectedShipmentId(shipmentId);
+    const nextParams = new URLSearchParams(searchParams);
+    if (shipmentId) {
+      nextParams.set('shipmentId', shipmentId);
+    } else {
+      nextParams.delete('shipmentId');
+    }
+    setSearchParams(nextParams, { replace: true });
   };
 
   const handlePreviewOpenChange = (open: boolean) => {
@@ -548,6 +608,7 @@ export function TallyExpensesPage() {
     (isSwitching && pushInProgressDuringSwitch) || waitingForCompanySwitch;
 
   const livePushEnabled = Boolean(settings?.livePushEnabled);
+  const batchRunMode: BatchRunMode = livePushEnabled ? 'LIVE' : 'XML';
 
   return (
     <div className="space-y-6">
@@ -700,7 +761,15 @@ export function TallyExpensesPage() {
             </Card>
           </div>
 
-          {/* Search, Toggles and Filter Bar */}
+          {/* View Mode Tabs */}
+          <Tabs value={viewMode} onValueChange={handleViewModeChange} className="space-y-4">
+            <TabsList>
+              <TabsTrigger value="ALL">All Invoices</TabsTrigger>
+              <TabsTrigger value="BY_SHIPMENT">By Shipment</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="ALL" className="space-y-6">
+              {/* Search, Toggles and Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative w-full sm:w-80">
               <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
@@ -1326,6 +1395,22 @@ export function TallyExpensesPage() {
               </CardContent>
             </Card>
           )}
+            </TabsContent>
+
+            <TabsContent value="BY_SHIPMENT" className="space-y-6">
+              <TallyShipmentExpensesPanel
+                rows={rows}
+                canPush={canPush}
+                mode={batchRunMode}
+                selectedShipmentId={selectedShipmentId}
+                onSelectShipmentId={handleSelectShipmentId}
+                onOpenSinglePreview={handleOpenPreview}
+                onOpenBatchPreview={(shipment, items) =>
+                  setBatchDialogState({ shipment, items })
+                }
+              />
+            </TabsContent>
+          </Tabs>
         </>
       )}
 
@@ -1778,6 +1863,25 @@ export function TallyExpensesPage() {
         settings={settings}
         driftDiffs={selectedPreviewRow?.driftDiffs ?? []}
         onMutated={() => void loadQueue(true)}
+        onCompanySwitchWaitDetected={() => setWaitingForCompanySwitch(true)}
+      />
+
+      {/* Batch Shipment Preview & Push Dialog */}
+      <TallyBatchExpensePreviewDialog
+        open={Boolean(batchDialogState)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBatchDialogState(null);
+          }
+        }}
+        shipment={batchDialogState?.shipment ?? null}
+        items={batchDialogState?.items ?? []}
+        settings={settings}
+        onMutated={() => void loadQueue(true)}
+        onOpenSinglePreview={(id) => {
+          setBatchDialogState(null);
+          handleOpenPreview(id);
+        }}
         onCompanySwitchWaitDetected={() => setWaitingForCompanySwitch(true)}
       />
     </div>

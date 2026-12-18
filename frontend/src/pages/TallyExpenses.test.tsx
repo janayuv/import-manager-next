@@ -1130,4 +1130,134 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
       );
     });
   });
+
+  it('defaults to All Invoices tab on /tally-expenses', async () => {
+    renderTallyExpenses();
+
+    expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
+
+    const allTab = screen.getByRole('tab', { name: /^All Invoices$/i });
+    const byShipmentTab = screen.getByRole('tab', { name: /^By Shipment$/i });
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(byShipmentTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByLabelText(/Search expense vouchers/i)).toBeInTheDocument();
+  });
+
+  it('supports By Shipment selection, batch preview, safety check, live push, and reloads queue', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    vi.mocked(tallyService.pushBothExpenseVouchers).mockResolvedValue({
+      bill: {
+        logId: 'log-bill-batch-1',
+        entryKind: 'EXPENSE_BILL',
+        status: 'PUSHED',
+        adopted: false,
+        remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-BILL',
+        tallyMasterId: 'MID-230',
+        tallyVoucherNumber: '230',
+        alteredCount: 0,
+        message: 'Pushed EXPENSE_BILL (#230)',
+        safetyReport: passingSafetyReport('EXPENSE_BILL', true),
+      },
+      cha: {
+        logId: 'log-cha-batch-1',
+        entryKind: 'EXPENSE_CHA_REIMB',
+        status: 'PUSHED',
+        adopted: false,
+        remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-CHA',
+        tallyMasterId: 'MID-231',
+        tallyVoucherNumber: '231',
+        alteredCount: 0,
+        message: 'Pushed EXPENSE_CHA_REIMB (#231)',
+        safetyReport: passingSafetyReport('EXPENSE_CHA_REIMB', true),
+      },
+      allSucceeded: true,
+      summary: 'Bill: PUSHED; CHA: PUSHED',
+    });
+
+    renderTallyExpenses();
+    expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
+    expect(tallyService.listEligibleExpenseInvoices).toHaveBeenCalledTimes(1);
+
+    const byShipmentTab = screen.getByRole('tab', { name: /^By Shipment$/i });
+    fireEvent.mouseDown(byShipmentTab, { button: 0 });
+    fireEvent.click(byShipmentTab);
+
+    expect(screen.queryByLabelText(/Search expense vouchers/i)).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: /DEVP\/INZI260730-01/i }));
+
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select KINVLCL262715765' });
+    fireEvent.click(checkbox);
+
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Push Selected/i }));
+
+    const batchDialog = await screen.findByRole('dialog');
+    expect(within(batchDialog).getByText('Batch Expense Voucher Preview')).toBeInTheDocument();
+
+    const safetyBtn = await within(batchDialog).findByRole('button', {
+      name: /Run Safety Checks \(All\)/i,
+    });
+    await waitFor(() => {
+      expect(safetyBtn).not.toBeDisabled();
+    });
+    fireEvent.click(safetyBtn);
+
+    const pushBtn = within(batchDialog).getByRole('button', { name: /^Push to Tally$/i });
+    await waitFor(() => {
+      expect(pushBtn).not.toBeDisabled();
+    });
+    fireEvent.click(pushBtn);
+
+    const confirmDialog = await screen.findByRole('dialog', {
+      name: /Confirm Batch Tally Push/i,
+    });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /^Push$/i }));
+
+    await waitFor(() => {
+      expect(tallyService.pushBothExpenseVouchers).toHaveBeenCalledWith(
+        expect.objectContaining({ expenseInvoiceId: 'EXP-CHA-1', entryKind: 'EXPENSE_BILL' }),
+        expect.objectContaining({ expenseInvoiceId: 'EXP-CHA-1', entryKind: 'EXPENSE_CHA_REIMB' }),
+      );
+    });
+    await waitFor(() => {
+      expect(tallyService.listEligibleExpenseInvoices).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('opens By Shipment with SHP-102 selected when ?shipmentId=SHP-102 is present', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-102');
+
+    expect(await screen.findByText('KINVLCL262715765')).toBeInTheDocument();
+    expect(screen.getByText('MAAGILI260900290')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^By Shipment$/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.queryByLabelText(/Search expense vouchers/i)).not.toBeInTheDocument();
+  });
+
+  it('ignores Hide finished filter in By Shipment so ?shipmentId=SHP-105 still lists EXP-FIN-5', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-105');
+
+    expect(await screen.findByText('FIN-INV-005')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select FIN-INV-005' })).toBeDisabled();
+  });
+
+  it('opens single preview dialog and stays on All Invoices when both ?shipmentId and ?expenseInvoiceId are present', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-102&expenseInvoiceId=EXP-CHA-1');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('tab', { name: /1\. Expense Bill/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^All Invoices$/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('tab', { name: /^By Shipment$/i })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
+  });
 });
