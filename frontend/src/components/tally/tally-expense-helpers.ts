@@ -199,3 +199,204 @@ export function groupExpenseRowsByCha(rows: TallyExpenseQueueRow[]): TallyExpens
   }
   return result;
 }
+
+export type BatchRunMode = 'LIVE' | 'XML';
+
+export type BatchPushScope = 'BILL_AND_CHA' | 'BILL_ONLY' | 'CHA_ONLY' | 'NONE';
+
+export interface ShipmentExpenseGroup {
+  shipmentId: string;
+  shipmentInvoiceNo: string;
+  shipmentInvoiceDate: string;
+  shipmentMode: string;
+  beNumber: string;
+  beDate: string;
+  supplierName: string;
+  supplierShortName: string;
+  rows: TallyExpenseQueueRow[];
+  totalNetPayableInr: number;
+  actionableCount: number;
+  finishedCount: number;
+  blockedCount: number;
+  needsMappingCount: number;
+}
+
+function isEntryOpenForBatch(status: string, mode: BatchRunMode): boolean {
+  return (
+    status === '' ||
+    status === 'FAILED' ||
+    status === 'RESET' ||
+    (mode === 'LIVE' && status === 'XML_EXPORTED')
+  );
+}
+
+function isEntryDoneForBatch(status: string, mode: BatchRunMode): boolean {
+  return FINISHED_ENTRY_STATUSES.has(status) || (mode === 'XML' && status === 'XML_EXPORTED');
+}
+
+function isRowBlockedForBatch(row: TallyExpenseQueueRow): boolean {
+  if (ACTIVE_BLOCKING_STATUSES.has(row.billStatus)) {
+    return true;
+  }
+  return row.isPaidByClearingAgent && ACTIVE_BLOCKING_STATUSES.has(row.chaStatus);
+}
+
+/**
+ * Returns the ordered batch scopes permitted for a queue row under the given run mode.
+ */
+export function getAvailableBatchScopes(
+  row: TallyExpenseQueueRow,
+  mode: BatchRunMode,
+): Exclude<BatchPushScope, 'NONE'>[] {
+  if (!row.eligible || row.needsMapping || isRowBlockedForBatch(row)) {
+    return [];
+  }
+
+  const billOpen = isEntryOpenForBatch(row.billStatus, mode);
+  if (!row.isPaidByClearingAgent) {
+    return billOpen ? ['BILL_ONLY'] : [];
+  }
+
+  const billDone = isEntryDoneForBatch(row.billStatus, mode);
+  const chaOpen = isEntryOpenForBatch(row.chaStatus, mode);
+  const chaDone = isEntryDoneForBatch(row.chaStatus, mode);
+
+  if (billOpen && chaOpen) return ['BILL_AND_CHA', 'BILL_ONLY'];
+  if (billDone && chaOpen) return ['CHA_ONLY'];
+  if (billOpen && chaDone) return ['BILL_ONLY'];
+  return [];
+}
+
+/**
+ * Returns the first available batch scope for a row, or `'NONE'` when unselectable.
+ */
+export function getDefaultBatchScope(row: TallyExpenseQueueRow, mode: BatchRunMode): BatchPushScope {
+  return getAvailableBatchScopes(row, mode)[0] ?? 'NONE';
+}
+
+/**
+ * Reports whether a row has at least one available batch scope in the given mode.
+ */
+export function isRowSelectableForBatch(row: TallyExpenseQueueRow, mode: BatchRunMode): boolean {
+  return getAvailableBatchScopes(row, mode).length > 0;
+}
+
+/**
+ * Reports whether a row can be included in bulk "Select all" actions (excludes legacy rows).
+ */
+export function isRowBulkSelectable(row: TallyExpenseQueueRow, mode: BatchRunMode): boolean {
+  return isRowSelectableForBatch(row, mode) && !row.isLegacy;
+}
+
+const SCOPE_VOUCHER_COUNT: Record<BatchPushScope, number> = {
+  BILL_AND_CHA: 2,
+  BILL_ONLY: 1,
+  CHA_ONLY: 1,
+  NONE: 0,
+};
+
+/**
+ * Counts the total Tally vouchers that will be created/exported for a list of batch items.
+ */
+export function countBatchVouchers(items: { scope: BatchPushScope }[]): number {
+  let total = 0;
+  for (const item of items) {
+    total += SCOPE_VOUCHER_COUNT[item.scope] ?? 0;
+  }
+  return total;
+}
+
+/**
+ * Finds earlier, unfinished, unselected members of the same CHA reimbursement group within a shipment.
+ */
+export function findUnselectedEarlierChaMembers(
+  row: TallyExpenseQueueRow,
+  shipmentRows: TallyExpenseQueueRow[],
+  selectedIds: ReadonlySet<string>,
+): TallyExpenseQueueRow[] {
+  const groupKey = row.chaGroupKey?.trim();
+  if (!row.isPaidByClearingAgent || !groupKey) {
+    return [];
+  }
+  const targetIndex = row.chaGroupIndex ?? 0;
+  return shipmentRows
+    .filter(
+      (candidate) =>
+        candidate.expenseInvoiceId !== row.expenseInvoiceId &&
+        candidate.isPaidByClearingAgent &&
+        candidate.chaGroupKey?.trim() === groupKey &&
+        (candidate.chaGroupIndex ?? 0) < targetIndex &&
+        !FINISHED_ENTRY_STATUSES.has(candidate.chaStatus) &&
+        !selectedIds.has(candidate.expenseInvoiceId),
+    )
+    .sort((a, b) => (a.chaGroupIndex ?? 0) - (b.chaGroupIndex ?? 0));
+}
+
+/**
+ * Groups expense queue rows by shipment, ordering CHA members inside each shipment and
+ * sorting actionable shipments first, then by shipment invoice date descending and number ascending.
+ */
+export function groupExpenseRowsByShipment(rows: TallyExpenseQueueRow[]): ShipmentExpenseGroup[] {
+  const buckets = new Map<string, TallyExpenseQueueRow[]>();
+  for (const row of rows) {
+    const shipmentId = row.shipmentId?.trim();
+    if (!shipmentId) continue;
+    const existing = buckets.get(shipmentId);
+    if (existing) {
+      existing.push(row);
+    } else {
+      buckets.set(shipmentId, [row]);
+    }
+  }
+
+  const groups: ShipmentExpenseGroup[] = [];
+  for (const [shipmentId, bucket] of buckets.entries()) {
+    const orderedRows = groupExpenseRowsByCha(bucket);
+    const first = orderedRows[0];
+    if (!first) continue;
+    let totalNetPayableInr = 0;
+    let actionableCount = 0;
+    let finishedCount = 0;
+    let blockedCount = 0;
+    let needsMappingCount = 0;
+
+    for (const row of orderedRows) {
+      totalNetPayableInr += row.netPayableInr;
+      if (isRowSelectableForBatch(row, 'LIVE')) actionableCount += 1;
+      if (isExpenseRowFinished(row)) finishedCount += 1;
+      if (isRowBlockedForBatch(row)) blockedCount += 1;
+      if (row.needsMapping) needsMappingCount += 1;
+    }
+
+    groups.push({
+      shipmentId,
+      shipmentInvoiceNo: first.shipmentInvoiceNo,
+      shipmentInvoiceDate: first.shipmentInvoiceDate,
+      shipmentMode: first.shipmentMode,
+      beNumber: first.beNumber,
+      beDate: first.beDate,
+      supplierName: first.supplierName,
+      supplierShortName: first.supplierShortName,
+      rows: orderedRows,
+      totalNetPayableInr,
+      actionableCount,
+      finishedCount,
+      blockedCount,
+      needsMappingCount,
+    });
+  }
+
+  groups.sort((a, b) => {
+    const aActionable = a.actionableCount > 0 ? 1 : 0;
+    const bActionable = b.actionableCount > 0 ? 1 : 0;
+    if (aActionable !== bActionable) {
+      return bActionable - aActionable;
+    }
+    if (a.shipmentInvoiceDate !== b.shipmentInvoiceDate) {
+      return a.shipmentInvoiceDate < b.shipmentInvoiceDate ? 1 : -1;
+    }
+    return a.shipmentInvoiceNo.localeCompare(b.shipmentInvoiceNo);
+  });
+
+  return groups;
+}
