@@ -1016,6 +1016,20 @@ func (s *Service) DeleteExpenseInvoice(id string) error {
 		if frozen {
 			return fmt.Errorf("shipment %s is frozen; cannot delete linked expense invoice", shipmentID)
 		}
+		var lockLogID, lockStatus, lockKind string
+		lockErr := tx.QueryRow(`
+			SELECT id, status, entry_kind
+			FROM tally_expense_logs
+			WHERE expense_invoice_id = ?
+			  AND status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT','MANUAL_DONE')
+			ORDER BY pushed_at DESC, rowid DESC
+			LIMIT 1`, id,
+		).Scan(&lockLogID, &lockStatus, &lockKind)
+		if lockErr == nil {
+			return fmt.Errorf("cannot delete expense invoice %q: active Tally log %s (%s, status %s) exists — undo manual done or reset push lock first", id, lockLogID, lockKind, lockStatus)
+		} else if !errors.Is(lockErr, sql.ErrNoRows) {
+			return fmt.Errorf("check Tally expense push lock: %w", lockErr)
+		}
 		deletedShipmentID = shipmentID
 		now := time.Now().UTC().Format(time.RFC3339)
 		if _, err := tx.Exec(`UPDATE expenses SET deleted_at = ?, deleted_by = ? WHERE expense_invoice_id = ? AND deleted_at IS NULL`, now, sess.Username, id); err != nil {

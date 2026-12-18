@@ -140,16 +140,19 @@ func (s *Service) recoverInterruptedPushesLocked(db *sql.DB) error {
 	if db == nil {
 		return nil
 	}
-	_, err := db.Exec(`
-		UPDATE tally_voucher_logs
-		SET status = 'UNKNOWN',
-		    error_message = CASE
-		        WHEN COALESCE(error_message, '') = '' THEN 'Interrupted before Tally response was received; run Verify in Tally'
-		        ELSE error_message
-		    END
-		WHERE status = 'PUSHING'`)
-	if err != nil {
-		return fmt.Errorf("recover interrupted tally pushes: %w", err)
+	const recoveryMsg = "Interrupted before Tally response was received; run Verify in Tally"
+	for _, table := range []string{"tally_voucher_logs", "tally_expense_logs"} {
+		query := fmt.Sprintf(`
+			UPDATE %s
+			SET status = 'UNKNOWN',
+			    error_message = CASE
+			        WHEN COALESCE(error_message, '') = '' THEN ?
+			        ELSE error_message
+			    END
+			WHERE status = 'PUSHING'`, table)
+		if _, err := db.Exec(query, recoveryMsg); err != nil {
+			return fmt.Errorf("recover interrupted %s pushes: %w", table, err)
+		}
 	}
 	return nil
 }
@@ -256,6 +259,35 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 	readTimeout := clampTimeout(in.ReadTimeoutSec, defaultReadTimeoutSeconds)
 	writeTimeout := clampTimeout(in.WriteTimeoutSec, defaultWriteTimeoutSeconds)
 
+	expDefaultVchDate := strings.ToUpper(strings.TrimSpace(in.ExpenseDefaultVoucherDate))
+	if expDefaultVchDate == "" {
+		expDefaultVchDate = DefaultVoucherDateToday
+	}
+	switch expDefaultVchDate {
+	case DefaultVoucherDateToday, DefaultVoucherDateVendorInvoice, DefaultVoucherDateCHAInvoice:
+	default:
+		return models.TallySettings{}, fmt.Errorf("invalid expenseDefaultVoucherDate %q (allowed: TODAY, VENDOR_INVOICE, CHA_INVOICE)", in.ExpenseDefaultVoucherDate)
+	}
+
+	expLineRefSource := strings.ToUpper(strings.TrimSpace(in.ExpenseLineRefSource))
+	if expLineRefSource == "" {
+		expLineRefSource = RefSourceAuto
+	}
+	switch expLineRefSource {
+	case RefSourceAuto, RefSourceShipmentInvoice, RefSourceVendorInvoice:
+	default:
+		return models.TallySettings{}, fmt.Errorf("invalid expenseLineRefSource %q (allowed: AUTO, SHIPMENT_INVOICE, VENDOR_INVOICE)", in.ExpenseLineRefSource)
+	}
+
+	expGoLiveNorm := ""
+	if raw := strings.TrimSpace(in.ExpenseGoLiveDate); raw != "" {
+		norm, dErr := validation.NormalizeDate(raw)
+		if dErr != nil || norm == "" {
+			return models.TallySettings{}, fmt.Errorf("invalid expense go-live date %q", raw)
+		}
+		expGoLiveNorm = norm
+	}
+
 	before, err := loadTallySettings(db)
 	if err != nil {
 		return models.TallySettings{}, err
@@ -277,27 +309,37 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 	}
 
 	after := models.TallySettings{
-		ID:                     1,
-		ServerURL:              serverURL,
-		TallyCompanyName:       strings.TrimSpace(in.TallyCompanyName),
-		TallyCompanyGUID:       strings.TrimSpace(in.TallyCompanyGUID),
-		TallyLockDate:          lockDateNorm,
-		InvoiceVoucherType:     defaultIfEmpty(in.InvoiceVoucherType, "Purchase"),
-		BOEVoucherType:         defaultIfEmpty(in.BOEVoucherType, "Import Purchases"),
-		DefaultPurchaseLedger:  defaultIfEmpty(in.DefaultPurchaseLedger, "Raw Materials - Imported"),
-		IGSTLedger:             defaultIfEmpty(in.IGSTLedger, "IGST Receivable (IMPORT)"),
-		CustomsDutyLedger:      defaultIfEmpty(in.CustomsDutyLedger, "Customs Duty Paid(Raw Matl)"),
-		CustomsAdvanceLedger:   defaultIfEmpty(in.CustomsAdvanceLedger, "Customs Duty Advance"),
-		BOERefPrefix:           strings.TrimSpace(in.BOERefPrefix),
-		InvoiceSupplierRefType: invRefType,
-		BOEAdvanceRefType:      boeRefType,
-		ReadTimeoutSec:         readTimeout,
-		WriteTimeoutSec:        writeTimeout,
-		LivePushEnabled:        in.LivePushEnabled,
-		RequireDeliveryForPush: in.RequireDeliveryForPush,
-		LastSyncedAt:           before.LastSyncedAt,
-		UpdatedAt:              now,
-		UpdatedBy:              sess.UserID,
+		ID:                        1,
+		ServerURL:                 serverURL,
+		TallyCompanyName:          strings.TrimSpace(in.TallyCompanyName),
+		TallyCompanyGUID:          strings.TrimSpace(in.TallyCompanyGUID),
+		TallyLockDate:             lockDateNorm,
+		InvoiceVoucherType:        defaultIfEmpty(in.InvoiceVoucherType, "Purchase"),
+		BOEVoucherType:            defaultIfEmpty(in.BOEVoucherType, "Import Purchases"),
+		DefaultPurchaseLedger:     defaultIfEmpty(in.DefaultPurchaseLedger, "Raw Materials - Imported"),
+		IGSTLedger:                defaultIfEmpty(in.IGSTLedger, "IGST Receivable (IMPORT)"),
+		CustomsDutyLedger:         defaultIfEmpty(in.CustomsDutyLedger, "Customs Duty Paid(Raw Matl)"),
+		CustomsAdvanceLedger:      defaultIfEmpty(in.CustomsAdvanceLedger, "Customs Duty Advance"),
+		BOERefPrefix:              strings.TrimSpace(in.BOERefPrefix),
+		InvoiceSupplierRefType:    invRefType,
+		BOEAdvanceRefType:         boeRefType,
+		ReadTimeoutSec:            readTimeout,
+		WriteTimeoutSec:           writeTimeout,
+		LivePushEnabled:           in.LivePushEnabled,
+		RequireDeliveryForPush:    in.RequireDeliveryForPush,
+		ExpenseVoucherType:        defaultIfEmpty(in.ExpenseVoucherType, "Expenses Journal"),
+		ExpenseCGSTLedger:         defaultIfEmpty(in.ExpenseCGSTLedger, "CGST Receivable"),
+		ExpenseSGSTLedger:         defaultIfEmpty(in.ExpenseSGSTLedger, "SGST Receivable"),
+		ExpenseIGSTLedger:         defaultIfEmpty(in.ExpenseIGSTLedger, "IGST Receivable"),
+		ExpenseTDSLedger:          defaultIfEmpty(in.ExpenseTDSLedger, "TDS - Contract"),
+		ExpenseRoundOffLedger:     defaultIfEmpty(in.ExpenseRoundOffLedger, "Round Off"),
+		ExpenseDefaultVoucherDate: expDefaultVchDate,
+		ExpenseLineRefSource:      expLineRefSource,
+		ExpenseNarrationTemplate:  defaultIfEmpty(in.ExpenseNarrationTemplate, DefaultExpenseNarrationTemplate),
+		ExpenseGoLiveDate:         expGoLiveNorm,
+		LastSyncedAt:              before.LastSyncedAt,
+		UpdatedAt:                 now,
+		UpdatedBy:                 sess.UserID,
 	}
 
 	err = transactions.WithinTx(context.Background(), db, func(tx *sql.Tx) error {
@@ -307,8 +349,12 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 				customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 				invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-				live_push_enabled, require_delivery_for_push, last_synced_at, updated_at, updated_by
-			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				live_push_enabled, require_delivery_for_push,
+				expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
+				expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
+				expense_line_ref_source, expense_narration_template, expense_go_live_date,
+				last_synced_at, updated_at, updated_by
+			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				server_url = excluded.server_url,
 				tally_company_name = excluded.tally_company_name,
@@ -327,13 +373,27 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				write_timeout_sec = excluded.write_timeout_sec,
 				live_push_enabled = excluded.live_push_enabled,
 				require_delivery_for_push = excluded.require_delivery_for_push,
+				expense_voucher_type = excluded.expense_voucher_type,
+				expense_cgst_ledger = excluded.expense_cgst_ledger,
+				expense_sgst_ledger = excluded.expense_sgst_ledger,
+				expense_igst_ledger = excluded.expense_igst_ledger,
+				expense_tds_ledger = excluded.expense_tds_ledger,
+				expense_round_off_ledger = excluded.expense_round_off_ledger,
+				expense_default_voucher_date = excluded.expense_default_voucher_date,
+				expense_line_ref_source = excluded.expense_line_ref_source,
+				expense_narration_template = excluded.expense_narration_template,
+				expense_go_live_date = excluded.expense_go_live_date,
 				updated_at = excluded.updated_at,
 				updated_by = excluded.updated_by`,
 			after.ServerURL, after.TallyCompanyName, after.TallyCompanyGUID, after.TallyLockDate,
 			after.InvoiceVoucherType, after.BOEVoucherType, after.DefaultPurchaseLedger, after.IGSTLedger,
 			after.CustomsDutyLedger, after.CustomsAdvanceLedger, after.BOERefPrefix,
 			after.InvoiceSupplierRefType, after.BOEAdvanceRefType, after.ReadTimeoutSec, after.WriteTimeoutSec,
-			livePushInt, requireDeliveryInt, after.LastSyncedAt, after.UpdatedAt, after.UpdatedBy,
+			livePushInt, requireDeliveryInt,
+			after.ExpenseVoucherType, after.ExpenseCGSTLedger, after.ExpenseSGSTLedger, after.ExpenseIGSTLedger,
+			after.ExpenseTDSLedger, after.ExpenseRoundOffLedger, after.ExpenseDefaultVoucherDate,
+			after.ExpenseLineRefSource, after.ExpenseNarrationTemplate, after.ExpenseGoLiveDate,
+			after.LastSyncedAt, after.UpdatedAt, after.UpdatedBy,
 		); execErr != nil {
 			return fmt.Errorf("save tally_settings: %w", execErr)
 		}
@@ -2519,7 +2579,11 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		       invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 		       customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 		       invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-		       live_push_enabled, require_delivery_for_push, last_synced_at, updated_at, updated_by
+		       live_push_enabled, require_delivery_for_push,
+		       expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
+		       expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
+		       expense_line_ref_source, expense_narration_template, expense_go_live_date,
+		       last_synced_at, updated_at, updated_by
 		FROM tally_settings
 		WHERE id = 1`,
 	).Scan(
@@ -2527,7 +2591,11 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		&s.InvoiceVoucherType, &s.BOEVoucherType, &s.DefaultPurchaseLedger, &s.IGSTLedger,
 		&s.CustomsDutyLedger, &s.CustomsAdvanceLedger, &s.BOERefPrefix,
 		&s.InvoiceSupplierRefType, &s.BOEAdvanceRefType, &s.ReadTimeoutSec, &s.WriteTimeoutSec,
-		&liveInt, &requireDeliveryInt, &s.LastSyncedAt, &s.UpdatedAt, &s.UpdatedBy,
+		&liveInt, &requireDeliveryInt,
+		&s.ExpenseVoucherType, &s.ExpenseCGSTLedger, &s.ExpenseSGSTLedger, &s.ExpenseIGSTLedger,
+		&s.ExpenseTDSLedger, &s.ExpenseRoundOffLedger, &s.ExpenseDefaultVoucherDate,
+		&s.ExpenseLineRefSource, &s.ExpenseNarrationTemplate, &s.ExpenseGoLiveDate,
+		&s.LastSyncedAt, &s.UpdatedAt, &s.UpdatedBy,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return withDefaultTallySettings(models.TallySettings{

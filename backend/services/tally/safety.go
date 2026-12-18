@@ -176,34 +176,7 @@ func CheckMathInputsAndBooksPeriod(
 		blockReasons = append(blockReasons, "supplier ledger mapping is required")
 	}
 
-	var drSum, crSum int64
-	var nonOmittedCount int
-	for _, ln := range preview.Lines {
-		if ln.OmittedInXML {
-			continue
-		}
-		nonOmittedCount++
-		if strings.TrimSpace(ln.Ledger) == "" {
-			blockReasons = append(blockReasons, fmt.Sprintf("%s voucher line has empty ledger name", ln.DrCr))
-		}
-		if ln.AmountINR <= 0 {
-			blockReasons = append(blockReasons, fmt.Sprintf("ledger %q amount must be positive, got %d", ln.Ledger, ln.AmountINR))
-		}
-		switch ln.DrCr {
-		case "Dr":
-			drSum += ln.AmountINR
-		case "Cr":
-			crSum += ln.AmountINR
-		default:
-			blockReasons = append(blockReasons, fmt.Sprintf("invalid Dr/Cr direction %q", ln.DrCr))
-		}
-	}
-	if nonOmittedCount < 2 {
-		blockReasons = append(blockReasons, fmt.Sprintf("voucher requires at least 2 non-omitted ledger lines, got %d", nonOmittedCount))
-	}
-	if drSum <= 0 || drSum != crSum {
-		blockReasons = append(blockReasons, fmt.Sprintf("voucher Dr/Cr imbalance: Dr=%d Cr=%d", drSum, crSum))
-	}
+	blockReasons = append(blockReasons, checkPreviewLineBalance(preview, false)...)
 
 	if preview.EntryKind == EntryKindBOE {
 		if _, _, _, err := computeBOEAmounts(ctx.Result); err != nil {
@@ -211,51 +184,8 @@ func CheckMathInputsAndBooksPeriod(
 		}
 	}
 
-	// Lock date check (applies to both live push and offline XML export)
-	if lockRaw := strings.TrimSpace(settings.TallyLockDate); lockRaw != "" && preview.VoucherDate != "" {
-		lockNorm, err := validation.NormalizeDate(lockRaw)
-		if err != nil || lockNorm == "" {
-			blockReasons = append(blockReasons, fmt.Sprintf("configured Tally lock date %q is invalid", lockRaw))
-		} else if preview.VoucherDate <= lockNorm {
-			blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is on or before Tally lock date %s", preview.VoucherDate, lockNorm))
-		}
-	}
-
-	// Live Tally BooksFrom / loaded period check
-	if !offlineOnly && loadedCompany != nil && preview.VoucherDate != "" {
-		if bf := strings.TrimSpace(loadedCompany.BooksFrom); bf != "" {
-			if bfNorm, err := validation.NormalizeDate(bf); err == nil && bfNorm != "" {
-				if preview.VoucherDate < bfNorm {
-					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is before company BooksFrom %s", preview.VoucherDate, bfNorm))
-				}
-			}
-		}
-		if sf := strings.TrimSpace(loadedCompany.StartingFrom); sf != "" {
-			if sfNorm, err := validation.NormalizeDate(sf); err == nil && sfNorm != "" {
-				if preview.VoucherDate < sfNorm {
-					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is before loaded Tally period start %s", preview.VoucherDate, sfNorm))
-				}
-			}
-		}
-		if ea := strings.TrimSpace(loadedCompany.EndingAt); ea != "" {
-			if eaNorm, err := validation.NormalizeDate(ea); err == nil && eaNorm != "" {
-				if preview.VoucherDate > eaNorm {
-					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is after loaded Tally period ending %s", preview.VoucherDate, eaNorm))
-				}
-			}
-		}
-	}
-
-	// Manual numbering block when VoucherType uses Manual numbering and no voucher number is supplied
-	for _, vt := range voucherTypes {
-		if strings.EqualFold(strings.TrimSpace(vt.Name), strings.TrimSpace(preview.VoucherType)) {
-			if strings.Contains(strings.ToLower(strings.TrimSpace(vt.NumberingMethod)), "manual") &&
-				strings.TrimSpace(preview.VoucherNumber) == "" {
-				blockReasons = append(blockReasons, fmt.Sprintf("voucher type %q uses Manual numbering in Tally and no voucher number is supplied", vt.Name))
-			}
-			break
-		}
-	}
+	blockReasons = append(blockReasons, checkVoucherLockDateAndPeriod(preview.VoucherDate, settings.TallyLockDate, loadedCompany, offlineOnly)...)
+	blockReasons = append(blockReasons, checkManualVoucherNumbering(preview.VoucherType, preview.VoucherNumber, voucherTypes)...)
 
 	// Indian FY boundary warning vs BE date
 	if preview.VoucherDate != "" && preview.BEDateNormalized != "" {
@@ -588,4 +518,120 @@ func indianFinancialYear(normalizedYYYYMMDD string) (label, fyStart, fyEnd strin
 	fyStart = fmt.Sprintf("%04d-04-01", startYear)
 	fyEnd = fmt.Sprintf("%04d-03-31", startYear+1)
 	return label, fyStart, fyEnd, nil
+}
+
+func checkPreviewLineBalance(preview *models.TallyVoucherPreview, verifyBillAllocations bool) []string {
+	var blockReasons []string
+	var drSum, crSum int64
+	var nonOmittedCount int
+
+	for _, ln := range preview.Lines {
+		if ln.OmittedInXML {
+			continue
+		}
+		nonOmittedCount++
+		if strings.TrimSpace(ln.Ledger) == "" {
+			blockReasons = append(blockReasons, fmt.Sprintf("%s voucher line has empty ledger name", ln.DrCr))
+		}
+		if ln.AmountINR <= 0 {
+			blockReasons = append(blockReasons, fmt.Sprintf("ledger %q amount must be positive, got %d", ln.Ledger, ln.AmountINR))
+		}
+		var signedLine int64
+		switch ln.DrCr {
+		case "Dr":
+			drSum += ln.AmountINR
+			signedLine = -ln.AmountINR
+		case "Cr":
+			crSum += ln.AmountINR
+			signedLine = ln.AmountINR
+		default:
+			blockReasons = append(blockReasons, fmt.Sprintf("invalid Dr/Cr direction %q", ln.DrCr))
+		}
+
+		if verifyBillAllocations && ln.IsBillwiseOn && len(ln.BillAllocations) > 0 {
+			var signedAlloc int64
+			for _, alloc := range ln.BillAllocations {
+				if strings.TrimSpace(alloc.RefNo) == "" {
+					blockReasons = append(blockReasons, fmt.Sprintf("bill-wise ledger %q allocation requires a reference number", ln.Ledger))
+				}
+				if alloc.AmountINR <= 0 {
+					blockReasons = append(blockReasons, fmt.Sprintf("bill allocation for ledger %q ref %q must have positive amount, got %d", ln.Ledger, alloc.RefNo, alloc.AmountINR))
+				}
+				switch strings.TrimSpace(alloc.DrCr) {
+				case "Dr":
+					signedAlloc -= alloc.AmountINR
+				case "Cr":
+					signedAlloc += alloc.AmountINR
+				default:
+					blockReasons = append(blockReasons, fmt.Sprintf("bill allocation for ledger %q ref %q has invalid Dr/Cr %q", ln.Ledger, alloc.RefNo, alloc.DrCr))
+				}
+			}
+			if signedLine != 0 && signedAlloc != signedLine {
+				blockReasons = append(blockReasons, fmt.Sprintf("bill allocation signed sum (%d) does not match line signed amount (%d) for ledger %q", signedAlloc, signedLine, ln.Ledger))
+			}
+		}
+	}
+
+	if nonOmittedCount < 2 {
+		blockReasons = append(blockReasons, fmt.Sprintf("voucher requires at least 2 non-omitted ledger lines, got %d", nonOmittedCount))
+	}
+	if drSum <= 0 || drSum != crSum {
+		blockReasons = append(blockReasons, fmt.Sprintf("voucher Dr/Cr imbalance: Dr=%d Cr=%d", drSum, crSum))
+	}
+	return blockReasons
+}
+
+func checkVoucherLockDateAndPeriod(
+	voucherDate, lockDate string,
+	loadedCompany *models.TallyLoadedCompany,
+	offlineOnly bool,
+) []string {
+	var blockReasons []string
+	if lockRaw := strings.TrimSpace(lockDate); lockRaw != "" && voucherDate != "" {
+		lockNorm, err := validation.NormalizeDate(lockRaw)
+		if err != nil || lockNorm == "" {
+			blockReasons = append(blockReasons, fmt.Sprintf("configured Tally lock date %q is invalid", lockRaw))
+		} else if voucherDate <= lockNorm {
+			blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is on or before Tally lock date %s", voucherDate, lockNorm))
+		}
+	}
+
+	if !offlineOnly && loadedCompany != nil && voucherDate != "" {
+		if bf := strings.TrimSpace(loadedCompany.BooksFrom); bf != "" {
+			if bfNorm, err := validation.NormalizeDate(bf); err == nil && bfNorm != "" {
+				if voucherDate < bfNorm {
+					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is before company BooksFrom %s", voucherDate, bfNorm))
+				}
+			}
+		}
+		if sf := strings.TrimSpace(loadedCompany.StartingFrom); sf != "" {
+			if sfNorm, err := validation.NormalizeDate(sf); err == nil && sfNorm != "" {
+				if voucherDate < sfNorm {
+					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is before loaded Tally period start %s", voucherDate, sfNorm))
+				}
+			}
+		}
+		if ea := strings.TrimSpace(loadedCompany.EndingAt); ea != "" {
+			if eaNorm, err := validation.NormalizeDate(ea); err == nil && eaNorm != "" {
+				if voucherDate > eaNorm {
+					blockReasons = append(blockReasons, fmt.Sprintf("voucher date %s is after loaded Tally period ending %s", voucherDate, eaNorm))
+				}
+			}
+		}
+	}
+	return blockReasons
+}
+
+func checkManualVoucherNumbering(voucherType, voucherNumber string, voucherTypes []models.TallyVoucherType) []string {
+	for _, vt := range voucherTypes {
+		if strings.EqualFold(strings.TrimSpace(vt.Name), strings.TrimSpace(voucherType)) {
+			lower := strings.ToLower(strings.TrimSpace(vt.NumberingMethod))
+			isStrictManual := lower == "manual" || (strings.Contains(lower, "manual") && !strings.Contains(lower, "automatic"))
+			if isStrictManual && strings.TrimSpace(voucherNumber) == "" {
+				return []string{fmt.Sprintf("voucher type %q uses Manual numbering in Tally and no voucher number is supplied", vt.Name)}
+			}
+			break
+		}
+	}
+	return nil
 }
