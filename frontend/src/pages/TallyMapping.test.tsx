@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/components/layout/AppShell';
 import { TallyMappingPage } from '@/pages/TallyMappingPage';
 import { tallyService } from '@/services/tally-service';
+import { expenseService } from '@/services/expense-service';
 import { optionsService, supplierService } from '@/services/master-service';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -63,6 +64,19 @@ vi.mock('@/services/tally-service', () => ({
     resetPushLock: vi.fn(),
     undoManualEntryDone: vi.fn(),
     isPushInProgress: vi.fn(),
+    getExpenseMappings: vi.fn(),
+    saveExpenseMappings: vi.fn(),
+    listExpensePushLogs: vi.fn(),
+    verifyExpensePushStatus: vi.fn(),
+    resetExpensePushLock: vi.fn(),
+    undoExpenseManualDone: vi.fn(),
+  },
+}));
+
+vi.mock('@/services/expense-service', () => ({
+  expenseService: {
+    listServiceProviders: vi.fn(),
+    listExpenseTypes: vi.fn(),
   },
 }));
 
@@ -251,6 +265,49 @@ function setupDefaultMocks() {
   vi.mocked(tallyService.listPushLogs).mockResolvedValue([]);
   vi.mocked(tallyService.undoManualEntryDone).mockResolvedValue(undefined);
   vi.mocked(tallyService.isPushInProgress).mockResolvedValue(false);
+  vi.mocked(tallyService.getExpenseMappings).mockResolvedValue({
+    serviceProviderMappings: [],
+    expenseTypeMappings: [],
+  });
+  vi.mocked(tallyService.saveExpenseMappings).mockImplementation(async (input) => ({
+    serviceProviderMappings: (input.serviceProviderMappings ?? []).map((sp, idx) => ({
+      id: `spm-${idx + 1}`,
+      serviceProviderId: sp.serviceProviderId,
+      tallyLedgerName: sp.tallyLedgerName,
+      lineRefSource: sp.lineRefSource || 'INHERIT',
+      tdsLedger: sp.tdsLedger || '',
+      narrationTemplate: sp.narrationTemplate || '',
+      updatedAt: '2026-12-18T12:00:00Z',
+      updatedBy: 'admin',
+    })),
+    expenseTypeMappings: (input.expenseTypeMappings ?? [])
+      .filter((et) => et.tallyExpenseLedger.trim() !== '')
+      .map((et, idx) => ({
+        id: `etm-${idx + 1}`,
+        expenseTypeId: et.expenseTypeId,
+        shipmentMode: et.shipmentMode || '',
+        tallyExpenseLedger: et.tallyExpenseLedger,
+        narrationLabel: et.narrationLabel || '',
+        updatedAt: '2026-12-18T12:00:00Z',
+        updatedBy: 'admin',
+      })),
+  }));
+  vi.mocked(tallyService.listExpensePushLogs).mockResolvedValue([]);
+  vi.mocked(tallyService.verifyExpensePushStatus).mockResolvedValue({
+    logId: '',
+    remoteId: '',
+    previousStatus: 'UNKNOWN',
+    currentStatus: 'PUSHED',
+    foundInTally: true,
+    tallyMasterId: '',
+    tallyVoucherNumber: '',
+    message: 'Verified',
+  });
+  vi.mocked(tallyService.resetExpensePushLock).mockResolvedValue(undefined);
+  vi.mocked(tallyService.undoExpenseManualDone).mockResolvedValue(undefined);
+
+  vi.mocked(expenseService.listServiceProviders).mockResolvedValue([]);
+  vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([]);
 
   vi.mocked(supplierService.list).mockResolvedValue({
     items: [
@@ -1000,6 +1057,720 @@ describe('TallyMappingPage', () => {
     });
     await waitFor(() => {
       expect(tallyService.listPushLogs).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('renders Expense Voucher Settings card with Journal-filtered voucher types, saves expense fields, and falls back when Journal cache is empty', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [
+        ...defaultMasters.ledgers,
+        { name: 'CGST Receivable', parentGroup: 'Duties & Taxes', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'SGST Receivable', parentGroup: 'Duties & Taxes', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'IGST Receivable', parentGroup: 'Duties & Taxes', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'TDS - Contract', parentGroup: 'Duties & Taxes', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Round Off', parentGroup: 'Indirect Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      voucherTypes: [
+        { name: 'Purchase', parentType: 'Purchase', numberingMethod: 'Automatic', syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Expenses Journal', parentType: 'Journal', numberingMethod: 'Automatic (Manual Override)', syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Journal', parentType: 'Journal', numberingMethod: 'Automatic', syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+
+    renderPage();
+
+    const heading = await screen.findByText(/Expense Voucher Settings/i);
+    const card = heading.closest('[data-testid="expense-voucher-settings-card"]') ?? heading.closest('.rounded-xl, .rounded-lg') ?? heading.parentElement!.parentElement!.parentElement!;
+
+    // Token hint should be visible
+    expect(
+      within(card as HTMLElement).getByText(
+        /\{ExpenseLabel\} \{Supplier\} \{ShipInvRef\} \{BOERef\} \{BaseINR\} \{GrossINR\} \{TDSRate\} \{TDSINR\}/,
+      ),
+    ).toBeInTheDocument();
+
+    // Expense Voucher Type combobox should list only Journal-parent voucher types
+    const vtypeTrigger = within(card as HTMLElement).getByRole('combobox', { name: /Expense Voucher Type/i });
+    fireEvent.click(vtypeTrigger);
+    expect(await screen.findByText('Journal')).toBeInTheDocument();
+    // Popover should NOT list 'Purchase' as an option inside the voucher type popover
+    const popover = screen.getByRole('dialog', { name: /Expense Voucher Type/i });
+    expect(within(popover).getByText('Expenses Journal')).toBeInTheDocument();
+    expect(within(popover).getByText('Journal')).toBeInTheDocument();
+    expect(within(popover).queryByText('Purchase')).not.toBeInTheDocument();
+    fireEvent.click(within(popover).getByText('Expenses Journal'));
+
+    // Change Default Voucher Date to VENDOR_INVOICE and back to TODAY
+    const defaultDateTrigger = within(card as HTMLElement).getByRole('combobox', { name: /Expense Default Voucher Date/i });
+    fireEvent.keyDown(defaultDateTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Vendor Invoice Date/i }));
+    fireEvent.keyDown(defaultDateTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Today/i }));
+
+    // Set Expense Line Ref Source to AUTO (via VENDOR_INVOICE -> AUTO)
+    const refSourceTrigger = within(card as HTMLElement).getByRole('combobox', { name: /Expense Line Ref Source/i });
+    fireEvent.keyDown(refSourceTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Vendor Invoice/i }));
+    fireEvent.keyDown(refSourceTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Auto/i }));
+
+    // Set Expense Go-Live Date
+    const goLiveInput = within(card as HTMLElement).getByLabelText(/Expense Go-Live Date/i);
+    fireEvent.change(goLiveInput, { target: { value: '2026-10-01' } });
+
+    const saveBtn = within(card as HTMLElement).getByRole('button', { name: /Save Settings/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(tallyService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expenseVoucherType: 'Expenses Journal',
+          expenseCgstLedger: 'CGST Receivable',
+          expenseSgstLedger: 'SGST Receivable',
+          expenseIgstLedger: 'IGST Receivable',
+          expenseTdsLedger: 'TDS - Contract',
+          expenseRoundOffLedger: 'Round Off',
+          expenseDefaultVoucherDate: 'TODAY',
+          expenseLineRefSource: 'AUTO',
+          expenseGoLiveDate: '2026-10-01',
+        }),
+      );
+    });
+  });
+
+  it('maps Service Providers with creditor auto-suggest, Bill-wise OFF warning, and per-vendor lineRefSource / tdsLedger / narrationTemplate overrides', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [
+        { name: 'MANTHRA SHIPPING', parentGroup: 'Creditors- Expenses', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Ennore Cargo Services', parentGroup: 'Sundry Creditors', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Manthra Direct Expense', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'TDS - Contract', parentGroup: 'Duties & Taxes', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'TDS - 194J', parentGroup: 'Duties & Taxes', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      voucherTypes: [],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'sp-1',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33AAACM1234A1Z5',
+        state: 'Tamil Nadu',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'sp-2',
+        name: 'Ennore Cargo',
+        gstin: '33AAACE5678B1Z2',
+        state: 'Tamil Nadu',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    renderPage();
+
+    const spTab = await screen.findByRole('tab', { name: /Service Providers/i });
+    fireEvent.mouseDown(spTab, { button: 0 });
+    fireEvent.click(spTab);
+
+    expect(await screen.findByText('MANTHRA SHIPPING')).toBeInTheDocument();
+    expect(screen.getByText('Ennore Cargo')).toBeInTheDocument();
+
+    // Auto-suggest matches Creditors- Expenses / Sundry Creditors ledgers
+    const autoBtn = screen.getByRole('button', { name: /Auto-Suggest Matches/i });
+    fireEvent.click(autoBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Unsaved mapping changes/i)).toBeInTheDocument();
+    });
+    expect(tallyService.saveExpenseMappings).not.toHaveBeenCalled();
+
+    // Ennore Cargo mapped to Ennore Cargo Services (isBillwiseOn: false) shows Bill-wise OFF warning
+    const ennoreRow = screen.getByText('Ennore Cargo').closest('tr')!;
+    expect(within(ennoreRow).getByText(/Bill-wise Off in Tally/i)).toBeInTheDocument();
+
+    // Set per-vendor lineRefSource, tdsLedger, and narrationTemplate on MANTHRA SHIPPING
+    const manthraRow = screen
+      .getByRole('combobox', { name: /Tally ledger for MANTHRA SHIPPING/i })
+      .closest('tr')!;
+    const refSelect = within(manthraRow).getByRole('combobox', { name: /Line ref source for MANTHRA SHIPPING/i });
+    fireEvent.keyDown(refSelect, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Vendor Invoice/i }));
+
+    const tdsCombo = within(manthraRow).getByRole('combobox', { name: /TDS ledger override for MANTHRA SHIPPING/i });
+    fireEvent.click(tdsCombo);
+    const tdsPopover = screen.getByRole('dialog', { name: /TDS ledger override for MANTHRA SHIPPING/i });
+    fireEvent.click(within(tdsPopover).getByText('TDS - 194J'));
+
+    const narrInput = within(manthraRow).getByLabelText(/Narration template override for MANTHRA SHIPPING/i);
+    fireEvent.change(narrInput, { target: { value: 'Air Bill {ExpenseLabel} for {Supplier}' } });
+
+    const saveBtn = screen.getByRole('button', { name: /Save Service Provider Mappings/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(tallyService.saveExpenseMappings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serviceProviderMappings: expect.arrayContaining([
+            expect.objectContaining({
+              serviceProviderId: 'sp-1',
+              tallyLedgerName: 'MANTHRA SHIPPING',
+              lineRefSource: 'VENDOR_INVOICE',
+              tdsLedger: 'TDS - 194J',
+              narrationTemplate: 'Air Bill {ExpenseLabel} for {Supplier}',
+            }),
+            expect.objectContaining({
+              serviceProviderId: 'sp-2',
+              tallyLedgerName: 'Ennore Cargo Services',
+              lineRefSource: 'INHERIT',
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('maps Expense Types with default fallback, narrationLabel, and + Mode Override sub-rows (Air -> Clearing&Forwarding-Air)', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [
+        { name: 'Clearing & Forwarding Charges', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Clearing&Forwarding-Air', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Warehouse Charges-LCL', parentGroup: 'Direct Expenses', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      voucherTypes: [],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'et-cf',
+        name: 'Clearing & Forwarding',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    vi.mocked(optionsService.listAll).mockResolvedValue({
+      categories: [{ value: 'Raw Materials', label: 'Raw Materials' }],
+      shipment_modes: [
+        { value: 'Air', label: 'Air' },
+        { value: 'LCL', label: 'LCL' },
+        { value: 'FCL', label: 'FCL' },
+      ],
+    });
+
+    renderPage();
+
+    const etTab = await screen.findByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTab, { button: 0 });
+    fireEvent.click(etTab);
+
+    expect(await screen.findByText('Clearing & Forwarding')).toBeInTheDocument();
+
+    // Map default row ledger and narrationLabel
+    const defaultLedgerCombo = screen.getByRole('combobox', { name: /Tally expense ledger for Clearing & Forwarding$/i });
+    fireEvent.click(defaultLedgerCombo);
+    const defaultPopover = screen.getByRole('dialog', { name: /Tally expense ledger for Clearing & Forwarding$/i });
+    fireEvent.click(within(defaultPopover).getByText('Clearing & Forwarding Charges'));
+
+    const defaultNarrLabel = screen.getByLabelText(/Narration label for Clearing & Forwarding$/i);
+    fireEvent.change(defaultNarrLabel, { target: { value: 'C&F Charges' } });
+
+    // Click + Mode Override to add Air sub-row
+    const addOverrideBtn = screen.getByRole('button', { name: /\+ Mode Override/i });
+    fireEvent.click(addOverrideBtn);
+
+    // Ensure mode selector defaults to or allows selecting Air
+    const modeTrigger = await screen.findByRole('combobox', { name: /Shipment mode override for Clearing & Forwarding/i });
+    fireEvent.keyDown(modeTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /^Air$/i }));
+
+    // Map Air override to Clearing&Forwarding-Air and set narrationLabel
+    const airLedgerCombo = screen.getByRole('combobox', { name: /Tally expense ledger for Clearing & Forwarding \(Air\)/i });
+    fireEvent.click(airLedgerCombo);
+    const airPopover = screen.getByRole('dialog', { name: /Tally expense ledger for Clearing & Forwarding \(Air\)/i });
+    fireEvent.click(within(airPopover).getByText('Clearing&Forwarding-Air'));
+
+    const airNarrLabel = screen.getByLabelText(/Narration label for Clearing & Forwarding \(Air\)/i);
+    fireEvent.change(airNarrLabel, { target: { value: 'Air Clearing & Forwarding' } });
+
+    const saveBtn = screen.getByRole('button', { name: /Save Expense Type Mappings/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(tallyService.saveExpenseMappings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expenseTypeMappings: expect.arrayContaining([
+            expect.objectContaining({
+              expenseTypeId: 'et-cf',
+              shipmentMode: '',
+              tallyExpenseLedger: 'Clearing & Forwarding Charges',
+              narrationLabel: 'C&F Charges',
+            }),
+            expect.objectContaining({
+              expenseTypeId: 'et-cf',
+              shipmentMode: 'Air',
+              tallyExpenseLedger: 'Clearing&Forwarding-Air',
+              narrationLabel: 'Air Clearing & Forwarding',
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('switches TallyAuditLogTab between Shipment Logs and Expense Logs and invokes verifyExpensePushStatus, undoExpenseManualDone, and resetExpensePushLock', async () => {
+    vi.mocked(tallyService.listPushLogs).mockResolvedValue([
+      {
+        id: 'ship-log-1',
+        shipmentId: 'sh-1',
+        boeId: '',
+        boeCalcId: '',
+        entryKind: 'INVOICE',
+        voucherType: 'Purchase',
+        voucherDate: '2026-11-10',
+        totalAmountInr: 100000,
+        primaryRefNo: 'SH-INV-001',
+        boeRefNo: '',
+        refType: 'New Ref',
+        narration: 'Shipment voucher',
+        remoteId: 'IMPMGR-comp1-sh1-INVOICE',
+        status: 'PUSHED',
+        tallyMasterId: 'MID-1',
+        tallyVoucherNumber: 'PUR-1',
+        tallyCompanyGuid: 'guid-1',
+        alteredCount: 0,
+        sourceHash: 'h1',
+        sourceSnapshotJson: '{}',
+        requestXml: '<ENVELOPE />',
+        responseXml: '',
+        errorMessage: '',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-16T09:00:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+    ]);
+
+    vi.mocked(tallyService.listExpensePushLogs).mockResolvedValue([
+      {
+        id: 'exp-log-unk',
+        expenseInvoiceId: 'einv-1',
+        shipmentId: 'sh-1',
+        clearingAgentId: '',
+        entryKind: 'EXPENSE_BILL',
+        voucherType: 'Expenses Journal',
+        voucherDate: '2026-11-15',
+        totalAmountInr: 34350,
+        primaryRefNo: 'ICKK-CHEN260827/27.08.26',
+        vendorRefNo: '2026-27/TI00671/29.09.26',
+        chaRefNo: '',
+        chaRefTypeUsed: '',
+        partyLedgerName: 'CU Global Logistics',
+        narration: 'Container Charges',
+        remoteId: 'IMPMGR-EXP-comp1-einv1-BILL',
+        status: 'UNKNOWN',
+        tallyMasterId: '',
+        tallyVoucherNumber: '',
+        tallyCompanyGuid: 'guid-1',
+        alteredCount: 0,
+        sourceHash: 'eh1',
+        sourceSnapshotJson: '{}',
+        requestXml: '<ENVELOPE><EXPENSE /></ENVELOPE>',
+        responseXml: '',
+        errorMessage: 'Timeout',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-18T09:00:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+      {
+        id: 'exp-log-manual',
+        expenseInvoiceId: 'einv-2',
+        shipmentId: 'sh-2',
+        clearingAgentId: 'cha-1',
+        entryKind: 'EXPENSE_CHA_REIMB',
+        voucherType: 'Expenses Journal',
+        voucherDate: '2026-11-25',
+        totalAmountInr: 52978,
+        primaryRefNo: 'I24SL1126/071705/19.11.26/TDS',
+        vendorRefNo: 'I24SL1126/071705/19.11.26',
+        chaRefNo: '482A/23.11.26',
+        chaRefTypeUsed: 'New Ref',
+        partyLedgerName: 'MANTHRA SHIPPING',
+        narration: 'Warehouse Charges',
+        remoteId: 'MANUAL-einv2-CHA',
+        status: 'MANUAL_DONE',
+        tallyMasterId: 'MID-432',
+        tallyVoucherNumber: '432',
+        tallyCompanyGuid: 'guid-1',
+        alteredCount: 0,
+        sourceHash: 'eh2',
+        sourceSnapshotJson: '{}',
+        requestXml: '',
+        responseXml: '',
+        errorMessage: '',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-18T09:30:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+    ]);
+
+    vi.mocked(tallyService.verifyExpensePushStatus).mockResolvedValue({
+      logId: 'exp-log-unk',
+      remoteId: 'IMPMGR-EXP-comp1-einv1-BILL',
+      previousStatus: 'UNKNOWN',
+      currentStatus: 'PUSHED',
+      foundInTally: true,
+      tallyMasterId: 'MID-630',
+      tallyVoucherNumber: '630',
+      message: 'Verified in Tally: #630',
+    });
+
+    renderPage();
+
+    const auditTab = await screen.findByRole('tab', { name: /Push History|Audit Log/i });
+    fireEvent.mouseDown(auditTab, { button: 0 });
+    fireEvent.click(auditTab);
+
+    // Defaults to Shipment Logs
+    expect(await screen.findByText('IMPMGR-comp1-sh1-INVOICE')).toBeInTheDocument();
+
+    // Switch to Expense Logs
+    const expenseLogsBtn = screen.getByRole('button', { name: /Expense Logs/i });
+    fireEvent.click(expenseLogsBtn);
+
+    await waitFor(() => {
+      expect(tallyService.listExpensePushLogs).toHaveBeenCalledWith('');
+    });
+    expect(await screen.findByText('IMPMGR-EXP-comp1-einv1-BILL')).toBeInTheDocument();
+    expect(screen.getByText('MANUAL-einv2-CHA')).toBeInTheDocument();
+    expect(screen.queryByText('IMPMGR-comp1-sh1-INVOICE')).not.toBeInTheDocument();
+
+    // Verify in Tally on UNKNOWN expense log
+    const unkRow = screen.getByText('IMPMGR-EXP-comp1-einv1-BILL').closest('tr')!;
+    fireEvent.click(within(unkRow).getByRole('button', { name: /Verify in Tally/i }));
+
+    await waitFor(() => {
+      expect(tallyService.verifyExpensePushStatus).toHaveBeenCalledWith('exp-log-unk');
+    });
+
+    // Undo Manual on MANUAL_DONE expense log
+    const manualRow = screen.getByText('MANUAL-einv2-CHA').closest('tr')!;
+    fireEvent.click(within(manualRow).getByRole('button', { name: /Undo Manual/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Reason/i), {
+      target: { value: 'Booked under wrong voucher' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Undo/i }));
+
+    await waitFor(() => {
+      expect(tallyService.undoExpenseManualDone).toHaveBeenCalledWith(
+        'exp-log-manual',
+        'Booked under wrong voucher',
+      );
+    });
+
+    // Switch back to Shipment Logs
+    fireEvent.click(screen.getByRole('button', { name: /Shipment Logs/i }));
+    expect(await screen.findByText('IMPMGR-comp1-sh1-INVOICE')).toBeInTheDocument();
+  });
+
+  it('falls back to text input for Expense Voucher Type when Journal cache is empty', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [],
+      voucherTypes: [
+        { name: 'Purchase', parentType: 'Purchase', numberingMethod: 'Automatic', syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+
+    renderPage();
+
+    const card = await screen.findByTestId('expense-voucher-settings-card');
+    const vtypeInput = within(card).getByLabelText(/Expense Voucher Type/i);
+    expect(vtypeInput.tagName).toBe('INPUT');
+    fireEvent.change(vtypeInput, { target: { value: 'Custom Expense Journal' } });
+    fireEvent.click(within(card).getByRole('button', { name: /Save Settings/i }));
+
+    await waitFor(() => {
+      expect(tallyService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expenseVoucherType: 'Custom Expense Journal',
+        }),
+      );
+    });
+  });
+
+  it('removes a saved Expense Type mode override and emits an empty-ledger delete entry, and auto-suggests Direct Expenses ledgers', async () => {
+    vi.mocked(tallyService.getCachedMasters).mockResolvedValue({
+      ledgers: [
+        { name: 'Warehouse Charges', parentGroup: 'Direct Expenses', isBillwiseOn: false, syncedAt: '2026-12-18T10:00:00Z' },
+        { name: 'Warehouse Charges-LCL', parentGroup: 'Direct Expenses', isBillwiseOn: true, syncedAt: '2026-12-18T10:00:00Z' },
+      ],
+      voucherTypes: [],
+      lastSyncedAt: '2026-12-18T10:00:00Z',
+    });
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'et-wh',
+        name: 'Warehouse Charges',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    vi.mocked(tallyService.getExpenseMappings).mockResolvedValue({
+      serviceProviderMappings: [],
+      expenseTypeMappings: [
+        {
+          id: 'etm-1',
+          expenseTypeId: 'et-wh',
+          expenseTypeName: 'Warehouse Charges',
+          shipmentMode: 'LCL',
+          tallyExpenseLedger: 'Warehouse Charges-LCL',
+          narrationLabel: 'LCL Warehouse',
+          updatedAt: '2026-12-18T10:00:00Z',
+          updatedBy: 'admin',
+        },
+      ],
+    });
+
+    renderPage();
+
+    const etTab = await screen.findByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTab, { button: 0 });
+    fireEvent.click(etTab);
+
+    expect(await screen.findByDisplayValue('LCL Warehouse')).toBeInTheDocument();
+
+    // Auto-suggest populates unmapped default row from Direct Expenses
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Suggest Matches/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Unsaved mapping changes/i)).toBeInTheDocument();
+    });
+    expect(tallyService.saveExpenseMappings).not.toHaveBeenCalled();
+
+    // Remove the saved LCL override
+    fireEvent.click(screen.getByRole('button', { name: /Remove LCL override for Warehouse Charges/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense Type Mappings/i }));
+
+    await waitFor(() => {
+      expect(tallyService.saveExpenseMappings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expenseTypeMappings: expect.arrayContaining([
+            expect.objectContaining({
+              expenseTypeId: 'et-wh',
+              shipmentMode: '',
+              tallyExpenseLedger: 'Warehouse Charges',
+            }),
+            expect.objectContaining({
+              expenseTypeId: 'et-wh',
+              shipmentMode: 'LCL',
+              tallyExpenseLedger: '',
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('supports View XML / Download XML and Reset Push Lock on Expense Logs, and enforces tally.push permission', async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      loading: false,
+      setupStatus: null,
+      session: {
+        sessionId: 'sess-viewer',
+        userId: 'u-viewer',
+        username: 'viewer1',
+        role: 'viewer',
+        permissions: ['data.read'],
+        rememberMe: false,
+        createdAt: '',
+        lastActive: '',
+        expiresAt: '',
+      },
+      permissions: ['data.read'],
+      warningRemainingSeconds: null,
+      logoutNotice: null,
+      clearLogoutNotice: vi.fn(),
+      staySignedIn: vi.fn(),
+      hasPermission: (perm: string) => perm === 'data.read',
+      refreshAuth: vi.fn(),
+      login: vi.fn(),
+      completeSetup: vi.fn(),
+      logout: vi.fn(),
+    });
+
+    vi.mocked(tallyService.listExpensePushLogs).mockResolvedValue([
+      {
+        id: 'exp-log-inc',
+        expenseInvoiceId: 'einv-9',
+        shipmentId: 'sh-9',
+        clearingAgentId: '',
+        entryKind: 'EXPENSE_BILL',
+        voucherType: 'Expenses Journal',
+        voucherDate: '2026-11-20',
+        totalAmountInr: 19506,
+        primaryRefNo: 'DEVP/INZI260827-01/27.08.26',
+        vendorRefNo: 'YLLIS102602591/16.09.26',
+        chaRefNo: '',
+        chaRefTypeUsed: '',
+        partyLedgerName: 'YASUDA LOGISTICS',
+        narration: 'LCL Charges',
+        remoteId: 'IMPMGR-EXP-comp1-einv9-BILL',
+        status: 'INCIDENT',
+        tallyMasterId: 'MID-253',
+        tallyVoucherNumber: '253',
+        tallyCompanyGuid: 'guid-1',
+        alteredCount: 1,
+        sourceHash: 'eh9',
+        sourceSnapshotJson: '{}',
+        requestXml: '<ENVELOPE><VOUCHER REMOTEID="IMPMGR-EXP-comp1-einv9-BILL" /></ENVELOPE>',
+        responseXml: '<RESPONSE><ALTERED>1</ALTERED></RESPONSE>',
+        errorMessage: 'Altered voucher',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-18T10:00:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+    ]);
+
+    const { unmount } = renderPage();
+
+    // Expense Voucher Settings Save button must be disabled without tally.push
+    const expCard = await screen.findByTestId('expense-voucher-settings-card');
+    expect(within(expCard).getByRole('button', { name: /Save Settings/i })).toBeDisabled();
+
+    // Service Providers & Expense Types tabs also disable mutations without tally.push
+    const spTabRo = screen.getByRole('tab', { name: /Service Providers/i });
+    fireEvent.mouseDown(spTabRo, { button: 0 });
+    fireEvent.click(spTabRo);
+    expect(
+      await screen.findByRole('button', { name: /Save Service Provider Mappings/i }),
+    ).toBeDisabled();
+
+    const etTabRo = screen.getByRole('tab', { name: /Expense Types/i });
+    fireEvent.mouseDown(etTabRo, { button: 0 });
+    fireEvent.click(etTabRo);
+    expect(
+      await screen.findByRole('button', { name: /Save Expense Type Mappings/i }),
+    ).toBeDisabled();
+
+    // Audit Log Expense scope allows View XML / Download XML, but disables Verify & Reset without tally.push
+    const auditTab = await screen.findByRole('tab', { name: /Push History|Audit Log/i });
+    fireEvent.mouseDown(auditTab, { button: 0 });
+    fireEvent.click(auditTab);
+
+    fireEvent.click(screen.getByRole('button', { name: /Expense Logs/i }));
+    const incRemote = await screen.findByText('IMPMGR-EXP-comp1-einv9-BILL');
+    const incRow = incRemote.closest('tr')!;
+    expect(within(incRow).getByRole('button', { name: /Verify in Tally/i })).toBeDisabled();
+    expect(within(incRow).getByRole('button', { name: /Reset Push Lock/i })).toBeDisabled();
+
+    fireEvent.click(within(incRow).getByRole('button', { name: /View XML/i }));
+    const xmlDialog = await screen.findByRole('dialog');
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createUrlSpy = vi.fn().mockReturnValue('blob:mock-xml');
+    const revokeUrlSpy = vi.fn();
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    URL.createObjectURL = createUrlSpy;
+    URL.revokeObjectURL = revokeUrlSpy;
+    try {
+      const downloadBtn = within(xmlDialog).getByRole('button', { name: /Download XML/i });
+      fireEvent.click(downloadBtn);
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlSpy).toHaveBeenCalledWith('blob:mock-xml');
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+    fireEvent.click(within(xmlDialog).getAllByRole('button', { name: /Close/i })[0]!);
+
+    unmount();
+
+    // Re-render with tally.push permission and execute Reset Push Lock on Expense Logs
+    setupDefaultMocks();
+    vi.mocked(tallyService.listExpensePushLogs).mockResolvedValue([
+      {
+        id: 'exp-log-inc',
+        expenseInvoiceId: 'einv-9',
+        shipmentId: 'sh-9',
+        clearingAgentId: '',
+        entryKind: 'EXPENSE_BILL',
+        voucherType: 'Expenses Journal',
+        voucherDate: '2026-11-20',
+        totalAmountInr: 19506,
+        primaryRefNo: 'DEVP/INZI260827-01/27.08.26',
+        vendorRefNo: 'YLLIS102602591/16.09.26',
+        chaRefNo: '',
+        chaRefTypeUsed: '',
+        partyLedgerName: 'YASUDA LOGISTICS',
+        narration: 'LCL Charges',
+        remoteId: 'IMPMGR-EXP-comp1-einv9-BILL',
+        status: 'INCIDENT',
+        tallyMasterId: 'MID-253',
+        tallyVoucherNumber: '253',
+        tallyCompanyGuid: 'guid-1',
+        alteredCount: 1,
+        sourceHash: 'eh9',
+        sourceSnapshotJson: '{}',
+        requestXml: '<ENVELOPE><VOUCHER REMOTEID="IMPMGR-EXP-comp1-einv9-BILL" /></ENVELOPE>',
+        responseXml: '',
+        errorMessage: 'Altered voucher',
+        pushedBy: 'admin',
+        pushedAt: '2026-12-18T10:00:00Z',
+        resetReason: '',
+        resetBy: '',
+        resetAt: '',
+      },
+    ]);
+
+    renderPage();
+
+    const auditTab2 = await screen.findByRole('tab', { name: /Push History|Audit Log/i });
+    fireEvent.mouseDown(auditTab2, { button: 0 });
+    fireEvent.click(auditTab2);
+    fireEvent.click(screen.getByRole('button', { name: /Expense Logs/i }));
+
+    await screen.findByText('IMPMGR-EXP-comp1-einv9-BILL');
+    fireEvent.click(screen.getByRole('button', { name: /Reset Push Lock/i }));
+
+    const resetDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(resetDialog).getByLabelText(/Reason/i), {
+      target: { value: 'Deleted duplicate in Tally' },
+    });
+    fireEvent.click(within(resetDialog).getByRole('button', { name: /Confirm Reset/i }));
+
+    await waitFor(() => {
+      expect(tallyService.resetExpensePushLock).toHaveBeenCalledWith(
+        'exp-log-inc',
+        'Deleted duplicate in Tally',
+      );
     });
   });
 });

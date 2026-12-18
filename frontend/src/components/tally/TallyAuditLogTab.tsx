@@ -42,7 +42,18 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
-import { tallyService, type TallyVoucherLog } from '@/services/tally-service';
+import { isWaitingForCompanySwitchError } from '@/components/tally/tally-mapping-helpers';
+import {
+  tallyService,
+  type TallyExpenseLog,
+  type TallyVoucherLog,
+} from '@/services/tally-service';
+
+export type TallyAuditLogScope = 'shipment' | 'expense';
+
+type AuditLogEntry =
+  | { scope: 'shipment'; data: TallyVoucherLog }
+  | { scope: 'expense'; data: TallyExpenseLog };
 
 const LOG_STATUS_VARIANTS: Record<string, BadgeProps['variant']> = {
   PUSHED: 'success',
@@ -67,11 +78,6 @@ const ALL_STATUSES = [
   'RESET',
 ] as const;
 
-function isWaitingForCompanySwitchError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return msg.toLowerCase().includes('waiting for company switch to finish');
-}
-
 function downloadXmlText(fileName: string, content: string) {
   const blob = new Blob([content], { type: 'application/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -86,69 +92,109 @@ function downloadXmlText(fileName: string, content: string) {
 
 export interface TallyAuditLogTabProps {
   shipmentId?: string;
+  initialScope?: TallyAuditLogScope;
   onCompanySwitchWaitDetected?: () => void;
 }
 
 export function TallyAuditLogTab({
   shipmentId = '',
+  initialScope = 'shipment',
   onCompanySwitchWaitDetected,
 }: TallyAuditLogTabProps) {
   const { hasPermission } = useAuth();
   const canEdit = hasPermission('tally.push');
 
-  const [logs, setLogs] = React.useState<TallyVoucherLog[]>([]);
+  const [scope, setScope] = React.useState<TallyAuditLogScope>(
+    shipmentId ? 'shipment' : initialScope,
+  );
+  const [logs, setLogs] = React.useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<string>('ALL');
   const [busyLogId, setBusyLogId] = React.useState<string | null>(null);
 
-  const [xmlLog, setXmlLog] = React.useState<TallyVoucherLog | null>(null);
-  const [resetTarget, setResetTarget] = React.useState<TallyVoucherLog | null>(null);
+  const [xmlLog, setXmlLog] = React.useState<AuditLogEntry | null>(null);
+  const [resetTarget, setResetTarget] = React.useState<AuditLogEntry | null>(null);
   const [resetReason, setResetReason] = React.useState('');
   const [resetting, setResetting] = React.useState(false);
-  const [undoTarget, setUndoTarget] = React.useState<TallyVoucherLog | null>(null);
+  const [undoTarget, setUndoTarget] = React.useState<AuditLogEntry | null>(null);
   const [undoReason, setUndoReason] = React.useState('');
   const [undoing, setUndoing] = React.useState(false);
 
+  const loadSeqRef = React.useRef(0);
+
   const loadLogs = React.useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const rows = await tallyService.listPushLogs(shipmentId);
-      setLogs(rows ?? []);
+      if (scope === 'expense') {
+        const rows = await tallyService.listExpensePushLogs('');
+        if (seq !== loadSeqRef.current) return;
+        setLogs((rows ?? []).map((data) => ({ scope: 'expense', data })));
+      } else {
+        const rows = await tallyService.listPushLogs(shipmentId);
+        if (seq !== loadSeqRef.current) return;
+        setLogs((rows ?? []).map((data) => ({ scope: 'shipment', data })));
+      }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (isWaitingForCompanySwitchError(err)) {
         onCompanySwitchWaitDetected?.();
       }
       setLoadError(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [onCompanySwitchWaitDetected, shipmentId]);
+  }, [onCompanySwitchWaitDetected, scope, shipmentId]);
 
   React.useEffect(() => {
     void loadLogs();
   }, [loadLogs]);
 
+  const handleScopeChange = (nextScope: TallyAuditLogScope) => {
+    if (nextScope === scope) return;
+    setXmlLog(null);
+    setResetTarget(null);
+    setResetReason('');
+    setUndoTarget(null);
+    setUndoReason('');
+    setLogs([]);
+    setScope(nextScope);
+  };
+
   const filteredLogs = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return logs.filter((row) => {
+    return logs.filter((entry) => {
+      const row = entry.data;
       if (statusFilter !== 'ALL' && row.status !== statusFilter) {
         return false;
       }
       if (!q) return true;
+      const extraFields =
+        entry.scope === 'expense'
+          ? [
+              entry.data.expenseInvoiceId,
+              entry.data.vendorRefNo,
+              entry.data.chaRefNo,
+              entry.data.partyLedgerName,
+            ]
+          : [entry.data.boeRefNo];
       const hay = [
         row.shipmentId,
         row.remoteId,
         row.primaryRefNo,
-        row.boeRefNo,
         row.voucherType,
+        row.entryKind,
         row.tallyVoucherNumber,
         row.tallyMasterId,
         row.status,
         row.pushedBy,
+        ...extraFields,
       ]
         .join(' ')
         .toLowerCase();
@@ -156,11 +202,14 @@ export function TallyAuditLogTab({
     });
   }, [logs, search, statusFilter]);
 
-  const handleVerify = async (log: TallyVoucherLog) => {
+  const handleVerify = async (entry: AuditLogEntry) => {
     if (!canEdit) return;
-    setBusyLogId(log.id);
+    setBusyLogId(entry.data.id);
     try {
-      const res = await tallyService.verifyPushStatus(log.id);
+      const res =
+        entry.scope === 'expense'
+          ? await tallyService.verifyExpensePushStatus(entry.data.id)
+          : await tallyService.verifyPushStatus(entry.data.id);
       if (res.currentStatus === 'PUSHED') {
         toast.success(res.message || `Verified in Tally (${res.tallyVoucherNumber || res.remoteId})`);
       } else if (res.currentStatus === 'FAILED') {
@@ -179,8 +228,8 @@ export function TallyAuditLogTab({
     }
   };
 
-  const openResetDialog = (log: TallyVoucherLog) => {
-    setResetTarget(log);
+  const openResetDialog = (entry: AuditLogEntry) => {
+    setResetTarget(entry);
     setResetReason('');
   };
 
@@ -193,7 +242,11 @@ export function TallyAuditLogTab({
     }
     setResetting(true);
     try {
-      await tallyService.resetPushLock(resetTarget.id, trimmed);
+      if (resetTarget.scope === 'expense') {
+        await tallyService.resetExpensePushLock(resetTarget.data.id, trimmed);
+      } else {
+        await tallyService.resetPushLock(resetTarget.data.id, trimmed);
+      }
       toast.success('Push lock reset to RESET after verifying voucher absence in Tally.');
       setResetTarget(null);
       setResetReason('');
@@ -208,8 +261,8 @@ export function TallyAuditLogTab({
     }
   };
 
-  const openUndoDialog = (log: TallyVoucherLog) => {
-    setUndoTarget(log);
+  const openUndoDialog = (entry: AuditLogEntry) => {
+    setUndoTarget(entry);
     setUndoReason('');
   };
 
@@ -222,7 +275,11 @@ export function TallyAuditLogTab({
     }
     setUndoing(true);
     try {
-      await tallyService.undoManualEntryDone(undoTarget.id, trimmed);
+      if (undoTarget.scope === 'expense') {
+        await tallyService.undoExpenseManualDone(undoTarget.data.id, trimmed);
+      } else {
+        await tallyService.undoManualEntryDone(undoTarget.data.id, trimmed);
+      }
       toast.success('Manual Tally entry mark undone.');
       setUndoTarget(null);
       setUndoReason('');
@@ -246,17 +303,47 @@ export function TallyAuditLogTab({
             Immutable audit trail of all XML exports, live Tally pushes, unresolved timeouts, and lock resets.
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void loadLogs()}
-          disabled={loading}
-          className="gap-1.5 self-start sm:self-auto"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {!shipmentId && (
+            <div
+              className="inline-flex rounded-md border border-border bg-muted p-0.5"
+              role="group"
+              aria-label="Audit log scope"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={scope === 'shipment' ? 'default' : 'ghost'}
+                aria-pressed={scope === 'shipment'}
+                onClick={() => handleScopeChange('shipment')}
+                className="h-7 px-3 text-xs"
+              >
+                Shipment Logs
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={scope === 'expense' ? 'default' : 'ghost'}
+                aria-pressed={scope === 'expense'}
+                onClick={() => handleScopeChange('expense')}
+                className="h-7 px-3 text-xs"
+              >
+                Expense Logs
+              </Button>
+            </div>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadLogs()}
+            disabled={loading}
+            className="gap-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+        </div>
       </CardHeader>
 
       <CardContent className="space-y-4">
@@ -266,7 +353,11 @@ export function TallyAuditLogTab({
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter by Ref No, Remote ID, Voucher No, Shipment..."
+              placeholder={
+                scope === 'expense'
+                  ? 'Filter by Ref No, Vendor/CHA Ref, Party, Remote ID, Voucher No...'
+                  : 'Filter by Ref No, Remote ID, Voucher No, Shipment...'
+              }
               aria-label="Filter push logs"
               className="pl-8"
             />
@@ -302,7 +393,11 @@ export function TallyAuditLogTab({
           <LoadingState label="Loading Tally audit logs..." />
         ) : filteredLogs.length === 0 ? (
           <EmptyState
-            title="No Tally voucher logs found"
+            title={
+              scope === 'expense'
+                ? 'No Tally expense voucher logs found'
+                : 'No Tally voucher logs found'
+            }
             description="Exported XMLs and live voucher pushes will appear here with full status tracking."
           />
         ) : (
@@ -320,7 +415,8 @@ export function TallyAuditLogTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredLogs.map((log) => {
+                {filteredLogs.map((entry) => {
+                  const log = entry.data;
                   const canVerify =
                     log.status === 'UNKNOWN' ||
                     log.status === 'INCIDENT' ||
@@ -329,10 +425,15 @@ export function TallyAuditLogTab({
                   const canUndoManual = log.status === 'MANUAL_DONE';
                   const isBusy = busyLogId === log.id;
                   return (
-                    <TableRow key={log.id}>
+                    <TableRow key={`${entry.scope}-${log.id}`}>
                       <TableCell className="align-top">
                         <div className="font-medium text-xs">{log.entryKind}</div>
                         <div className="text-xs text-muted-foreground">{log.voucherType}</div>
+                        {entry.scope === 'expense' && entry.data.partyLedgerName && (
+                          <div className="text-[11px] text-muted-foreground">
+                            Party: {entry.data.partyLedgerName}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="align-top whitespace-nowrap">
                         <div className="text-xs font-medium">{log.voucherDate || '—'}</div>
@@ -342,8 +443,21 @@ export function TallyAuditLogTab({
                       </TableCell>
                       <TableCell className="align-top">
                         <div className="text-xs font-medium">{log.primaryRefNo || '—'}</div>
-                        {log.boeRefNo && (
-                          <div className="text-[11px] text-muted-foreground">BOE Ref: {log.boeRefNo}</div>
+                        {entry.scope === 'shipment' && entry.data.boeRefNo && (
+                          <div className="text-[11px] text-muted-foreground">
+                            BOE Ref: {entry.data.boeRefNo}
+                          </div>
+                        )}
+                        {entry.scope === 'expense' && entry.data.vendorRefNo && (
+                          <div className="text-[11px] text-muted-foreground">
+                            Vendor Ref: {entry.data.vendorRefNo}
+                          </div>
+                        )}
+                        {entry.scope === 'expense' && entry.data.chaRefNo && (
+                          <div className="text-[11px] text-muted-foreground">
+                            CHA Ref: {entry.data.chaRefNo}
+                            {entry.data.chaRefTypeUsed ? ` (${entry.data.chaRefTypeUsed})` : ''}
+                          </div>
                         )}
                         <div className="text-[11px] font-mono text-muted-foreground">{log.remoteId}</div>
                       </TableCell>
@@ -378,7 +492,7 @@ export function TallyAuditLogTab({
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => setXmlLog(log)}
+                            onClick={() => setXmlLog(entry)}
                             className="h-7 gap-1 px-2 text-xs"
                           >
                             <Code2 className="h-3.5 w-3.5" />
@@ -390,7 +504,7 @@ export function TallyAuditLogTab({
                               variant="secondary"
                               size="sm"
                               disabled={!canEdit || isBusy}
-                              onClick={() => void handleVerify(log)}
+                              onClick={() => void handleVerify(entry)}
                               className="h-7 gap-1 px-2 text-xs"
                             >
                               {isBusy ? (
@@ -407,7 +521,7 @@ export function TallyAuditLogTab({
                               variant="destructive"
                               size="sm"
                               disabled={!canEdit || isBusy}
-                              onClick={() => openResetDialog(log)}
+                              onClick={() => openResetDialog(entry)}
                               className="h-7 gap-1 px-2 text-xs"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
@@ -420,7 +534,7 @@ export function TallyAuditLogTab({
                               variant="outline"
                               size="sm"
                               disabled={!canEdit || isBusy}
-                              onClick={() => openUndoDialog(log)}
+                              onClick={() => openUndoDialog(entry)}
                               className="h-7 gap-1 px-2 text-xs"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
@@ -447,12 +561,14 @@ export function TallyAuditLogTab({
               Voucher XML Payload
             </DialogTitle>
             <DialogDescription>
-              {xmlLog ? `${xmlLog.entryKind} • ${xmlLog.remoteId} • Status: ${xmlLog.status}` : ''}
+              {xmlLog
+                ? `${xmlLog.data.entryKind} • ${xmlLog.data.remoteId} • Status: ${xmlLog.data.status}`
+                : ''}
             </DialogDescription>
           </DialogHeader>
           {xmlLog && (
             <div className="space-y-3">
-              {xmlLog.status === 'XML_EXPORTED' && (
+              {xmlLog.data.status === 'XML_EXPORTED' && (
                 <StatusBanner
                   variant="info"
                   title="Offline XML Export"
@@ -462,14 +578,14 @@ export function TallyAuditLogTab({
               <div className="space-y-1">
                 <Label className="text-xs">Request XML</Label>
                 <pre className="max-h-72 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] whitespace-pre-wrap break-all">
-                  {xmlLog.requestXml || '(empty)'}
+                  {xmlLog.data.requestXml || '(empty)'}
                 </pre>
               </div>
-              {xmlLog.responseXml && (
+              {xmlLog.data.responseXml && (
                 <div className="space-y-1">
                   <Label className="text-xs">Tally Response XML</Label>
                   <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-[11px] whitespace-pre-wrap break-all">
-                    {xmlLog.responseXml}
+                    {xmlLog.data.responseXml}
                   </pre>
                 </div>
               )}
@@ -479,13 +595,13 @@ export function TallyAuditLogTab({
             <Button type="button" variant="outline" onClick={() => setXmlLog(null)}>
               Close
             </Button>
-            {xmlLog?.requestXml && (
+            {xmlLog?.data.requestXml && (
               <Button
                 type="button"
                 onClick={() =>
                   downloadXmlText(
-                    `${xmlLog.remoteId || xmlLog.id}.xml`,
-                    xmlLog.requestXml,
+                    `${xmlLog.data.remoteId || xmlLog.data.id}.xml`,
+                    xmlLog.data.requestXml,
                   )
                 }
                 className="gap-1.5"
@@ -516,7 +632,7 @@ export function TallyAuditLogTab({
             </DialogTitle>
             <DialogDescription>
               This verifies live in Tally Prime that voucher{' '}
-              <span className="font-mono font-semibold">{resetTarget?.remoteId}</span> is absent,
+              <span className="font-mono font-semibold">{resetTarget?.data.remoteId}</span> is absent,
               then marks this log row as RESET while preserving audit history.
             </DialogDescription>
           </DialogHeader>
@@ -578,7 +694,7 @@ export function TallyAuditLogTab({
             </DialogTitle>
             <DialogDescription>
               Reverts the manual completion lock for{' '}
-              <span className="font-mono font-semibold">{undoTarget?.remoteId}</span>{' '}
+              <span className="font-mono font-semibold">{undoTarget?.data.remoteId}</span>{' '}
               and returns this entry to the Tally Push queue while preserving audit history.
             </DialogDescription>
           </DialogHeader>

@@ -13,13 +13,33 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { TallyAuditLogTab } from '@/components/tally/TallyAuditLogTab';
+import { TallyExpenseSettingsCard } from '@/components/tally/TallyExpenseSettingsCard';
+import {
+  TallyExpenseTypesTab,
+  buildExpenseTypeDraft,
+  buildExpenseTypeRows,
+  type ExpenseTypeDraftGroup,
+} from '@/components/tally/TallyExpenseTypesTab';
+import {
+  TallyServiceProvidersTab,
+  buildServiceProviderRows,
+  type ServiceProviderDraft,
+} from '@/components/tally/TallyServiceProvidersTab';
+import {
+  MasterSelectorField,
+  findCachedLedger,
+  findCachedVoucherType,
+  isWaitingForCompanySwitchError,
+  normalizeName,
+  suggestLedgerMatch,
+} from '@/components/tally/tally-mapping-helpers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
-import { SearchableCombobox, type ComboboxOption } from '@/components/ui/searchable-combobox';
+import { type ComboboxOption } from '@/components/ui/searchable-combobox';
 import {
   Select,
   SelectContent,
@@ -40,16 +60,21 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import {
+  expenseService,
+  type ExpenseType,
+  type ServiceProvider,
+} from '@/services/expense-service';
 import { optionsService, supplierService, type Supplier } from '@/services/master-service';
 import {
   tallyService,
   type TallyCachedMasters,
-  type TallyLedger,
+  type TallyExpenseMappingsBundle,
+  type TallyExpenseTypeMappingInput,
   type TallyLoadedCompany,
   type TallyMappingsBundle,
   type TallySettings,
   type TallySettingsInput,
-  type TallyVoucherType,
 } from '@/services/tally-service';
 
 const DEFAULT_CATEGORIES = [
@@ -128,116 +153,6 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
   };
 }
 
-function isWaitingForCompanySwitchError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return msg.toLowerCase().includes('waiting for company switch to finish');
-}
-
-function normalizeName(v: string): string {
-  return v.trim().toLowerCase();
-}
-
-function findCachedLedger(ledgers: TallyLedger[], name: string): TallyLedger | undefined {
-  const target = normalizeName(name);
-  if (!target) return undefined;
-  return ledgers.find((l) => normalizeName(l.name) === target);
-}
-
-function findCachedVoucherType(
-  voucherTypes: TallyVoucherType[],
-  name: string,
-): TallyVoucherType | undefined {
-  const target = normalizeName(name);
-  if (!target) return undefined;
-  return voucherTypes.find((vt) => normalizeName(vt.name) === target);
-}
-
-function suggestLedgerMatch(candidates: string[], ledgers: TallyLedger[]): string {
-  if (ledgers.length === 0) return '';
-  const cleanedCandidates = candidates.map((c) => normalizeName(c)).filter(Boolean);
-  if (cleanedCandidates.length === 0) return '';
-
-  // Pass 1: exact case-insensitive match
-  for (const cand of cleanedCandidates) {
-    const exact = ledgers.find((l) => normalizeName(l.name) === cand);
-    if (exact) return exact.name;
-  }
-
-  // Pass 2: substring containment (either direction, >= 3 chars)
-  for (const cand of cleanedCandidates) {
-    if (cand.length < 3) continue;
-    const partial = ledgers.find((l) => {
-      const lname = normalizeName(l.name);
-      return lname.includes(cand) || cand.includes(lname);
-    });
-    if (partial) return partial.name;
-  }
-
-  return '';
-}
-
-interface MasterSelectorFieldProps {
-  id?: string;
-  ariaLabel: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: ComboboxOption[];
-  placeholder?: string;
-  disabled?: boolean;
-  allowClear?: boolean;
-}
-
-function MasterSelectorField({
-  id,
-  ariaLabel,
-  value,
-  onChange,
-  options,
-  placeholder = 'Select or enter name...',
-  disabled,
-  allowClear = false,
-}: MasterSelectorFieldProps) {
-  const effectiveOptions = React.useMemo(() => {
-    const list: ComboboxOption[] = [];
-    if (allowClear) {
-      list.push({ value: '', label: '(Unmapped / Use Default)' });
-    }
-    const hasCurrent =
-      !value || options.some((o) => normalizeName(o.value) === normalizeName(value));
-    if (value && !hasCurrent) {
-      list.push({ value, label: value, sublabel: 'Configured (not in synced cache)' });
-    }
-    list.push(...options);
-    return list;
-  }, [allowClear, options, value]);
-
-  if (options.length === 0) {
-    return (
-      <Input
-        id={id}
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        disabled={disabled}
-      />
-    );
-  }
-
-  return (
-    <SearchableCombobox
-      triggerId={id}
-      ariaLabel={ariaLabel}
-      value={value}
-      onValueChange={onChange}
-      options={effectiveOptions}
-      placeholder={placeholder}
-      searchPlaceholder={`Search ${ariaLabel.toLowerCase()}...`}
-      disabled={disabled}
-    />
-  );
-}
-
 export function TallyMappingPage() {
   const { session, hasPermission } = useAuth();
   const { isSwitching } = useCompany();
@@ -269,8 +184,25 @@ export function TallyMappingPage() {
   const [categoryDraft, setCategoryDraft] = React.useState<Record<string, string>>({});
   const [newCategoryName, setNewCategoryName] = React.useState('');
 
+  const [serviceProviders, setServiceProviders] = React.useState<ServiceProvider[]>([]);
+  const [expenseTypes, setExpenseTypes] = React.useState<ExpenseType[]>([]);
+  const [shipmentModeChoices, setShipmentModeChoices] = React.useState<string[]>([]);
+  const [savedExpenseMappings, setSavedExpenseMappings] =
+    React.useState<TallyExpenseMappingsBundle>({
+      serviceProviderMappings: [],
+      expenseTypeMappings: [],
+    });
+  const [serviceProviderDraft, setServiceProviderDraft] = React.useState<
+    Record<string, ServiceProviderDraft>
+  >({});
+  const [expenseTypeDraft, setExpenseTypeDraft] = React.useState<
+    Record<string, ExpenseTypeDraftGroup>
+  >({});
+
   const [savingSettings, setSavingSettings] = React.useState(false);
   const [savingMappings, setSavingMappings] = React.useState(false);
+  const [savingServiceProviders, setSavingServiceProviders] = React.useState(false);
+  const [savingExpenseTypes, setSavingExpenseTypes] = React.useState(false);
   const [syncingTally, setSyncingTally] = React.useState(false);
   const [pickingCompany, setPickingCompany] = React.useState(false);
 
@@ -320,25 +252,74 @@ export function TallyMappingPage() {
     setCategoryDraft(nextCat);
   }, []);
 
+  const applyServiceProviderMappings = React.useCallback(
+    (
+      providers: ServiceProvider[],
+      mappings: TallyExpenseMappingsBundle['serviceProviderMappings'],
+    ) => {
+      const next: Record<string, ServiceProviderDraft> = {};
+      for (const sp of providers) {
+        next[sp.id] = {
+          tallyLedgerName: '',
+          lineRefSource: 'INHERIT',
+          tdsLedger: '',
+          narrationTemplate: '',
+        };
+      }
+      for (const m of mappings ?? []) {
+        next[m.serviceProviderId] = {
+          tallyLedgerName: m.tallyLedgerName || '',
+          lineRefSource: m.lineRefSource || 'INHERIT',
+          tdsLedger: m.tdsLedger || '',
+          narrationTemplate: m.narrationTemplate || '',
+        };
+      }
+      setServiceProviderDraft(next);
+    },
+    [],
+  );
+
+  const applyExpenseTypeMappings = React.useCallback(
+    (
+      types: ExpenseType[],
+      mappings: TallyExpenseMappingsBundle['expenseTypeMappings'],
+    ) => {
+      const rows = buildExpenseTypeRows(types, mappings ?? []);
+      setExpenseTypeDraft(buildExpenseTypeDraft(rows, mappings ?? []));
+    },
+    [],
+  );
+
   const loadAll = React.useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [settingsRes, mappingsRes, mastersRes, suppliersRes, optionsRes] =
-        await Promise.allSettled([
-          tallyService.getSettings(),
-          tallyService.getMappings(),
-          tallyService.getCachedMasters(),
-          supplierService.list({
-            search: '',
-            status: 'all',
-            sortBy: 'supplierName',
-            sortDir: 'asc',
-            page: 1,
-            pageSize: 500,
-          }),
-          optionsService.listAll(),
-        ]);
+      const [
+        settingsRes,
+        mappingsRes,
+        mastersRes,
+        suppliersRes,
+        optionsRes,
+        expMappingsRes,
+        spRes,
+        etRes,
+      ] = await Promise.allSettled([
+        tallyService.getSettings(),
+        tallyService.getMappings(),
+        tallyService.getCachedMasters(),
+        supplierService.list({
+          search: '',
+          status: 'all',
+          sortBy: 'supplierName',
+          sortDir: 'asc',
+          page: 1,
+          pageSize: 500,
+        }),
+        optionsService.listAll(),
+        tallyService.getExpenseMappings(),
+        expenseService.listServiceProviders(''),
+        expenseService.listExpenseTypes(false),
+      ]);
 
       const firstRejected = [settingsRes, mappingsRes, mastersRes].find(
         (r): r is PromiseRejectedResult => r.status === 'rejected',
@@ -348,6 +329,13 @@ export function TallyMappingPage() {
           setWaitingForCompanySwitch(true);
         }
         throw firstRejected.reason;
+      }
+
+      if (
+        expMappingsRes.status === 'rejected' &&
+        isWaitingForCompanySwitchError(expMappingsRes.reason)
+      ) {
+        setWaitingForCompanySwitch(true);
       }
 
       if (settingsRes.status === 'fulfilled') {
@@ -380,17 +368,37 @@ export function TallyMappingPage() {
         if (apiCats.length > 0) {
           baseCategories = apiCats;
         }
+        const apiModes = (optionsRes.value?.shipment_modes ?? [])
+          .map((o) => (o.value || o.label || '').trim())
+          .filter(Boolean);
+        setShipmentModeChoices(apiModes);
       }
 
       if (mappingsRes.status === 'fulfilled') {
         applyMappingsBundle(mappingsRes.value, baseCategories);
       }
+
+      const loadedProviders = spRes.status === 'fulfilled' ? (spRes.value ?? []) : [];
+      const loadedExpenseTypes = etRes.status === 'fulfilled' ? (etRes.value ?? []) : [];
+      const loadedExpBundle: TallyExpenseMappingsBundle =
+        expMappingsRes.status === 'fulfilled' && expMappingsRes.value
+          ? {
+              serviceProviderMappings: expMappingsRes.value.serviceProviderMappings ?? [],
+              expenseTypeMappings: expMappingsRes.value.expenseTypeMappings ?? [],
+            }
+          : { serviceProviderMappings: [], expenseTypeMappings: [] };
+
+      setServiceProviders(loadedProviders);
+      setExpenseTypes(loadedExpenseTypes);
+      setSavedExpenseMappings(loadedExpBundle);
+      applyServiceProviderMappings(loadedProviders, loadedExpBundle.serviceProviderMappings);
+      applyExpenseTypeMappings(loadedExpenseTypes, loadedExpBundle.expenseTypeMappings);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [applyMappingsBundle]);
+  }, [applyExpenseTypeMappings, applyMappingsBundle, applyServiceProviderMappings]);
 
   React.useEffect(() => {
     void loadAll();
@@ -497,6 +505,73 @@ export function TallyMappingPage() {
     return false;
   }, [categories, categoryDraft, savedMappings.categoryMappings, supplierDraft, supplierRows]);
 
+  const serviceProviderRows = React.useMemo(
+    () =>
+      buildServiceProviderRows(
+        serviceProviders,
+        savedExpenseMappings.serviceProviderMappings ?? [],
+      ),
+    [savedExpenseMappings.serviceProviderMappings, serviceProviders],
+  );
+
+  const serviceProvidersDirty = React.useMemo(() => {
+    for (const row of serviceProviderRows) {
+      const d = serviceProviderDraft[row.serviceProviderId];
+      if (!d) continue;
+      if (d.tallyLedgerName.trim() !== row.savedLedger.trim()) return true;
+      if ((d.lineRefSource || 'INHERIT') !== (row.savedLineRefSource || 'INHERIT')) return true;
+      if (d.tdsLedger.trim() !== row.savedTdsLedger.trim()) return true;
+      if (d.narrationTemplate.trim() !== row.savedNarrationTemplate.trim()) return true;
+    }
+    return false;
+  }, [serviceProviderDraft, serviceProviderRows]);
+
+  const expenseTypeRows = React.useMemo(
+    () =>
+      buildExpenseTypeRows(
+        expenseTypes,
+        savedExpenseMappings.expenseTypeMappings ?? [],
+      ),
+    [expenseTypes, savedExpenseMappings.expenseTypeMappings],
+  );
+
+  const expenseTypesDirty = React.useMemo(() => {
+    const savedMap = new Map<string, { ledger: string; label: string }>();
+    for (const m of savedExpenseMappings.expenseTypeMappings ?? []) {
+      const key = `${m.expenseTypeId}::${normalizeName(m.shipmentMode)}`;
+      savedMap.set(key, {
+        ledger: (m.tallyExpenseLedger ?? '').trim(),
+        label: (m.narrationLabel ?? '').trim(),
+      });
+    }
+    const draftMap = new Map<string, { ledger: string; label: string }>();
+    for (const row of expenseTypeRows) {
+      const group = expenseTypeDraft[row.expenseTypeId];
+      if (!group) continue;
+      if (group.defaultLedger.trim() || group.defaultNarrationLabel.trim()) {
+        draftMap.set(`${row.expenseTypeId}::`, {
+          ledger: group.defaultLedger.trim(),
+          label: group.defaultNarrationLabel.trim(),
+        });
+      }
+      for (const ov of group.overrides) {
+        const key = `${row.expenseTypeId}::${normalizeName(ov.shipmentMode)}`;
+        if (draftMap.has(key)) return true;
+        draftMap.set(key, {
+          ledger: ov.tallyExpenseLedger.trim(),
+          label: ov.narrationLabel.trim(),
+        });
+      }
+    }
+    if (draftMap.size !== savedMap.size) return true;
+    for (const [k, dv] of draftMap.entries()) {
+      const sv = savedMap.get(k);
+      if (!sv) return true;
+      if (dv.ledger !== sv.ledger || dv.label !== sv.label) return true;
+    }
+    return false;
+  }, [expenseTypeDraft, expenseTypeRows, savedExpenseMappings.expenseTypeMappings]);
+
   const handleTestAndSync = async () => {
     if (!canEdit) return;
     setSyncingTally(true);
@@ -541,9 +616,10 @@ export function TallyMappingPage() {
       if (syncRes.syncedAt) {
         setLastSyncedAt(syncRes.syncedAt);
       }
-      const [masters, mappings] = await Promise.all([
+      const [masters, mappings, expMappings] = await Promise.all([
         tallyService.getCachedMasters(),
         tallyService.getMappings(),
+        tallyService.getExpenseMappings().catch(() => null),
       ]);
       setCachedMasters({
         ledgers: masters.ledgers ?? [],
@@ -551,6 +627,19 @@ export function TallyMappingPage() {
         lastSyncedAt: masters.lastSyncedAt ?? syncRes.syncedAt ?? '',
       });
       applyMappingsBundle(mappings, categories);
+      if (expMappings) {
+        const nextBundle: TallyExpenseMappingsBundle = {
+          serviceProviderMappings: expMappings.serviceProviderMappings ?? [],
+          expenseTypeMappings: expMappings.expenseTypeMappings ?? [],
+        };
+        setSavedExpenseMappings(nextBundle);
+        if (!serviceProvidersDirty) {
+          applyServiceProviderMappings(serviceProviders, nextBundle.serviceProviderMappings);
+        }
+        if (!expenseTypesDirty) {
+          applyExpenseTypeMappings(expenseTypes, nextBundle.expenseTypeMappings);
+        }
+      }
       toast.success(
         syncRes.message ||
           `Synced ${syncRes.ledgerCount} ledgers and ${syncRes.voucherTypeCount} voucher types.`,
@@ -708,6 +797,244 @@ export function TallyMappingPage() {
     }
   };
 
+  const handleAutoSuggestServiceProviders = () => {
+    if (!canEdit || cachedMasters.ledgers.length === 0) return;
+    const creditorLedgers = cachedMasters.ledgers.filter((l) =>
+      /creditor/i.test(l.parentGroup || ''),
+    );
+    const pool = creditorLedgers.length > 0 ? creditorLedgers : cachedMasters.ledgers;
+
+    let suggestedCount = 0;
+    const next = { ...serviceProviderDraft };
+    for (const row of serviceProviderRows) {
+      const current = next[row.serviceProviderId] ?? {
+        tallyLedgerName: '',
+        lineRefSource: 'INHERIT',
+        tdsLedger: '',
+        narrationTemplate: '',
+      };
+      if (current.tallyLedgerName.trim() !== '') continue;
+      const match = suggestLedgerMatch([row.name], pool);
+      if (match) {
+        next[row.serviceProviderId] = {
+          ...current,
+          tallyLedgerName: match,
+        };
+        suggestedCount += 1;
+      }
+    }
+
+    setServiceProviderDraft(next);
+    if (suggestedCount > 0) {
+      toast.info(
+        `Populated ${suggestedCount} draft creditor match${suggestedCount === 1 ? '' : 'es'}. Review and click Save Service Provider Mappings to persist.`,
+      );
+    } else {
+      toast.info('No new unmapped creditor matches found in synced Tally cache.');
+    }
+  };
+
+  const handleSaveServiceProviderMappings = async () => {
+    if (!canEdit) return;
+    setSavingServiceProviders(true);
+    try {
+      const payload = {
+        serviceProviderMappings: serviceProviderRows.map((row) => {
+          const d = serviceProviderDraft[row.serviceProviderId];
+          return {
+            serviceProviderId: row.serviceProviderId,
+            tallyLedgerName: (d?.tallyLedgerName ?? '').trim(),
+            lineRefSource: d?.lineRefSource || 'INHERIT',
+            tdsLedger: (d?.tdsLedger ?? '').trim(),
+            narrationTemplate: (d?.narrationTemplate ?? '').trim(),
+          };
+        }),
+        expenseTypeMappings: [],
+      };
+      const saved = await tallyService.saveExpenseMappings(payload);
+      const nextSpMappings = saved.serviceProviderMappings ?? [];
+      setSavedExpenseMappings((prev) => ({
+        ...prev,
+        serviceProviderMappings: nextSpMappings,
+      }));
+      applyServiceProviderMappings(serviceProviders, nextSpMappings);
+      toast.success('Service provider Tally mappings saved.');
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingServiceProviders(false);
+    }
+  };
+
+  const handleAutoSuggestExpenseTypes = () => {
+    if (!canEdit || cachedMasters.ledgers.length === 0) return;
+    const directExpenseLedgers = cachedMasters.ledgers.filter((l) =>
+      normalizeName(l.parentGroup).includes('direct expense'),
+    );
+    const anyExpenseLedgers = cachedMasters.ledgers.filter((l) =>
+      normalizeName(l.parentGroup).includes('expense'),
+    );
+    const primaryPool =
+      directExpenseLedgers.length > 0
+        ? directExpenseLedgers
+        : anyExpenseLedgers.length > 0
+          ? anyExpenseLedgers
+          : cachedMasters.ledgers;
+
+    const findExpenseMatch = (candidates: string[]) => {
+      const m = suggestLedgerMatch(candidates, primaryPool);
+      if (m) return m;
+      if (primaryPool === directExpenseLedgers && anyExpenseLedgers.length > 0) {
+        return suggestLedgerMatch(candidates, anyExpenseLedgers);
+      }
+      return '';
+    };
+
+    let suggestedCount = 0;
+    const next = { ...expenseTypeDraft };
+    for (const row of expenseTypeRows) {
+      const group = next[row.expenseTypeId] ?? {
+        defaultLedger: '',
+        defaultNarrationLabel: '',
+        overrides: [],
+      };
+      let defaultLedger = group.defaultLedger;
+      if (!defaultLedger.trim()) {
+        const match = findExpenseMatch([row.name]);
+        if (match) {
+          defaultLedger = match;
+          suggestedCount += 1;
+        }
+      }
+      const nextOverrides = group.overrides.map((ov) => {
+        if (ov.tallyExpenseLedger.trim() || !ov.shipmentMode.trim()) return ov;
+        const match = findExpenseMatch([
+          `${row.name}-${ov.shipmentMode}`,
+          `${row.name} ${ov.shipmentMode}`,
+          row.name,
+        ]);
+        if (match) {
+          suggestedCount += 1;
+          return { ...ov, tallyExpenseLedger: match };
+        }
+        return ov;
+      });
+      next[row.expenseTypeId] = {
+        ...group,
+        defaultLedger,
+        overrides: nextOverrides,
+      };
+    }
+
+    setExpenseTypeDraft(next);
+    if (suggestedCount > 0) {
+      toast.info(
+        `Populated ${suggestedCount} draft expense ledger match${suggestedCount === 1 ? '' : 'es'}. Review and click Save Expense Type Mappings to persist.`,
+      );
+    } else {
+      toast.info('No new unmapped Direct Expenses matches found in synced Tally cache.');
+    }
+  };
+
+  const handleSaveExpenseTypeMappings = async () => {
+    if (!canEdit) return;
+    const savedKeys = new Set(
+      (savedExpenseMappings.expenseTypeMappings ?? []).map(
+        (m) => `${m.expenseTypeId}::${normalizeName(m.shipmentMode)}`,
+      ),
+    );
+    const activeEntries: TallyExpenseTypeMappingInput[] = [];
+    const emittedKeys = new Set<string>();
+
+    for (const row of expenseTypeRows) {
+      const group = expenseTypeDraft[row.expenseTypeId];
+      if (!group) continue;
+      if (!group.defaultLedger.trim() && group.defaultNarrationLabel.trim()) {
+        toast.error(
+          `Select a Tally Expense Ledger for "${row.name}" before saving a narration label.`,
+        );
+        return;
+      }
+      if (group.defaultLedger.trim()) {
+        const key = `${row.expenseTypeId}::`;
+        emittedKeys.add(key);
+        activeEntries.push({
+          expenseTypeId: row.expenseTypeId,
+          shipmentMode: '',
+          tallyExpenseLedger: group.defaultLedger.trim(),
+          narrationLabel: group.defaultNarrationLabel.trim(),
+        });
+      }
+      for (const ov of group.overrides) {
+        const mode = ov.shipmentMode.trim();
+        if (!mode) {
+          toast.error(`Select a shipment mode for the override on "${row.name}", or remove it.`);
+          return;
+        }
+        const key = `${row.expenseTypeId}::${normalizeName(mode)}`;
+        if (emittedKeys.has(key)) {
+          toast.error(`Duplicate "${mode}" mode override on "${row.name}".`);
+          return;
+        }
+        const ledger = ov.tallyExpenseLedger.trim();
+        if (!ledger) {
+          if (!savedKeys.has(key)) {
+            toast.error(
+              `Select a Tally Expense Ledger for the "${mode}" override on "${row.name}", or remove the override row before saving.`,
+            );
+            return;
+          }
+          continue;
+        }
+        emittedKeys.add(key);
+        activeEntries.push({
+          expenseTypeId: row.expenseTypeId,
+          shipmentMode: mode,
+          tallyExpenseLedger: ledger,
+          narrationLabel: ov.narrationLabel.trim(),
+        });
+      }
+    }
+
+    // Emit explicit empty-ledger deletes for any previously saved mappings that were removed or cleared
+    for (const saved of savedExpenseMappings.expenseTypeMappings ?? []) {
+      const key = `${saved.expenseTypeId}::${normalizeName(saved.shipmentMode)}`;
+      if (!emittedKeys.has(key)) {
+        activeEntries.push({
+          expenseTypeId: saved.expenseTypeId,
+          shipmentMode: saved.shipmentMode,
+          tallyExpenseLedger: '',
+          narrationLabel: '',
+        });
+      }
+    }
+
+    setSavingExpenseTypes(true);
+    try {
+      const saved = await tallyService.saveExpenseMappings({
+        serviceProviderMappings: [],
+        expenseTypeMappings: activeEntries,
+      });
+      const nextEtMappings = saved.expenseTypeMappings ?? [];
+      setSavedExpenseMappings((prev) => ({
+        ...prev,
+        expenseTypeMappings: nextEtMappings,
+      }));
+      applyExpenseTypeMappings(expenseTypes, nextEtMappings);
+      toast.success('Expense type Tally mappings saved.');
+    } catch (err) {
+      if (isWaitingForCompanySwitchError(err)) {
+        setWaitingForCompanySwitch(true);
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingExpenseTypes(false);
+    }
+  };
+
   const showWaitingBanner =
     (isSwitching && pushInProgressDuringSwitch) || waitingForCompanySwitch;
 
@@ -768,6 +1095,8 @@ export function TallyMappingPage() {
       <Tabs defaultValue="mappings" className="space-y-4">
         <TabsList>
           <TabsTrigger value="mappings">Settings &amp; Mappings</TabsTrigger>
+          <TabsTrigger value="service-providers">Service Providers</TabsTrigger>
+          <TabsTrigger value="expense-types">Expense Types</TabsTrigger>
           <TabsTrigger value="audit-log">Push History / Audit Log</TabsTrigger>
         </TabsList>
 
@@ -1215,7 +1544,18 @@ export function TallyMappingPage() {
             </CardContent>
           </Card>
 
-          {/* Card 3: Supplier & Goods Category Mapping Tables */}
+          {/* Card 3: Expense Voucher Settings */}
+          <TallyExpenseSettingsCard
+            settingsForm={settingsForm}
+            setSettingsForm={setSettingsForm}
+            cachedMasters={cachedMasters}
+            ledgerOptions={ledgerOptions}
+            canEdit={canEdit}
+            savingSettings={savingSettings}
+            onSaveSettings={() => void handleSaveSettings()}
+          />
+
+          {/* Card 4: Supplier & Goods Category Mapping Tables */}
           <Card>
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -1405,6 +1745,36 @@ export function TallyMappingPage() {
               </div>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="service-providers">
+          <TallyServiceProvidersTab
+            rows={serviceProviderRows}
+            draft={serviceProviderDraft}
+            setDraft={setServiceProviderDraft}
+            cachedMasters={cachedMasters}
+            defaultTdsLedger={settingsForm.expenseTdsLedger}
+            canEdit={canEdit}
+            saving={savingServiceProviders}
+            dirty={serviceProvidersDirty}
+            onAutoSuggest={handleAutoSuggestServiceProviders}
+            onSave={() => void handleSaveServiceProviderMappings()}
+          />
+        </TabsContent>
+
+        <TabsContent value="expense-types">
+          <TallyExpenseTypesTab
+            rows={expenseTypeRows}
+            draft={expenseTypeDraft}
+            setDraft={setExpenseTypeDraft}
+            cachedMasters={cachedMasters}
+            shipmentModeChoices={shipmentModeChoices}
+            canEdit={canEdit}
+            saving={savingExpenseTypes}
+            dirty={expenseTypesDirty}
+            onAutoSuggest={handleAutoSuggestExpenseTypes}
+            onSave={() => void handleSaveExpenseTypeMappings()}
+          />
         </TabsContent>
 
         <TabsContent value="audit-log">
