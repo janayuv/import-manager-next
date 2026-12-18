@@ -2,6 +2,13 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.17.0] - 2026-12-18
+
+### Added
+- **Tally Prime By-Shipment Expense Selection, Batch Preview & Direct Push (`/tally-expenses`)**:
+  - **By Shipment View (`TallyShipmentExpensesPanel`, `TallyExpensesPage`)**: Added an `All Invoices` / `By Shipment` tab switcher (plus `?shipmentId=` deep-link support) with a searchable shipment selector (`SearchableCombobox`), full unfiltered visibility of all expense invoices linked to the selected shipment, per-row selection & push-scope controls (`Bill + CHA`, `Bill Only`, `CHA Only`), bulk-select legacy exclusion, and inline CHA group ordering warnings (`1 of N` → `N of N`).
+  - **Multi-Invoice Batch Preview & Direct Push (`TallyBatchExpensePreviewDialog`, `TallyExpenseVoucherEditor`)**: Extracted a shared voucher editor and added a split-pane batch preview dialog supporting **Apply Date to All** (enforcing `CHAVoucherDate >= BillVoucherDate`), client-side duplicate manual voucher number checks, sequential 5-point pre-flight safety checks, provisional CHA `RefType` locking for push-time `AUTO` re-resolution, live sequential push with confirmation dialog, `UNKNOWN`/`INCIDENT` stop + **Open Single Preview** recovery, **Stop after current**, `Retry Failed` scope recomputation, and Phase 1a sequential **Export Selected XMLs**.
+
 ## [2.16.0] - 2026-12-18
 
 ### Added
