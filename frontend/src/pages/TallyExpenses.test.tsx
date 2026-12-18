@@ -7,12 +7,15 @@ import { TallyExpensesPage } from '@/pages/TallyExpensesPage';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import {
+  baseSettings,
+  makeExpensePreviewsFixture,
+  queueFixtures,
+} from '@/pages/__fixtures__/tally-expense-fixtures';
+import {
   tallyService,
-  type TallyExpensePreviews,
   type TallyExpenseQueueRow,
   type TallyExpenseScanMatch,
   type TallySafetyReport,
-  type TallySettings,
 } from '@/services/tally-service';
 
 vi.mock('sonner', () => ({
@@ -78,594 +81,6 @@ vi.mock('@/services/tally-service', async (importOriginal) => {
     },
   };
 });
-
-const baseSettings: TallySettings = {
-  id: 1,
-  serverUrl: 'http://localhost:9000',
-  tallyCompanyName: 'INZI Controls - ICI',
-  tallyCompanyGuid: 'guid-ici-1',
-  tallyLockDate: '2026-03-31',
-  invoiceVoucherType: 'Purchase',
-  boeVoucherType: 'Import Purchases',
-  defaultPurchaseLedger: 'Raw Materials - Imported',
-  igstLedger: 'IGST Receivable (IMPORT)',
-  customsDutyLedger: 'Customs Duty Paid(Raw Matl)',
-  customsAdvanceLedger: 'Customs Duty Advance',
-  boeRefPrefix: '',
-  invoiceSupplierRefType: 'New Ref',
-  boeAdvanceRefType: 'New Ref',
-  readTimeoutSec: 10,
-  writeTimeoutSec: 15,
-  livePushEnabled: false,
-  requireDeliveryForPush: true,
-  expenseVoucherType: 'Expenses Journal',
-  expenseCgstLedger: 'CGST Receivable',
-  expenseSgstLedger: 'SGST Receivable',
-  expenseIgstLedger: 'IGST Receivable',
-  expenseTdsLedger: 'TDS - Contract',
-  expenseRoundOffLedger: 'Round Off',
-  expenseDefaultVoucherDate: 'TODAY',
-  expenseLineRefSource: 'AUTO',
-  expenseNarrationTemplate:
-    '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
-  expenseGoLiveDate: '2026-10-01',
-  lastSyncedAt: '2026-12-18T10:00:00Z',
-  updatedAt: '2026-12-18T10:00:00Z',
-  updatedBy: 'admin',
-};
-
-const queueFixtures: TallyExpenseQueueRow[] = [
-  {
-    expenseInvoiceId: 'EXP-DIRECT-1',
-    shipmentId: 'SHP-101',
-    shipmentInvoiceNo: 'ICKK-CHEN260827',
-    shipmentInvoiceDate: '2026-08-27',
-    shipmentMode: 'FCL',
-    beNumber: '4808561',
-    beDate: '2026-09-20',
-    supplierId: 'sup-1',
-    supplierName: 'Inzi Controls Korea',
-    supplierShortName: 'INZI KOREA',
-    serviceProviderId: 'sp-cu',
-    serviceProviderName: 'CU Global Logistics',
-    invoiceNo: '2026-27/TI00671',
-    invoiceDate: '2026-10-05',
-    currency: 'INR',
-    isPaidByClearingAgent: false,
-    clearingAgentId: '',
-    clearingAgentName: '',
-    chaReimburseInvoiceNo: '',
-    chaReimburseInvoiceDate: '',
-    chaGroupKey: '',
-    chaGroupIndex: 0,
-    chaGroupCount: 0,
-    baseAmountInr: 29110,
-    gstAmountInr: 5240,
-    tdsAmountInr: 582,
-    grossAmountInr: 34350,
-    netPayableInr: 33768,
-    isLegacy: false,
-    eligible: true,
-    needsMapping: false,
-    mappingIssues: [],
-    eligibilityBadge: 'Ready',
-    ineligibleReason: '',
-    billStatus: '',
-    billVoucherNumber: '',
-    billLogId: '',
-    chaStatus: '',
-    chaVoucherNumber: '',
-    chaLogId: '',
-    changedAfterPush: false,
-    billChangedAfterPush: false,
-    chaChangedAfterPush: false,
-    driftDiffs: [],
-  },
-  {
-    expenseInvoiceId: 'EXP-CHA-1',
-    shipmentId: 'SHP-102',
-    shipmentInvoiceNo: 'DEVP/INZI260730-01',
-    shipmentInvoiceDate: '2026-07-30',
-    shipmentMode: 'LCL',
-    beNumber: '5511223',
-    beDate: '2026-10-05',
-    supplierId: 'sup-1',
-    supplierName: 'Inzi Controls Korea',
-    supplierShortName: 'INZI KOREA',
-    serviceProviderId: 'sp-kailash',
-    serviceProviderName: 'Kailash CFS',
-    invoiceNo: 'KINVLCL262715765',
-    invoiceDate: '2026-10-09',
-    currency: 'INR',
-    isPaidByClearingAgent: true,
-    clearingAgentId: 'sp-manthra',
-    clearingAgentName: 'MANTHRA SHIPPING',
-    chaReimburseInvoiceNo: '377A',
-    chaReimburseInvoiceDate: '2026-10-14',
-    chaGroupKey: 'sp-manthra:377A',
-    chaGroupIndex: 1,
-    chaGroupCount: 2,
-    baseAmountInr: 43800,
-    gstAmountInr: 7884,
-    tdsAmountInr: 876,
-    grossAmountInr: 51684,
-    netPayableInr: 50808,
-    isLegacy: false,
-    eligible: true,
-    needsMapping: false,
-    mappingIssues: [],
-    eligibilityBadge: 'Ready',
-    ineligibleReason: '',
-    billStatus: '',
-    billVoucherNumber: '',
-    billLogId: '',
-    chaStatus: '',
-    chaVoucherNumber: '',
-    chaLogId: '',
-    changedAfterPush: false,
-    billChangedAfterPush: false,
-    chaChangedAfterPush: false,
-    driftDiffs: [],
-  },
-  {
-    expenseInvoiceId: 'EXP-CHA-2',
-    shipmentId: 'SHP-102',
-    shipmentInvoiceNo: 'DEVP/INZI260730-01',
-    shipmentInvoiceDate: '2026-07-30',
-    shipmentMode: 'LCL',
-    beNumber: '5511223',
-    beDate: '2026-10-05',
-    supplierId: 'sup-1',
-    supplierName: 'Inzi Controls Korea',
-    supplierShortName: 'INZI KOREA',
-    serviceProviderId: 'sp-total',
-    serviceProviderName: 'Total Transport',
-    invoiceNo: 'MAAGILI260900290',
-    invoiceDate: '2026-10-12',
-    currency: 'INR',
-    isPaidByClearingAgent: true,
-    clearingAgentId: 'sp-manthra',
-    clearingAgentName: 'MANTHRA SHIPPING',
-    chaReimburseInvoiceNo: '377A',
-    chaReimburseInvoiceDate: '2026-10-14',
-    chaGroupKey: 'sp-manthra:377A',
-    chaGroupIndex: 2,
-    chaGroupCount: 2,
-    baseAmountInr: 16827,
-    gstAmountInr: 3028,
-    tdsAmountInr: 337,
-    grossAmountInr: 19855,
-    netPayableInr: 19518,
-    isLegacy: false,
-    eligible: true,
-    needsMapping: false,
-    mappingIssues: [],
-    eligibilityBadge: 'Ready',
-    ineligibleReason: '',
-    billStatus: 'PUSHED',
-    billVoucherNumber: '232',
-    billLogId: 'log-cha2-bill',
-    chaStatus: 'FAILED',
-    chaVoucherNumber: '',
-    chaLogId: 'log-cha2-cha',
-    changedAfterPush: false,
-    billChangedAfterPush: false,
-    chaChangedAfterPush: false,
-    driftDiffs: [],
-  },
-  {
-    expenseInvoiceId: 'EXP-MAP-3',
-    shipmentId: 'SHP-103',
-    shipmentInvoiceNo: 'AIR-9910',
-    shipmentInvoiceDate: '2026-11-01',
-    shipmentMode: 'Air',
-    beNumber: '',
-    beDate: '',
-    supplierId: 'sup-1',
-    supplierName: 'BS Technics',
-    supplierShortName: 'BS TECH',
-    serviceProviderId: 'sp-unmapped',
-    serviceProviderName: 'Unmapped Air Forwarder',
-    invoiceNo: 'UNMAP-003',
-    invoiceDate: '2026-11-05',
-    currency: 'INR',
-    isPaidByClearingAgent: false,
-    clearingAgentId: '',
-    clearingAgentName: '',
-    chaReimburseInvoiceNo: '',
-    chaReimburseInvoiceDate: '',
-    chaGroupKey: '',
-    chaGroupIndex: 0,
-    chaGroupCount: 0,
-    baseAmountInr: 12000,
-    gstAmountInr: 2160,
-    tdsAmountInr: 240,
-    grossAmountInr: 14160,
-    netPayableInr: 13920,
-    isLegacy: false,
-    eligible: true,
-    needsMapping: true,
-    mappingIssues: ['Service provider ledger not mapped'],
-    eligibilityBadge: 'Needs Mapping',
-    ineligibleReason: '',
-    billStatus: '',
-    billVoucherNumber: '',
-    billLogId: '',
-    chaStatus: '',
-    chaVoucherNumber: '',
-    chaLogId: '',
-    changedAfterPush: false,
-    billChangedAfterPush: false,
-    chaChangedAfterPush: false,
-    driftDiffs: [],
-  },
-  {
-    expenseInvoiceId: 'EXP-LEGACY-4',
-    shipmentId: 'SHP-104',
-    shipmentInvoiceNo: 'OLD-SHP-01',
-    shipmentInvoiceDate: '2026-08-10',
-    shipmentMode: 'FCL',
-    beNumber: '1122334',
-    beDate: '2026-08-15',
-    supplierId: 'sup-1',
-    supplierName: 'Inzi Controls Korea',
-    supplierShortName: 'INZI KOREA',
-    serviceProviderId: 'sp-cu',
-    serviceProviderName: 'CU Global Logistics',
-    invoiceNo: 'LEGACY-INV-004',
-    invoiceDate: '2026-09-15',
-    currency: 'INR',
-    isPaidByClearingAgent: false,
-    clearingAgentId: '',
-    clearingAgentName: '',
-    chaReimburseInvoiceNo: '',
-    chaReimburseInvoiceDate: '',
-    chaGroupKey: '',
-    chaGroupIndex: 0,
-    chaGroupCount: 0,
-    baseAmountInr: 10000,
-    gstAmountInr: 1800,
-    tdsAmountInr: 200,
-    grossAmountInr: 11800,
-    netPayableInr: 11600,
-    isLegacy: true,
-    eligible: true,
-    needsMapping: false,
-    mappingIssues: [],
-    eligibilityBadge: 'Ready',
-    ineligibleReason: '',
-    billStatus: '',
-    billVoucherNumber: '',
-    billLogId: '',
-    chaStatus: '',
-    chaVoucherNumber: '',
-    chaLogId: '',
-    changedAfterPush: false,
-    billChangedAfterPush: false,
-    chaChangedAfterPush: false,
-    driftDiffs: [],
-  },
-  {
-    expenseInvoiceId: 'EXP-FIN-5',
-    shipmentId: 'SHP-105',
-    shipmentInvoiceNo: 'FIN-SHP-05',
-    shipmentInvoiceDate: '2026-10-20',
-    shipmentMode: 'LCL',
-    beNumber: '9988776',
-    beDate: '2026-10-25',
-    supplierId: 'sup-1',
-    supplierName: 'Inzi Controls Korea',
-    supplierShortName: 'INZI KOREA',
-    serviceProviderId: 'sp-fb',
-    serviceProviderName: 'Freightbridge Logistics',
-    invoiceNo: 'FIN-INV-005',
-    invoiceDate: '2026-10-28',
-    currency: 'INR',
-    isPaidByClearingAgent: false,
-    clearingAgentId: '',
-    clearingAgentName: '',
-    chaReimburseInvoiceNo: '',
-    chaReimburseInvoiceDate: '',
-    chaGroupKey: '',
-    chaGroupIndex: 0,
-    chaGroupCount: 0,
-    baseAmountInr: 27829,
-    gstAmountInr: 5010,
-    tdsAmountInr: 557,
-    grossAmountInr: 32839,
-    netPayableInr: 32282,
-    isLegacy: false,
-    eligible: true,
-    needsMapping: false,
-    mappingIssues: [],
-    eligibilityBadge: 'Ready',
-    ineligibleReason: '',
-    billStatus: 'MANUAL_DONE',
-    billVoucherNumber: '90',
-    billLogId: 'log-fin-5',
-    chaStatus: '',
-    chaVoucherNumber: '',
-    chaLogId: '',
-    changedAfterPush: true,
-    billChangedAfterPush: true,
-    chaChangedAfterPush: false,
-    driftDiffs: [
-      {
-        entryKind: 'EXPENSE_BILL',
-        field: 'baseAmountPaise',
-        pushedValue: '2700000',
-        currentValue: '2782900',
-      },
-    ],
-  },
-];
-
-function makeExpensePreviewsFixture(
-  overrides: Partial<TallyExpensePreviews> = {},
-): TallyExpensePreviews {
-  return {
-    expenseInvoiceId: 'EXP-CHA-1',
-    shipmentId: 'SHP-102',
-    isPaidByClearingAgent: true,
-    eligible: true,
-    ineligibleReason: '',
-    needsMapping: false,
-    mappingIssues: [],
-    partyRefAutoReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
-    chaRefAutoReason: '377A/14.10.26 already exists in Tally (₹51,684 Cr pending) -> Agst Ref',
-    bill: {
-      entryKind: 'EXPENSE_BILL',
-      shipmentId: 'SHP-102',
-      expenseInvoiceId: 'EXP-CHA-1',
-      boeId: 'boe-102',
-      boeCalcId: '',
-      voucherType: 'Expenses Journal',
-      numberingMethod: 'Automatic (Manual Override)',
-      voucherNumber: '',
-      voucherDate: '2026-10-16',
-      referenceDateNormalized: '2026-10-16',
-      missingDeliveryDate: false,
-      primaryRefNo: 'DEVP/INZI260730-01/30.07.26',
-      boeRefNo: '5511223/05.10.26',
-      refType: 'New Ref',
-      autoRefReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
-      partyLedgerName: 'Kailash CFS',
-      invoiceNumber: 'KINVLCL262715765',
-      invoiceDateNormalized: '2026-10-09',
-      beNumber: '5511223',
-      beDateNormalized: '2026-10-05',
-      portCode: 'INMAA1',
-      totalAmountInr: 51684,
-      totalDrInr: 51684,
-      totalCrInr: 51684,
-      narration:
-        'Warehouse Charges for INZI KOREA INVOICE NO DEVP/INZI260730-01/30.07.26 BOE No 5511223/05.10.26 and TDS deducted @ 2% on Rs 43800 Rs 876',
-      remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-BILL',
-      sourceHash: 'hash-exp-bill-1',
-      sourceInputs: {
-        invoiceAmountInr: 0,
-        igstInr: 0,
-        customsDutyPaidInr: 0,
-        grandTotalInr: 0,
-        invoiceNumber: '',
-        normalizedInvoiceDate: '',
-        beNumber: '',
-        normalizedBeDate: '',
-        boeCalcId: '',
-      },
-      lines: [
-        {
-          ledger: 'Warehouse Charges-LCL',
-          refNo: 'DEVP/INZI260730-01/30.07.26',
-          refType: 'New Ref',
-          purpose: 'NEW',
-          drCr: 'Dr',
-          amountInr: 43800,
-          amountLabel: '43800',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: false,
-          billAllocations: [
-            {
-              refNo: 'DEVP/INZI260730-01/30.07.26',
-              refType: 'New Ref',
-              purpose: 'NEW',
-              drCr: 'Dr',
-              amountInr: 43800,
-            },
-          ],
-        },
-        {
-          ledger: 'CGST Receivable',
-          refNo: 'KINVLCL262715765/09.10.26',
-          refType: 'New Ref',
-          purpose: 'NEW',
-          drCr: 'Dr',
-          amountInr: 3942,
-          amountLabel: '3942',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: false,
-          billAllocations: [
-            {
-              refNo: 'KINVLCL262715765/09.10.26',
-              refType: 'New Ref',
-              purpose: 'NEW',
-              drCr: 'Dr',
-              amountInr: 3942,
-            },
-          ],
-        },
-        {
-          ledger: 'SGST Receivable',
-          refNo: 'KINVLCL262715765/09.10.26',
-          refType: 'New Ref',
-          purpose: 'NEW',
-          drCr: 'Dr',
-          amountInr: 3942,
-          amountLabel: '3942',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: false,
-          billAllocations: [
-            {
-              refNo: 'KINVLCL262715765/09.10.26',
-              refType: 'New Ref',
-              purpose: 'NEW',
-              drCr: 'Dr',
-              amountInr: 3942,
-            },
-          ],
-        },
-        {
-          ledger: 'TDS - Contract',
-          refNo: '',
-          refType: '',
-          purpose: '',
-          drCr: 'Cr',
-          amountInr: 876,
-          amountLabel: '876',
-          omittedInXml: false,
-          isBillwiseOn: false,
-          isPartyLedger: false,
-        },
-        {
-          ledger: 'Kailash CFS',
-          refNo: 'KINVLCL262715765/09.10.26',
-          refType: 'New Ref',
-          purpose: 'NEW',
-          drCr: 'Cr',
-          amountInr: 50808,
-          amountLabel: '50808',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: true,
-          billAllocations: [
-            {
-              refNo: 'KINVLCL262715765/09.10.26',
-              refType: 'New Ref',
-              purpose: 'NEW',
-              drCr: 'Cr',
-              amountInr: 51684,
-            },
-            {
-              refNo: 'KINVLCL262715765/09.10.26/TDS',
-              refType: 'New Ref',
-              purpose: 'NEW',
-              drCr: 'Dr',
-              amountInr: 876,
-            },
-          ],
-        },
-      ],
-      warnings: [],
-    },
-    cha: {
-      entryKind: 'EXPENSE_CHA_REIMB',
-      shipmentId: 'SHP-102',
-      expenseInvoiceId: 'EXP-CHA-1',
-      boeId: 'boe-102',
-      boeCalcId: '',
-      voucherType: 'Expenses Journal',
-      numberingMethod: 'Automatic (Manual Override)',
-      voucherNumber: '',
-      voucherDate: '2026-10-16',
-      referenceDateNormalized: '2026-10-16',
-      missingDeliveryDate: false,
-      primaryRefNo: 'KINVLCL262715765/09.10.26/TDS',
-      boeRefNo: '5511223/05.10.26',
-      refType: 'Agst Ref',
-      autoRefReason: '377A/14.10.26 already exists in Tally (₹51,684 Cr pending) -> Agst Ref',
-      partyLedgerName: 'MANTHRA SHIPPING',
-      invoiceNumber: 'KINVLCL262715765',
-      invoiceDateNormalized: '2026-10-09',
-      beNumber: '5511223',
-      beDateNormalized: '2026-10-05',
-      portCode: 'INMAA1',
-      totalAmountInr: 50808,
-      totalDrInr: 50808,
-      totalCrInr: 50808,
-      narration:
-        'Warehouse Charges for INZI KOREA INVOICE NO DEVP/INZI260730-01/30.07.26 BOE No 5511223/05.10.26 and TDS deducted @ 2% on Rs 43800 Rs 876',
-      remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-CHA',
-      sourceHash: 'hash-exp-bill-1',
-      sourceInputs: {
-        invoiceAmountInr: 0,
-        igstInr: 0,
-        customsDutyPaidInr: 0,
-        grandTotalInr: 0,
-        invoiceNumber: '',
-        normalizedInvoiceDate: '',
-        beNumber: '',
-        normalizedBeDate: '',
-        boeCalcId: '',
-      },
-      lines: [
-        {
-          ledger: 'Kailash CFS',
-          refNo: 'KINVLCL262715765/09.10.26',
-          refType: 'Agst Ref',
-          purpose: 'SETTLE',
-          drCr: 'Dr',
-          amountInr: 50808,
-          amountLabel: '50808',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: false,
-          billAllocations: [
-            {
-              refNo: 'KINVLCL262715765/09.10.26',
-              refType: 'Agst Ref',
-              purpose: 'SETTLE',
-              drCr: 'Dr',
-              amountInr: 51684,
-            },
-            {
-              refNo: 'KINVLCL262715765/09.10.26/TDS',
-              refType: 'Agst Ref',
-              purpose: 'SETTLE',
-              drCr: 'Cr',
-              amountInr: 876,
-            },
-          ],
-        },
-        {
-          ledger: 'MANTHRA SHIPPING',
-          refNo: '377A/14.10.26',
-          refType: 'Agst Ref',
-          purpose: 'ADD',
-          drCr: 'Cr',
-          amountInr: 50808,
-          amountLabel: '50808',
-          omittedInXml: false,
-          isBillwiseOn: true,
-          isPartyLedger: true,
-          billAllocations: [
-            {
-              refNo: '377A/14.10.26',
-              refType: 'Agst Ref',
-              purpose: 'ADD',
-              drCr: 'Cr',
-              amountInr: 51684,
-            },
-            {
-              refNo: '377A/14.10.26/TDS',
-              refType: 'Agst Ref',
-              purpose: 'ADD',
-              drCr: 'Dr',
-              amountInr: 876,
-            },
-          ],
-        },
-      ],
-      warnings: [],
-    },
-    billError: '',
-    chaError: '',
-    logs: [],
-    ...overrides,
-  };
-}
 
 function passingSafetyReport(entryKind = 'EXPENSE_BILL', livePushEnabled = true): TallySafetyReport {
   return {
@@ -1714,5 +1129,135 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
         'Deleted altered voucher in Tally',
       );
     });
+  });
+
+  it('defaults to All Invoices tab on /tally-expenses', async () => {
+    renderTallyExpenses();
+
+    expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
+
+    const allTab = screen.getByRole('tab', { name: /^All Invoices$/i });
+    const byShipmentTab = screen.getByRole('tab', { name: /^By Shipment$/i });
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(byShipmentTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByLabelText(/Search expense vouchers/i)).toBeInTheDocument();
+  });
+
+  it('supports By Shipment selection, batch preview, safety check, live push, and reloads queue', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    vi.mocked(tallyService.pushBothExpenseVouchers).mockResolvedValue({
+      bill: {
+        logId: 'log-bill-batch-1',
+        entryKind: 'EXPENSE_BILL',
+        status: 'PUSHED',
+        adopted: false,
+        remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-BILL',
+        tallyMasterId: 'MID-230',
+        tallyVoucherNumber: '230',
+        alteredCount: 0,
+        message: 'Pushed EXPENSE_BILL (#230)',
+        safetyReport: passingSafetyReport('EXPENSE_BILL', true),
+      },
+      cha: {
+        logId: 'log-cha-batch-1',
+        entryKind: 'EXPENSE_CHA_REIMB',
+        status: 'PUSHED',
+        adopted: false,
+        remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-CHA',
+        tallyMasterId: 'MID-231',
+        tallyVoucherNumber: '231',
+        alteredCount: 0,
+        message: 'Pushed EXPENSE_CHA_REIMB (#231)',
+        safetyReport: passingSafetyReport('EXPENSE_CHA_REIMB', true),
+      },
+      allSucceeded: true,
+      summary: 'Bill: PUSHED; CHA: PUSHED',
+    });
+
+    renderTallyExpenses();
+    expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
+    expect(tallyService.listEligibleExpenseInvoices).toHaveBeenCalledTimes(1);
+
+    const byShipmentTab = screen.getByRole('tab', { name: /^By Shipment$/i });
+    fireEvent.mouseDown(byShipmentTab, { button: 0 });
+    fireEvent.click(byShipmentTab);
+
+    expect(screen.queryByLabelText(/Search expense vouchers/i)).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: /DEVP\/INZI260730-01/i }));
+
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select KINVLCL262715765' });
+    fireEvent.click(checkbox);
+
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Push Selected/i }));
+
+    const batchDialog = await screen.findByRole('dialog');
+    expect(within(batchDialog).getByText('Batch Expense Voucher Preview')).toBeInTheDocument();
+
+    const safetyBtn = await within(batchDialog).findByRole('button', {
+      name: /Run Safety Checks \(All\)/i,
+    });
+    await waitFor(() => {
+      expect(safetyBtn).not.toBeDisabled();
+    });
+    fireEvent.click(safetyBtn);
+
+    const pushBtn = within(batchDialog).getByRole('button', { name: /^Push to Tally$/i });
+    await waitFor(() => {
+      expect(pushBtn).not.toBeDisabled();
+    });
+    fireEvent.click(pushBtn);
+
+    const confirmDialog = await screen.findByRole('dialog', {
+      name: /Confirm Batch Tally Push/i,
+    });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /^Push$/i }));
+
+    await waitFor(() => {
+      expect(tallyService.pushBothExpenseVouchers).toHaveBeenCalledWith(
+        expect.objectContaining({ expenseInvoiceId: 'EXP-CHA-1', entryKind: 'EXPENSE_BILL' }),
+        expect.objectContaining({ expenseInvoiceId: 'EXP-CHA-1', entryKind: 'EXPENSE_CHA_REIMB' }),
+      );
+    });
+    await waitFor(() => {
+      expect(tallyService.listEligibleExpenseInvoices).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('opens By Shipment with SHP-102 selected when ?shipmentId=SHP-102 is present', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-102');
+
+    expect(await screen.findByText('KINVLCL262715765')).toBeInTheDocument();
+    expect(screen.getByText('MAAGILI260900290')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^By Shipment$/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.queryByLabelText(/Search expense vouchers/i)).not.toBeInTheDocument();
+  });
+
+  it('ignores Hide finished filter in By Shipment so ?shipmentId=SHP-105 still lists EXP-FIN-5', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-105');
+
+    expect(await screen.findByText('FIN-INV-005')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select FIN-INV-005' })).toBeDisabled();
+  });
+
+  it('opens single preview dialog and stays on All Invoices when both ?shipmentId and ?expenseInvoiceId are present', async () => {
+    renderTallyExpenses('/tally-expenses?shipmentId=SHP-102&expenseInvoiceId=EXP-CHA-1');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('tab', { name: /1\. Expense Bill/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^All Invoices$/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('tab', { name: /^By Shipment$/i })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
   });
 });
