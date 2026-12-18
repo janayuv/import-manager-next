@@ -143,13 +143,12 @@ func EvaluateExpenseEligibility(inv models.ExpenseInvoice, chaDateValid bool) (b
 	if inv.IsPaidByClearingAgent {
 		if strings.TrimSpace(inv.ClearingAgentID) == "" ||
 			strings.TrimSpace(inv.CHAReimburseInvoiceNo) == "" ||
+			strings.TrimSpace(inv.CHAReimburseInvoiceDate) == "" ||
 			!chaDateValid {
 			return false, "Missing CHA Reimburse Info"
 		}
-		if strings.TrimSpace(inv.CHAReimburseInvoiceDate) != "" {
-			if chaNorm, chaErr := validation.NormalizeDate(inv.CHAReimburseInvoiceDate); chaErr != nil || chaNorm == "" {
-				return false, "Missing CHA Reimburse Info"
-			}
+		if chaNorm, chaErr := validation.NormalizeDate(inv.CHAReimburseInvoiceDate); chaErr != nil || chaNorm == "" {
+			return false, "Missing CHA Reimburse Info"
 		}
 	}
 	return true, "Ready"

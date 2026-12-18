@@ -847,6 +847,20 @@ export function TallyMappingPage() {
 
   const handleSaveServiceProviderMappings = async () => {
     if (!canEdit || !expenseMappingsLoaded) return;
+    for (const row of serviceProviderRows) {
+      const d = serviceProviderDraft[row.serviceProviderId];
+      if (!d) continue;
+      const ledger = (d.tallyLedgerName ?? '').trim();
+      const lineRefSource = d.lineRefSource || 'INHERIT';
+      const tdsLedger = (d.tdsLedger ?? '').trim();
+      const narrationTemplate = (d.narrationTemplate ?? '').trim();
+      if (!ledger && (lineRefSource !== 'INHERIT' || tdsLedger !== '' || narrationTemplate !== '')) {
+        toast.error(
+          `Select a Tally Ledger for "${row.name}" before saving per-provider overrides.`,
+        );
+        return;
+      }
+    }
     setSavingServiceProviders(true);
     try {
       const payload = {

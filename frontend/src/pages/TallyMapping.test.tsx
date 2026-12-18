@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
 import { TallyMappingPage } from '@/pages/TallyMappingPage';
 import { tallyService } from '@/services/tally-service';
@@ -1946,5 +1947,56 @@ describe('TallyMappingPage', () => {
     expect(
       await screen.findByRole('button', { name: /Save Expense Type Mappings/i }),
     ).toBeDisabled();
+  });
+
+  it('blocks saving Service Provider overrides without a Tally Ledger and surfaces toast.error', async () => {
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'sp-1',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33AAACM1234A1Z5',
+        state: 'Tamil Nadu',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    renderPage();
+
+    const spTab = await screen.findByRole('tab', { name: /Service Providers/i });
+    fireEvent.mouseDown(spTab, { button: 0 });
+    fireEvent.click(spTab);
+
+    const manthraRow = (
+      await screen.findByRole('combobox', { name: /Tally ledger for MANTHRA SHIPPING/i })
+    ).closest('tr')!;
+
+    // Set Line Ref Source override without selecting a Tally Ledger
+    const refSelect = within(manthraRow).getByRole('combobox', {
+      name: /Line ref source for MANTHRA SHIPPING/i,
+    });
+    fireEvent.keyDown(refSelect, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Vendor Invoice/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Service Provider Mappings/i }));
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('MANTHRA SHIPPING'));
+    expect(tallyService.saveExpenseMappings).not.toHaveBeenCalled();
+
+    // Reset Line Ref Source back to Inherit, then set Narration override without Tally Ledger
+    vi.mocked(toast.error).mockClear();
+    fireEvent.keyDown(refSelect, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Inherit/i }));
+    fireEvent.change(
+      within(manthraRow).getByLabelText(/Narration template override for MANTHRA SHIPPING/i),
+      { target: { value: 'Custom {ExpenseLabel}' } },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Service Provider Mappings/i }));
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('MANTHRA SHIPPING'));
+    expect(tallyService.saveExpenseMappings).not.toHaveBeenCalled();
   });
 });

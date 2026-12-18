@@ -2341,17 +2341,12 @@ type expenseQueueRecord struct {
 }
 
 func loadExpenseInvoiceQueueRecords(db *sql.DB, ids []string, search string) ([]expenseQueueRecord, error) {
-	where := []string{"ei.deleted_at IS NULL"}
-	var args []any
+	baseWhere := []string{"ei.deleted_at IS NULL"}
+	var baseArgs []any
 
-	if len(ids) > 0 {
-		placeholders, idArgs := inPlaceholders(ids)
-		where = append(where, fmt.Sprintf("ei.id IN (%s)", placeholders))
-		args = append(args, idArgs...)
-	}
 	if q := strings.TrimSpace(search); q != "" {
 		like := "%" + q + "%"
-		where = append(where, `(
+		baseWhere = append(baseWhere, `(
 			ei.id LIKE ? OR
 			ei.invoice_no LIKE ? OR
 			COALESCE(sp.name, '') LIKE ? OR
@@ -2362,10 +2357,39 @@ func loadExpenseInvoiceQueueRecords(db *sql.DB, ids []string, search string) ([]
 			COALESCE(sup.short_name, '') LIKE ? OR
 			COALESCE(bd.be_number, '') LIKE ?
 		)`)
-		args = append(args, like, like, like, like, like, like, like, like, like)
+		baseArgs = append(baseArgs, like, like, like, like, like, like, like, like, like)
 	}
 
-	query := fmt.Sprintf(`
+	var idChunks [][]string
+	if len(ids) == 0 {
+		idChunks = [][]string{nil}
+	} else {
+		seenID := make(map[string]struct{}, len(ids))
+		uniqueIDs := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if _, ok := seenID[id]; ok {
+				continue
+			}
+			seenID[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
+		}
+		for start := 0; start < len(uniqueIDs); start += batchQueryChunkSize {
+			end := min(start+batchQueryChunkSize, len(uniqueIDs))
+			idChunks = append(idChunks, uniqueIDs[start:end])
+		}
+	}
+
+	var out []expenseQueueRecord
+	for _, chunk := range idChunks {
+		where := append([]string(nil), baseWhere...)
+		args := append([]any(nil), baseArgs...)
+		if len(chunk) > 0 {
+			placeholders, idArgs := inPlaceholders(chunk)
+			where = append(where, fmt.Sprintf("ei.id IN (%s)", placeholders))
+			args = append(args, idArgs...)
+		}
+
+		query := fmt.Sprintf(`
 		SELECT ei.id, ei.shipment_id, COALESCE(sh.invoice_number, ''), COALESCE(sh.invoice_date, ''),
 		       COALESCE(sh.shipment_mode, ''), COALESCE(sh.supplier_id, ''),
 		       COALESCE(sup.supplier_name, ''), COALESCE(sup.short_name, ''),
@@ -2392,56 +2416,71 @@ func loadExpenseInvoiceQueueRecords(db *sql.DB, ids []string, search string) ([]
 		WHERE %s
 		ORDER BY ei.invoice_date DESC, ei.created_at DESC, ei.id DESC`, strings.Join(where, " AND "))
 
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query tally expense queue: %w", err)
-	}
-	defer rows.Close()
-
-	var out []expenseQueueRecord
-	loadedIDs := make([]string, 0)
-	for rows.Next() {
-		var rec expenseQueueRecord
-		var isPaidByCA int
-		var boeID, boeNo, boeDate, boeLoc string
-		if scanErr := rows.Scan(
-			&rec.Invoice.ID, &rec.Invoice.ShipmentID, &rec.Shipment.InvoiceNumber, &rec.Shipment.InvoiceDate,
-			&rec.Shipment.ShipmentMode, &rec.Supplier.ID,
-			&rec.Supplier.SupplierName, &rec.Supplier.ShortName,
-			&rec.Invoice.ServiceProviderID, &rec.Invoice.ServiceProviderName,
-			&rec.Invoice.InvoiceNo, &rec.Invoice.InvoiceDate, &rec.Invoice.Currency,
-			&isPaidByCA,
-			&rec.Invoice.ClearingAgentID, &rec.Invoice.ClearingAgentName,
-			&rec.Invoice.CHAReimburseInvoiceNo, &rec.Invoice.CHAReimburseInvoiceDate,
-			&rec.Invoice.TotalAmountPaise, &rec.Invoice.TotalCGSTPaise, &rec.Invoice.TotalSGSTPaise,
-			&rec.Invoice.TotalIGSTPaise, &rec.Invoice.TotalTDSPaise, &rec.Invoice.RoundOffPaise,
-			&rec.Invoice.NetAmountPaise, &rec.Invoice.Remarks, &rec.Invoice.CreatedAt, &rec.Invoice.UpdatedAt,
-			&boeID, &boeNo, &boeDate, &boeLoc,
-		); scanErr != nil {
-			return nil, fmt.Errorf("scan tally expense queue row: %w", scanErr)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query tally expense queue: %w", err)
 		}
-		rec.Invoice.IsPaidByClearingAgent = isPaidByCA == 1
-		rec.Invoice.ShipmentInvoiceNo = rec.Shipment.InvoiceNumber
-		rec.Shipment.ID = rec.Invoice.ShipmentID
-		rec.Shipment.SupplierID = rec.Supplier.ID
-		rec.Shipment.SupplierName = rec.Supplier.SupplierName
-		if boeID != "" {
-			rec.BOE = &models.BOEDetail{
-				ID:       boeID,
-				BENumber: boeNo,
-				BEDate:   boeDate,
-				Location: boeLoc,
+		for rows.Next() {
+			var rec expenseQueueRecord
+			var isPaidByCA int
+			var boeID, boeNo, boeDate, boeLoc string
+			if scanErr := rows.Scan(
+				&rec.Invoice.ID, &rec.Invoice.ShipmentID, &rec.Shipment.InvoiceNumber, &rec.Shipment.InvoiceDate,
+				&rec.Shipment.ShipmentMode, &rec.Supplier.ID,
+				&rec.Supplier.SupplierName, &rec.Supplier.ShortName,
+				&rec.Invoice.ServiceProviderID, &rec.Invoice.ServiceProviderName,
+				&rec.Invoice.InvoiceNo, &rec.Invoice.InvoiceDate, &rec.Invoice.Currency,
+				&isPaidByCA,
+				&rec.Invoice.ClearingAgentID, &rec.Invoice.ClearingAgentName,
+				&rec.Invoice.CHAReimburseInvoiceNo, &rec.Invoice.CHAReimburseInvoiceDate,
+				&rec.Invoice.TotalAmountPaise, &rec.Invoice.TotalCGSTPaise, &rec.Invoice.TotalSGSTPaise,
+				&rec.Invoice.TotalIGSTPaise, &rec.Invoice.TotalTDSPaise, &rec.Invoice.RoundOffPaise,
+				&rec.Invoice.NetAmountPaise, &rec.Invoice.Remarks, &rec.Invoice.CreatedAt, &rec.Invoice.UpdatedAt,
+				&boeID, &boeNo, &boeDate, &boeLoc,
+			); scanErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan tally expense queue row: %w", scanErr)
 			}
+			rec.Invoice.IsPaidByClearingAgent = isPaidByCA == 1
+			rec.Invoice.ShipmentInvoiceNo = rec.Shipment.InvoiceNumber
+			rec.Shipment.ID = rec.Invoice.ShipmentID
+			rec.Shipment.SupplierID = rec.Supplier.ID
+			rec.Shipment.SupplierName = rec.Supplier.SupplierName
+			if boeID != "" {
+				rec.BOE = &models.BOEDetail{
+					ID:       boeID,
+					BENumber: boeNo,
+					BEDate:   boeDate,
+					Location: boeLoc,
+				}
+			}
+			rec.Invoice.Lines = make([]models.ExpenseLine, 0)
+			out = append(out, rec)
 		}
-		rec.Invoice.Lines = make([]models.ExpenseLine, 0)
-		out = append(out, rec)
-		loadedIDs = append(loadedIDs, rec.Invoice.ID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
 
-	if len(loadedIDs) > 0 {
+	if len(idChunks) > 1 {
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Invoice.InvoiceDate != out[j].Invoice.InvoiceDate {
+				return out[i].Invoice.InvoiceDate > out[j].Invoice.InvoiceDate
+			}
+			if out[i].Invoice.CreatedAt != out[j].Invoice.CreatedAt {
+				return out[i].Invoice.CreatedAt > out[j].Invoice.CreatedAt
+			}
+			return out[i].Invoice.ID > out[j].Invoice.ID
+		})
+	}
+
+	if len(out) > 0 {
+		loadedIDs := make([]string, len(out))
+		for i := range out {
+			loadedIDs[i] = out[i].Invoice.ID
+		}
 		linesByInv, lErr := batchLoadExpenseLines(db, loadedIDs)
 		if lErr != nil {
 			return nil, lErr

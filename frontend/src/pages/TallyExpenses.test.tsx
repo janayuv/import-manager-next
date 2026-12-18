@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
 import { TallyExpensesPage } from '@/pages/TallyExpensesPage';
 import { useAuth } from '@/contexts/AuthContext';
@@ -1046,6 +1047,52 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
           tallyVoucherNumber: '231',
         }),
       ]);
+    });
+  });
+
+  it('surfaces res.errors[0] in warning toast when bulkMarkExpenseManualDone returns partial errors', async () => {
+    const matches: TallyExpenseScanMatch[] = [
+      {
+        expenseInvoiceId: 'EXP-DIRECT-1',
+        entryKind: 'EXPENSE_BILL',
+        invoiceNo: '2026-27/TI00671',
+        invoiceDate: '2026-10-05',
+        serviceProviderName: 'CU Global Logistics',
+        vendorRefNo: '2026-27/TI00671/05.10.26',
+        chaRefNo: '',
+        partyLedgerName: 'CU Global Logistics',
+        tallyMasterId: 'MID-630',
+        tallyVoucherNumber: '630',
+        tallyVoucherType: 'Expenses Journal',
+        tallyVoucherDate: '2026-10-06',
+        matchedBy: 'ALLOCATION_MATCH',
+        expectedAmountInr: 34350,
+        tallyAmountInr: 34350,
+        message: 'Matched Expenses Journal #630',
+      },
+    ];
+    vi.mocked(tallyService.scanTallyExpenseMatches).mockResolvedValue(matches);
+    vi.mocked(tallyService.bulkMarkExpenseManualDone).mockResolvedValue({
+      markedCount: 0,
+      skippedCount: 0,
+      results: [],
+      errors: ['EXP-DIRECT-1 (EXPENSE_BILL): active push lock exists'],
+      message: 'Marked 0 manual expense voucher(s) done (0 skipped, 1 error(s))',
+    });
+
+    renderTallyExpenses();
+    expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan Tally & Match/i }));
+    const scanDialog = await screen.findByRole('dialog');
+    fireEvent.click(
+      within(scanDialog).getByRole('button', { name: /Confirm Selected as Manual Done/i }),
+    );
+
+    await waitFor(() => {
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Marked 0 manual expense voucher(s) done (0 skipped, 1 error(s)): EXP-DIRECT-1 (EXPENSE_BILL): active push lock exists',
+      );
     });
   });
 

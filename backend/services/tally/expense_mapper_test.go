@@ -1250,6 +1250,14 @@ func TestEvaluateExpenseEligibility_NonINRAndMissingCHA(t *testing.T) {
 	if ok, reason := EvaluateExpenseEligibility(chaBadDate, false); ok || reason != "Missing CHA Reimburse Info" {
 		t.Fatalf("expected (false, Missing CHA Reimburse Info), got (%v, %q)", ok, reason)
 	}
+
+	// CHA with empty cha_reimburse_invoice_date rejected even when caller passes chaDateValid=true
+	chaMissingDate := chaMissingNo
+	chaMissingDate.CHAReimburseInvoiceNo = "377A"
+	chaMissingDate.CHAReimburseInvoiceDate = "   "
+	if ok, reason := EvaluateExpenseEligibility(chaMissingDate, true); ok || reason != "Missing CHA Reimburse Info" {
+		t.Fatalf("expected (false, Missing CHA Reimburse Info), got (%v, %q)", ok, reason)
+	}
 }
 
 func TestComputeExpenseSourceHash_IncludesProviderShipmentCurrency(t *testing.T) {

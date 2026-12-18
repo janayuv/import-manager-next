@@ -522,7 +522,8 @@ export function TallyExpensesPage() {
       }));
       const res = await tallyService.bulkMarkExpenseManualDone(payload);
       if (res.errors && res.errors.length > 0) {
-        toast.warning(res.message || `Marked ${res.markedCount} with ${res.errors.length} error(s).`);
+        const prefix = res.message || `Marked ${res.markedCount} with ${res.errors.length} error(s)`;
+        toast.warning(`${prefix}: ${res.errors[0]}`);
       } else {
         toast.success(res.message || `Marked ${res.markedCount} voucher(s) as Manual Done.`);
       }
