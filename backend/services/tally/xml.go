@@ -119,7 +119,12 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 	}
 
 	var refDate string
-	if strings.TrimSpace(preview.InvoiceDateNormalized) != "" {
+	if strings.TrimSpace(preview.ReferenceDateNormalized) != "" {
+		refDate, err = toTallyYYYYMMDD(preview.ReferenceDateNormalized)
+		if err != nil {
+			return nil, fmt.Errorf("invalid reference date %q: %w", preview.ReferenceDateNormalized, err)
+		}
+	} else if strings.TrimSpace(preview.InvoiceDateNormalized) != "" {
 		refDate, err = toTallyYYYYMMDD(preview.InvoiceDateNormalized)
 		if err != nil {
 			return nil, fmt.Errorf("invalid invoice date %q: %w", preview.InvoiceDateNormalized, err)
@@ -140,18 +145,14 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 			return nil, fmt.Errorf("voucher line for ledger %q must have positive amount, got %d", ledgerName, line.AmountINR)
 		}
 
-		var isDeemedPositive, amountStr string
-		switch strings.TrimSpace(line.DrCr) {
-		case "Dr":
-			isDeemedPositive = "Yes"
-			amountStr = fmt.Sprintf("-%d", line.AmountINR)
-			drSum += line.AmountINR
-		case "Cr":
-			isDeemedPositive = "No"
-			amountStr = strconv.FormatInt(line.AmountINR, 10)
-			crSum += line.AmountINR
-		default:
+		amountStr, isDeemedPositive, signedLineAmt, err := formatTallyDrCrAmount(line.DrCr, line.AmountINR)
+		if err != nil {
 			return nil, fmt.Errorf("invalid DrCr direction %q for ledger %q", line.DrCr, ledgerName)
+		}
+		if signedLineAmt < 0 {
+			drSum += line.AmountINR
+		} else {
+			crSum += line.AmountINR
 		}
 
 		isPartyLedger := "No"
@@ -159,23 +160,9 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 			isPartyLedger = "Yes"
 		}
 
-		var bills []tallyXMLBillAllocation
-		if line.IsBillwiseOn {
-			refNo := strings.TrimSpace(line.RefNo)
-			if refNo == "" {
-				return nil, fmt.Errorf("bill-wise ledger %q requires a reference number", ledgerName)
-			}
-			billType := strings.TrimSpace(line.RefType)
-			if billType == "" {
-				billType = "New Ref"
-			}
-			bills = []tallyXMLBillAllocation{
-				{
-					Name:     refNo,
-					BillType: billType,
-					Amount:   amountStr,
-				},
-			}
+		bills, err := buildXMLBillAllocations(ledgerName, line, amountStr, signedLineAmt)
+		if err != nil {
+			return nil, err
 		}
 
 		entries = append(entries, tallyXMLLedgerItem{
@@ -251,6 +238,70 @@ func BuildCreateVoucherXML(companyName string, preview models.TallyVoucherPrevie
 		return nil, fmt.Errorf("marshal Tally XML: %w", err)
 	}
 	return append(out, '\n'), nil
+}
+
+func formatTallyDrCrAmount(drCr string, amountINR int64) (amountStr, isDeemedPositive string, signedAmount int64, err error) {
+	switch strings.TrimSpace(drCr) {
+	case "Dr":
+		return fmt.Sprintf("-%d", amountINR), "Yes", -amountINR, nil
+	case "Cr":
+		return strconv.FormatInt(amountINR, 10), "No", amountINR, nil
+	default:
+		return "", "", 0, fmt.Errorf("invalid DrCr direction %q", drCr)
+	}
+}
+
+func buildXMLBillAllocations(ledgerName string, line models.TallyVoucherLine, fallbackAmountStr string, lineSignedAmount int64) ([]tallyXMLBillAllocation, error) {
+	if !line.IsBillwiseOn {
+		return nil, nil
+	}
+	if len(line.BillAllocations) == 0 {
+		refNo := strings.TrimSpace(line.RefNo)
+		if refNo == "" {
+			return nil, fmt.Errorf("bill-wise ledger %q requires a reference number", ledgerName)
+		}
+		billType := strings.TrimSpace(line.RefType)
+		if billType == "" {
+			billType = "New Ref"
+		}
+		return []tallyXMLBillAllocation{
+			{
+				Name:     refNo,
+				BillType: billType,
+				Amount:   fallbackAmountStr,
+			},
+		}, nil
+	}
+
+	bills := make([]tallyXMLBillAllocation, 0, len(line.BillAllocations))
+	var signedAllocSum int64
+	for _, alloc := range line.BillAllocations {
+		allocRefNo := strings.TrimSpace(alloc.RefNo)
+		if allocRefNo == "" {
+			return nil, fmt.Errorf("bill-wise ledger %q allocation requires a reference number", ledgerName)
+		}
+		if alloc.AmountINR <= 0 {
+			return nil, fmt.Errorf("bill allocation for ledger %q ref %q must have positive amount, got %d", ledgerName, allocRefNo, alloc.AmountINR)
+		}
+		allocAmtStr, _, allocSigned, err := formatTallyDrCrAmount(alloc.DrCr, alloc.AmountINR)
+		if err != nil {
+			return nil, fmt.Errorf("bill allocation for ledger %q ref %q: %w", ledgerName, allocRefNo, err)
+		}
+		allocBillType := strings.TrimSpace(alloc.RefType)
+		if allocBillType == "" {
+			allocBillType = "New Ref"
+		}
+		signedAllocSum += allocSigned
+		bills = append(bills, tallyXMLBillAllocation{
+			Name:     allocRefNo,
+			BillType: allocBillType,
+			Amount:   allocAmtStr,
+		})
+	}
+	if signedAllocSum != lineSignedAmount {
+		return nil, fmt.Errorf("bill allocation signed sum (%d) does not match line signed amount (%d) for ledger %q", signedAllocSum, lineSignedAmount, ledgerName)
+	}
+	return bills, nil
 }
 
 // ParseImportResponse parses Tally Prime's Import Data XML response across both <RESPONSE>

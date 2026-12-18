@@ -1,0 +1,102 @@
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>Test Import Company</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER REMOTEID="IMPMGR-EXP-COMP-1-INV-623-BILL" VCHTYPE="Expenses Journal" ACTION="Create" OBJVIEW="Accounting Voucher View">
+            <DATE>20261031</DATE>
+            <EFFECTIVEDATE>20261031</EFFECTIVEDATE>
+            <VOUCHERTYPENAME>Expenses Journal</VOUCHERTYPENAME>
+            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+            <ISINVOICE>No</ISINVOICE>
+            <REFERENCE>436/31.10.26</REFERENCE>
+            <REFERENCEDATE>20261031</REFERENCEDATE>
+            <PARTYLEDGERNAME>MANTHRA SHIPPING</PARTYLEDGERNAME>
+            <NARRATION>Clearing&amp;Forwarding-Air, Warehouse Charges-Air, Transport Charges-Air for BS TECHNICS INVOICE NO AIR-SHIP-1/25.10.26 and TDS deducted @ 2% on Rs 5110 Rs 102</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Clearing&amp;Forwarding-Air</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-2150</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Warehouse Charges-Air</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-460</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-460</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Transport Charges-Air</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-2500</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-2500</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>CGST Receivable</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-460</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-460</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>SGST Receivable</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-460</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-460</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>TDS - Contract</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>102</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>MANTHRA SHIPPING</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
+              <AMOUNT>5928</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>6030</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+              <BILLALLOCATIONS.LIST>
+                <NAME>436/31.10.26/TDS</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-102</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

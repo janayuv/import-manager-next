@@ -1,0 +1,62 @@
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>Test Import Company</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER REMOTEID="IMPMGR-EXP-COMP-1-INV-431-CHA" VCHTYPE="Expenses Journal" ACTION="Create" OBJVIEW="Accounting Voucher View">
+            <DATE>20261125</DATE>
+            <EFFECTIVEDATE>20261125</EFFECTIVEDATE>
+            <VOUCHERTYPENAME>Expenses Journal</VOUCHERTYPENAME>
+            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+            <ISINVOICE>No</ISINVOICE>
+            <REFERENCE>I24SL1126/071705/19.11.26/TDS</REFERENCE>
+            <REFERENCEDATE>20261125</REFERENCEDATE>
+            <PARTYLEDGERNAME>MANTHRA SHIPPING</PARTYLEDGERNAME>
+            <NARRATION>Warehouse Charges-LCL for INZI INVOICE NO ICKK-CHEN261014/14.10.26 and TDS deducted @ 2% on Rs 45671 Rs 913</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Ennore Cargo</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-52978</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>I24SL1126/071705/19.11.26</NAME>
+                <BILLTYPE>Agst Ref</BILLTYPE>
+                <AMOUNT>-53891</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+              <BILLALLOCATIONS.LIST>
+                <NAME>I24SL1126/071705/19.11.26/TDS</NAME>
+                <BILLTYPE>Agst Ref</BILLTYPE>
+                <AMOUNT>913</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>MANTHRA SHIPPING</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
+              <AMOUNT>52978</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>482A/23.11.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>53891</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+              <BILLALLOCATIONS.LIST>
+                <NAME>482A/23.11.26/TDS</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-913</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

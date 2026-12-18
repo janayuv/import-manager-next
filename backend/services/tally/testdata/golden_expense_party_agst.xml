@@ -1,0 +1,85 @@
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>Test Import Company</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER REMOTEID="IMPMGR-EXP-COMP-1-INV-57-BILL" VCHTYPE="Expenses Journal" ACTION="Create" OBJVIEW="Accounting Voucher View">
+            <DATE>20261102</DATE>
+            <EFFECTIVEDATE>20261102</EFFECTIVEDATE>
+            <VOUCHERTYPENAME>Expenses Journal</VOUCHERTYPENAME>
+            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+            <ISINVOICE>No</ISINVOICE>
+            <REFERENCE>BS-IZ260908L/08.09.26</REFERENCE>
+            <REFERENCEDATE>20261102</REFERENCEDATE>
+            <PARTYLEDGERNAME>J-ARK GLOBAL</PARTYLEDGERNAME>
+            <NARRATION>LCL Charges for BS TECHNICS INVOICE NO BS-IZ260908L/08.09.26 and TDS deducted @ 2% on Rs 27406 Rs 548</NARRATION>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>LCL Charges</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-27406</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>BS-IZ260908L/08.09.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-27406</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>CGST Receivable</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-2467</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>MAASI26-27-09019/14.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-2467</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>SGST Receivable</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>-2467</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>MAASI26-27-09019/14.10.26</NAME>
+                <BILLTYPE>New Ref</BILLTYPE>
+                <AMOUNT>-2467</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>TDS - Contract</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>No</ISPARTYLEDGER>
+              <AMOUNT>548</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>J-ARK GLOBAL</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
+              <AMOUNT>31792</AMOUNT>
+              <BILLALLOCATIONS.LIST>
+                <NAME>MAASI26-27-09019/14.10.26</NAME>
+                <BILLTYPE>Agst Ref</BILLTYPE>
+                <AMOUNT>32340</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+              <BILLALLOCATIONS.LIST>
+                <NAME>MAASI26-27-09019/14.10.26/TDS</NAME>
+                <BILLTYPE>Agst Ref</BILLTYPE>
+                <AMOUNT>-548</AMOUNT>
+              </BILLALLOCATIONS.LIST>
+            </ALLLEDGERENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

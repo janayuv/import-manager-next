@@ -47,6 +47,38 @@ type TallyExistingVoucher struct {
 	MatchedBy     string `json:"matchedBy"` // "REMOTEID" or "VOUCHER_FIELDS"
 }
 
+// TallyJournalBillAllocation represents one BILLALLOCATIONS.LIST entry on a fetched journal voucher ledger row.
+type TallyJournalBillAllocation struct {
+	Name      string  `json:"name"`
+	BillType  string  `json:"billType"`
+	Amount    float64 `json:"amount"`
+	AmountINR int64   `json:"amountInr"`
+	IsDebit   bool    `json:"isDebit"`
+}
+
+// TallyJournalLedgerEntry represents one ALLLEDGERENTRIES.LIST row on a fetched journal voucher.
+type TallyJournalLedgerEntry struct {
+	LedgerName      string                       `json:"ledgerName"`
+	Amount          float64                      `json:"amount"`
+	AmountINR       int64                        `json:"amountInr"`
+	IsDebit         bool                         `json:"isDebit"`
+	BillAllocations []TallyJournalBillAllocation `json:"billAllocations,omitempty"`
+}
+
+// TallyJournalVoucherRecord represents a Journal-family voucher with nested ledger entries and
+// bill allocations returned by a filtered FY TDL query in Tally Prime.
+type TallyJournalVoucherRecord struct {
+	MasterID        string                    `json:"masterId"`
+	VoucherNumber   string                    `json:"voucherNumber"`
+	VoucherType     string                    `json:"voucherType"`
+	Date            string                    `json:"date"`
+	Reference       string                    `json:"reference"`
+	PartyLedgerName string                    `json:"partyLedgerName"`
+	RemoteID        string                    `json:"remoteId"`
+	AmountINR       int64                     `json:"amountInr"`
+	LedgerEntries   []TallyJournalLedgerEntry `json:"ledgerEntries,omitempty"`
+}
+
 // ClientOption configures optional TallyClient dependencies (e.g., DNS lookup injection in tests).
 type ClientOption func(*TallyClient)
 
@@ -595,13 +627,9 @@ func (c *TallyClient) FindExistingVoucherWithNumber(
 	companyName, fyStart, fyEnd, voucherType, remoteID, refNo, voucherNumber string,
 	amountINR int64,
 ) (*TallyExistingVoucher, error) {
-	fromDate, err := toTallyYYYYMMDD(fyStart)
+	fromDate, toDate, err := parseTallyFYRange(fyStart, fyEnd)
 	if err != nil {
-		return nil, fmt.Errorf("invalid FY start date %q: %w", fyStart, err)
-	}
-	toDate, err := toTallyYYYYMMDD(fyEnd)
-	if err != nil {
-		return nil, fmt.Errorf("invalid FY end date %q: %w", fyEnd, err)
+		return nil, err
 	}
 
 	remoteTrim := strings.TrimSpace(remoteID)
@@ -742,6 +770,174 @@ func (c *TallyClient) FindExistingVoucherWithNumber(
 	return nil, nil
 }
 
+// FetchJournalVouchersInFY executes a filtered TDL Voucher collection query over [fyStart, fyEnd]
+// matching VoucherTypeName in voucherTypes, returning nested ALLLEDGERENTRIES.LIST and BILLALLOCATIONS.LIST
+// entries for expense duplicate detection and Tally-to-Import-Manager matching. Never exports the full Day Book.
+func (c *TallyClient) FetchJournalVouchersInFY(
+	ctx context.Context,
+	companyName, fyStart, fyEnd string,
+	voucherTypes []string,
+) ([]TallyJournalVoucherRecord, error) {
+	fromDate, toDate, err := parseTallyFYRange(fyStart, fyEnd)
+	if err != nil {
+		return nil, err
+	}
+
+	seenTypes := make(map[string]struct{}, len(voucherTypes))
+	clauses := make([]string, 0, len(voucherTypes))
+	for _, rawVT := range voucherTypes {
+		vt := strings.TrimSpace(rawVT)
+		if vt == "" {
+			continue
+		}
+		key := strings.ToLower(vt)
+		if _, dup := seenTypes[key]; dup {
+			continue
+		}
+		seenTypes[key] = struct{}{}
+		clauses = append(clauses, fmt.Sprintf(`($VoucherTypeName = "%s")`, escapeTDLString(vt)))
+	}
+	if len(clauses) == 0 {
+		return nil, fmt.Errorf("FetchJournalVouchersInFY requires at least one voucher type")
+	}
+	formula := strings.Join(clauses, " OR ")
+
+	reqXML, err := marshalTDLExport(tdlExportEnvelope{
+		Header: tdlExportHead{
+			Version:      1,
+			TallyRequest: "Export",
+			Type:         "Collection",
+			ID:           "ImpMgrJournalVouchers",
+		},
+		Body: tdlExportBody{
+			Desc: tdlExportDesc{
+				StaticVariables: tdlExportStaticVars{
+					SVExportFormat:   "$$SysName:XML",
+					SVCurrentCompany: strings.TrimSpace(companyName),
+					SVFromDate:       fromDate,
+					SVToDate:         toDate,
+				},
+				TDL: tdlWrapper{
+					TDLMessage: tdlMessage{
+						Collection: tdlCollection{
+							Name:     "ImpMgrJournalVouchers",
+							IsModify: "No",
+							Type:     "Voucher",
+							Fetch:    "MasterId, VoucherNumber, VoucherTypeName, Date, Reference, PartyLedgerName, RemoteId, Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.BillAllocations.Name, AllLedgerEntries.BillAllocations.BillType, AllLedgerEntries.BillAllocations.Amount",
+							Filter:   "ImpMgrJournalVoucherFilter",
+						},
+						System: &tdlSystem{
+							Type:    "Formulae",
+							Name:    "ImpMgrJournalVoucherFilter",
+							Formula: formula,
+						},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	respBytes, err := c.postXML(ctx, reqXML, c.readTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTDLExportError(respBytes); err != nil {
+		return nil, err
+	}
+
+	type rawJournalBillAlloc struct {
+		NameAttr string `xml:"NAME,attr"`
+		Name     string `xml:"NAME"`
+		BillType string `xml:"BILLTYPE"`
+		Amount   string `xml:"AMOUNT"`
+	}
+	type rawJournalLedgerEntry struct {
+		LedgerName      string                `xml:"LEDGERNAME"`
+		Amount          string                `xml:"AMOUNT"`
+		BillAllocations []rawJournalBillAlloc `xml:"BILLALLOCATIONS.LIST"`
+	}
+	var parsed struct {
+		Body struct {
+			Data struct {
+				Collection struct {
+					Vouchers []struct {
+						RemoteIDAttr     string                  `xml:"REMOTEID,attr"`
+						VchTypeAttr      string                  `xml:"VCHTYPE,attr"`
+						MasterID         string                  `xml:"MASTERID"`
+						VoucherNumber    string                  `xml:"VOUCHERNUMBER"`
+						VoucherTypeName  string                  `xml:"VOUCHERTYPENAME"`
+						Date             string                  `xml:"DATE"`
+						Reference        string                  `xml:"REFERENCE"`
+						PartyLedgerName  string                  `xml:"PARTYLEDGERNAME"`
+						RemoteID         string                  `xml:"REMOTEID"`
+						Amount           string                  `xml:"AMOUNT"`
+						AllLedgerEntries []rawJournalLedgerEntry `xml:"ALLLEDGERENTRIES.LIST"`
+						LedgerEntries    []rawJournalLedgerEntry `xml:"LEDGERENTRIES.LIST"`
+					} `xml:"VOUCHER"`
+				} `xml:"COLLECTION"`
+			} `xml:"DATA"`
+		} `xml:"BODY"`
+	}
+	if err := xml.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("parse journal vouchers XML: %w", err)
+	}
+
+	records := make([]TallyJournalVoucherRecord, 0, len(parsed.Body.Data.Collection.Vouchers))
+	for _, raw := range parsed.Body.Data.Collection.Vouchers {
+		amtFloat, _ := parseTallyAmount(raw.Amount)
+		rawEntries := raw.AllLedgerEntries
+		if len(rawEntries) == 0 {
+			rawEntries = raw.LedgerEntries
+		}
+		entries := make([]TallyJournalLedgerEntry, 0, len(rawEntries))
+		for _, rawEntry := range rawEntries {
+			ledgerName := strings.TrimSpace(rawEntry.LedgerName)
+			if ledgerName == "" {
+				continue
+			}
+			entryAmt, entryDr := parseTallyAmount(rawEntry.Amount)
+			allocs := make([]TallyJournalBillAllocation, 0, len(rawEntry.BillAllocations))
+			for _, rawAlloc := range rawEntry.BillAllocations {
+				allocName := firstNonEmpty(rawAlloc.Name, rawAlloc.NameAttr)
+				if allocName == "" {
+					continue
+				}
+				allocAmt, allocDr := parseTallyAmount(rawAlloc.Amount)
+				allocs = append(allocs, TallyJournalBillAllocation{
+					Name:      allocName,
+					BillType:  strings.TrimSpace(rawAlloc.BillType),
+					Amount:    allocAmt,
+					AmountINR: int64(math.Round(math.Abs(allocAmt))),
+					IsDebit:   allocDr,
+				})
+			}
+			entries = append(entries, TallyJournalLedgerEntry{
+				LedgerName:      ledgerName,
+				Amount:          entryAmt,
+				AmountINR:       int64(math.Round(math.Abs(entryAmt))),
+				IsDebit:         entryDr,
+				BillAllocations: allocs,
+			})
+		}
+
+		records = append(records, TallyJournalVoucherRecord{
+			MasterID:        strings.TrimSpace(raw.MasterID),
+			VoucherNumber:   strings.TrimSpace(raw.VoucherNumber),
+			VoucherType:     firstNonEmpty(raw.VoucherTypeName, raw.VchTypeAttr),
+			Date:            normalizeTallyDateBestEffort(raw.Date),
+			Reference:       strings.TrimSpace(raw.Reference),
+			PartyLedgerName: strings.TrimSpace(raw.PartyLedgerName),
+			RemoteID:        firstNonEmpty(raw.RemoteID, raw.RemoteIDAttr),
+			AmountINR:       int64(math.Round(math.Abs(amtFloat))),
+			LedgerEntries:   entries,
+		})
+	}
+	return records, nil
+}
+
 // SendCreateVoucher transmits a Create-only Import Data XML payload using writeTimeout and
 // parses Tally's response into a TallyImportOutcome.
 func (c *TallyClient) SendCreateVoucher(ctx context.Context, xmlBytes []byte) (TallyImportOutcome, error) {
@@ -853,10 +1049,25 @@ func parseTallyBool(s string) bool {
 	}
 }
 
+func parseTallyFYRange(fyStart, fyEnd string) (fromDate, toDate string, err error) {
+	fromDate, err = toTallyYYYYMMDD(fyStart)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid FY start date %q: %w", fyStart, err)
+	}
+	toDate, err = toTallyYYYYMMDD(fyEnd)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid FY end date %q: %w", fyEnd, err)
+	}
+	return fromDate, toDate, nil
+}
+
 func parseTallyAmount(raw string) (float64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, false
+	}
+	if strings.HasPrefix(s, "(-)") {
+		s = "-" + strings.TrimSpace(strings.TrimPrefix(s, "(-)"))
 	}
 	lower := strings.ToLower(s)
 	isDr := false
@@ -868,6 +1079,8 @@ func parseTallyAmount(raw string) (float64, bool) {
 		s = strings.TrimSpace(s[:len(s)-2])
 	}
 	s = strings.ReplaceAll(s, ",", "")
+	s = strings.ReplaceAll(s, "₹", "")
+	s = strings.TrimSpace(s)
 	val, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0, false
