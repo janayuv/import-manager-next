@@ -72,6 +72,7 @@ export type BatchItemRunStatus =
   | 'FAILED'
   | 'BLOCKED'
   | 'UNKNOWN'
+  | 'INCIDENT'
   | 'SKIPPED'
   | 'NOT_RUN';
 
@@ -131,6 +132,7 @@ const RUN_STATUS_META: Record<
   FAILED: { label: 'Failed', variant: 'destructive' },
   BLOCKED: { label: 'Blocked', variant: 'destructive' },
   UNKNOWN: { label: 'Unknown', variant: 'warning' },
+  INCIDENT: { label: 'Incident', variant: 'destructive' },
   SKIPPED: { label: 'Skipped', variant: 'secondary' },
   NOT_RUN: { label: 'Not Run', variant: 'outline' },
 };
@@ -159,12 +161,25 @@ function itemHasUnknownOutcome(item: BatchItemState): boolean {
   );
 }
 
+function itemHasIncidentOutcome(item: BatchItemState): boolean {
+  return (
+    item.runStatus === 'INCIDENT' ||
+    item.billOutcome?.status === 'INCIDENT' ||
+    item.chaOutcome?.status === 'INCIDENT'
+  );
+}
+
+function itemHasBlockingVerifyOutcome(item: BatchItemState): boolean {
+  return itemHasUnknownOutcome(item) || itemHasIncidentOutcome(item);
+}
+
 function isItemRetryable(item: BatchItemState): boolean {
-  return RETRYABLE_STATUSES.has(item.runStatus) && !itemHasUnknownOutcome(item);
+  return RETRYABLE_STATUSES.has(item.runStatus) && !itemHasBlockingVerifyOutcome(item);
 }
 
 function isEntryOpen(item: BatchItemState, kind: ExpenseEntryKind): boolean {
   if (isItemFinished(item)) return false;
+  if (itemHasBlockingVerifyOutcome(item)) return false;
   if (kind === 'EXPENSE_BILL' && item.runStatus === 'PARTIAL') return false;
   const log = findRelevantExpenseLog(item.previews?.logs, kind);
   return !(log && LOCKED_LOG_STATUSES.has(log.status));
@@ -260,13 +275,18 @@ function buildRunSummaryBanner(states: BatchItemState[], mode: BatchRunMode): Ru
   let partial = 0;
   let failed = 0;
   let unknown = 0;
+  let incident = 0;
   let skipped = 0;
   let notRun = 0;
   let hasUnknown = false;
+  let hasIncident = false;
 
   for (const item of states) {
     if (itemHasUnknownOutcome(item)) {
       hasUnknown = true;
+    }
+    if (itemHasIncidentOutcome(item)) {
+      hasIncident = true;
     }
     switch (item.runStatus) {
       case 'PUSHED':
@@ -285,6 +305,9 @@ function buildRunSummaryBanner(states: BatchItemState[], mode: BatchRunMode): Ru
       case 'UNKNOWN':
         unknown += 1;
         break;
+      case 'INCIDENT':
+        incident += 1;
+        break;
       case 'SKIPPED':
         skipped += 1;
         break;
@@ -301,23 +324,38 @@ function buildRunSummaryBanner(states: BatchItemState[], mode: BatchRunMode): Ru
       ? `${pushed} pushed, ${partial} partial, ${failed} failed/blocked, ${skipped} skipped, ${notRun} not run`
       : `${exported} exported, ${partial} partial, ${failed} failed/blocked, ${skipped} skipped, ${notRun} not run`;
 
-  const description = hasUnknown
-    ? `${baseCounts}${unknown > 0 ? `, ${unknown} unknown` : ''}. Open Single Preview and run Verify in Tally before retrying.`
-    : baseCounts;
+  const extraCounts = [
+    unknown > 0 ? `${unknown} unknown` : '',
+    incident > 0 ? `${incident} incident` : '',
+  ].filter(Boolean);
+  const countsSummary =
+    extraCounts.length > 0 ? `${baseCounts}, ${extraCounts.join(', ')}` : baseCounts;
 
-  const variant: RunSummaryBanner['variant'] = hasUnknown
-    ? 'warning'
-    : failed > 0 || partial > 0 || skipped > 0 || notRun > 0
-      ? 'destructive'
-      : 'success';
+  const description = hasIncident
+    ? `${countsSummary}. Open Single Preview and run Verify in Tally or Reset Push Lock before retrying.`
+    : hasUnknown
+      ? `${countsSummary}. Open Single Preview and run Verify in Tally before retrying.`
+      : countsSummary;
+
+  const variant: RunSummaryBanner['variant'] = hasIncident
+    ? 'destructive'
+    : hasUnknown
+      ? 'warning'
+      : failed > 0 || partial > 0 || skipped > 0 || notRun > 0
+        ? 'destructive'
+        : 'success';
 
   const title =
     mode === 'LIVE'
-      ? hasUnknown
-        ? 'Batch push stopped on UNKNOWN outcome'
-        : variant === 'success'
-          ? 'Batch push complete'
-          : 'Batch push finished with exceptions'
+      ? hasIncident && hasUnknown
+        ? 'Batch push stopped on INCIDENT / UNKNOWN outcome'
+        : hasIncident
+          ? 'Batch push stopped on INCIDENT outcome'
+          : hasUnknown
+            ? 'Batch push stopped on UNKNOWN outcome'
+            : variant === 'success'
+              ? 'Batch push complete'
+              : 'Batch push finished with exceptions'
       : variant === 'success'
         ? 'Batch XML export complete'
         : 'Batch XML export finished with exceptions';
@@ -384,6 +422,7 @@ export function TallyBatchExpensePreviewDialog({
   const [runSummaryBanner, setRunSummaryBanner] = React.useState<RunSummaryBanner | null>(null);
 
   const loadSeqRef = React.useRef(0);
+  const safetySeqRef = React.useRef(0);
   const stopRequestedRef = React.useRef(false);
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
@@ -409,6 +448,7 @@ export function TallyBatchExpensePreviewDialog({
     if (!open) return;
     const currentItems = itemsRef.current;
     const reqSeq = ++loadSeqRef.current;
+    safetySeqRef.current += 1;
     stopRequestedRef.current = false;
     setStopRequested(false);
     setConfirmPushOpen(false);
@@ -464,9 +504,13 @@ export function TallyBatchExpensePreviewDialog({
   const effectiveSettings = localSettings ?? settings;
   const livePushEnabled = Boolean(effectiveSettings?.livePushEnabled);
   const mode: BatchRunMode = livePushEnabled ? 'LIVE' : 'XML';
+  const isBusy = isRunning || checkingSafety || retrying;
 
   const includedActionableItems = React.useMemo(
-    () => itemStates.filter((item) => item.included && !isItemFinished(item)),
+    () =>
+      itemStates.filter(
+        (item) => item.included && !isItemFinished(item) && !itemHasBlockingVerifyOutcome(item),
+      ),
     [itemStates],
   );
 
@@ -517,7 +561,8 @@ export function TallyBatchExpensePreviewDialog({
   );
 
   const handleToggleInclude = (expenseInvoiceId: string, checked: boolean) => {
-    if (isRunning) return;
+    if (isBusy) return;
+    safetySeqRef.current += 1;
     updateItemById(expenseInvoiceId, (item) => ({
       ...item,
       included: checked,
@@ -525,6 +570,8 @@ export function TallyBatchExpensePreviewDialog({
   };
 
   const handleLinkToggleChange = (expenseInvoiceId: string, checked: boolean) => {
+    if (isBusy) return;
+    safetySeqRef.current += 1;
     updateItemById(expenseInvoiceId, (item) => {
       if (!checked || !item.previews?.isPaidByClearingAgent || !isEntryOpen(item, 'EXPENSE_CHA_REIMB')) {
         return { ...item, linkBillAndCha: checked };
@@ -554,6 +601,8 @@ export function TallyBatchExpensePreviewDialog({
     field: 'voucherDate' | 'voucherNumber' | 'primaryRefNo' | 'narration',
     value: string,
   ) => {
+    if (isBusy) return;
+    safetySeqRef.current += 1;
     updateItemById(expenseInvoiceId, (item) => {
       const billOpen = isEntryOpen(item, 'EXPENSE_BILL');
       const chaOpen = isEntryOpen(item, 'EXPENSE_CHA_REIMB');
@@ -606,6 +655,8 @@ export function TallyBatchExpensePreviewDialog({
     originalRefType: string,
     nextRefType: string,
   ) => {
+    if (isBusy) return;
+    safetySeqRef.current += 1;
     const key = allocOverrideKey(ledger, refNo);
     updateItemById(expenseInvoiceId, (item) => {
       const nextOverrides = { ...item.edits[kind].allocOverrides };
@@ -632,6 +683,8 @@ export function TallyBatchExpensePreviewDialog({
   };
 
   const handleResetToDefault = (expenseInvoiceId: string, kind: ExpenseEntryKind) => {
+    if (isBusy) return;
+    safetySeqRef.current += 1;
     updateItemById(expenseInvoiceId, (item) => {
       const source = kind === 'EXPENSE_BILL' ? item.previews?.bill : item.previews?.cha;
       const resetEdits = editsFromVoucherPreview(source);
@@ -672,7 +725,8 @@ export function TallyBatchExpensePreviewDialog({
 
   const handleApplyDateToAll = () => {
     const nextDate = batchDate.trim();
-    if (!nextDate || isRunning || !canPushPerm) return;
+    if (!nextDate || isBusy || !canPushPerm) return;
+    safetySeqRef.current += 1;
 
     let skippedChaCount = 0;
 
@@ -734,8 +788,9 @@ export function TallyBatchExpensePreviewDialog({
 
   const handleRunSingleSafetyCheck = async (index: number, kind: ExpenseEntryKind) => {
     const item = itemStates[index];
-    if (!item || !canPushPerm || checkingSafety || isRunning || !item.previews) return;
+    if (!item || !canPushPerm || isBusy || !item.previews) return;
     const reqSeq = loadSeqRef.current;
+    const safetySeq = safetySeqRef.current;
     setCheckingSafety(true);
     try {
       const dropAlloc =
@@ -743,7 +798,7 @@ export function TallyBatchExpensePreviewDialog({
       const report = await tallyService.runExpenseSafetyCheck(
         buildItemPushRequest(item, kind, dropAlloc),
       );
-      if (reqSeq !== loadSeqRef.current) return;
+      if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
       updateItemById(item.expenseInvoiceId, (prev) => ({
         ...prev,
         safety: {
@@ -752,19 +807,23 @@ export function TallyBatchExpensePreviewDialog({
         },
       }));
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
       if (isWaitingForCompanySwitchError(err)) {
         onCompanySwitchWaitDetectedRef.current?.();
       }
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setCheckingSafety(false);
+      if (reqSeq === loadSeqRef.current) {
+        setCheckingSafety(false);
+      }
     }
   };
 
   const handleRunAllSafetyChecks = async () => {
-    if (!canPushPerm || checkingSafety || isRunning || hasDuplicates) return;
+    if (!canPushPerm || isBusy || hasDuplicates) return;
     const snapshot = itemStates;
     const reqSeq = loadSeqRef.current;
+    const safetySeq = safetySeqRef.current;
     setCheckingSafety(true);
     try {
       for (let i = 0; i < snapshot.length; i += 1) {
@@ -776,7 +835,7 @@ export function TallyBatchExpensePreviewDialog({
         const report = await tallyService.runExpenseSafetyCheck(
           buildItemPushRequest(item, checkKind, dropAlloc),
         );
-        if (reqSeq !== loadSeqRef.current) return;
+        if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
         updateItemById(item.expenseInvoiceId, (prev) => ({
           ...prev,
           safety: {
@@ -786,21 +845,25 @@ export function TallyBatchExpensePreviewDialog({
         }));
       }
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
       if (isWaitingForCompanySwitchError(err)) {
         onCompanySwitchWaitDetectedRef.current?.();
       }
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setCheckingSafety(false);
+      if (reqSeq === loadSeqRef.current) {
+        setCheckingSafety(false);
+      }
     }
   };
 
   const executeBatchRun = async (runMode: BatchRunMode) => {
-    if (!canPushPerm || isRunning || includedActionableItems.length === 0 || hasDuplicates) {
+    if (!canPushPerm || isBusy || includedActionableItems.length === 0 || hasDuplicates) {
       return;
     }
 
     const reqSeq = loadSeqRef.current;
+    safetySeqRef.current += 1;
     stopRequestedRef.current = false;
     setStopRequested(false);
     setConfirmPushOpen(false);
@@ -841,6 +904,7 @@ export function TallyBatchExpensePreviewDialog({
         if (!rem || !rem.included || isItemFinished(rem)) continue;
         rem.runStatus = 'NOT_RUN';
         rem.runMessage = reason;
+        rem.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
         commitWorkingState(j);
       }
     };
@@ -858,6 +922,7 @@ export function TallyBatchExpensePreviewDialog({
       if (groupKey && failedChaGroupKeys.has(groupKey)) {
         item.runStatus = 'SKIPPED';
         item.runMessage = `Skipped because an earlier invoice sharing CHA ${item.row.chaReimburseInvoiceNo || groupKey} did not finish.`;
+        item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
         commitWorkingState(idx);
         continue;
       }
@@ -878,12 +943,10 @@ export function TallyBatchExpensePreviewDialog({
 
             item.billOutcome = res.bill ?? null;
             item.chaOutcome = res.cha ?? null;
-            if (res.bill?.safetyReport) {
-              item.safety.EXPENSE_BILL = res.bill.safetyReport;
-            }
-            if (res.cha?.safetyReport) {
-              item.safety.EXPENSE_CHA_REIMB = res.cha.safetyReport;
-            }
+            item.safety.EXPENSE_BILL =
+              res.bill?.status === 'PUSHED' ? (res.bill.safetyReport ?? null) : null;
+            item.safety.EXPENSE_CHA_REIMB =
+              res.cha?.status === 'PUSHED' ? (res.cha.safetyReport ?? null) : null;
 
             if (res.allSucceeded) {
               item.runStatus = 'PUSHED';
@@ -892,19 +955,35 @@ export function TallyBatchExpensePreviewDialog({
             } else {
               const billStatus = res.bill?.status;
               item.runStatus =
-                billStatus === 'BLOCKED' || billStatus === 'UNKNOWN' || billStatus === 'FAILED'
+                billStatus === 'BLOCKED' ||
+                billStatus === 'UNKNOWN' ||
+                billStatus === 'INCIDENT' ||
+                billStatus === 'FAILED'
                   ? billStatus
                   : 'FAILED';
             }
             item.runMessage = res.summary || res.cha?.message || res.bill?.message || null;
+
+            const hasBlockingVerify =
+              res.bill?.status === 'UNKNOWN' ||
+              res.bill?.status === 'INCIDENT' ||
+              res.cha?.status === 'UNKNOWN' ||
+              res.cha?.status === 'INCIDENT';
+            if (hasBlockingVerify) {
+              item.included = false;
+            }
             commitWorkingState(idx);
 
             if (item.runStatus !== 'PUSHED' && groupKey) {
               failedChaGroupKeys.add(groupKey);
             }
 
-            if (res.bill?.status === 'UNKNOWN' || res.cha?.status === 'UNKNOWN') {
-              markRemainingNotRun(idx + 1, 'Stopped after UNKNOWN push status.');
+            if (hasBlockingVerify) {
+              const stopStatus =
+                res.bill?.status === 'INCIDENT' || res.cha?.status === 'INCIDENT'
+                  ? 'INCIDENT'
+                  : 'UNKNOWN';
+              markRemainingNotRun(idx + 1, `Stopped after ${stopStatus} push status.`);
               break;
             }
           } else {
@@ -922,26 +1001,31 @@ export function TallyBatchExpensePreviewDialog({
             } else {
               item.chaOutcome = res;
             }
-            if (res.safetyReport) {
-              item.safety[kind] = res.safetyReport;
-            }
+            item.safety[kind] = res.status === 'PUSHED' ? (res.safetyReport ?? null) : null;
 
             item.runStatus =
               res.status === 'PUSHED' ||
               res.status === 'FAILED' ||
               res.status === 'BLOCKED' ||
-              res.status === 'UNKNOWN'
+              res.status === 'UNKNOWN' ||
+              res.status === 'INCIDENT'
                 ? res.status
                 : 'FAILED';
             item.runMessage = res.message || null;
+
+            const hasBlockingVerify =
+              res.status === 'UNKNOWN' || res.status === 'INCIDENT';
+            if (hasBlockingVerify) {
+              item.included = false;
+            }
             commitWorkingState(idx);
 
             if (item.runStatus !== 'PUSHED' && groupKey) {
               failedChaGroupKeys.add(groupKey);
             }
 
-            if (res.status === 'UNKNOWN') {
-              markRemainingNotRun(idx + 1, 'Stopped after UNKNOWN push status.');
+            if (hasBlockingVerify) {
+              markRemainingNotRun(idx + 1, `Stopped after ${res.status} push status.`);
               break;
             }
           }
@@ -950,6 +1034,7 @@ export function TallyBatchExpensePreviewDialog({
           if (isWaitingForCompanySwitchError(err)) {
             onCompanySwitchWaitDetectedRef.current?.();
           }
+          item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
           item.runStatus = 'FAILED';
           item.runMessage = err instanceof Error ? err.message : String(err);
           commitWorkingState(idx);
@@ -1011,6 +1096,11 @@ export function TallyBatchExpensePreviewDialog({
           if (isCompanyWait) {
             onCompanySwitchWaitDetectedRef.current?.();
           }
+          if (!billExportedForPair) {
+            item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
+          } else {
+            item.safety.EXPENSE_CHA_REIMB = null;
+          }
           item.runStatus = billExportedForPair ? 'PARTIAL' : 'FAILED';
           item.runMessage = err instanceof Error ? err.message : String(err);
           commitWorkingState(idx);
@@ -1046,11 +1136,12 @@ export function TallyBatchExpensePreviewDialog({
   };
 
   const handleRetryFailed = async () => {
-    if (isRunning || retrying || loading) return;
+    if (isBusy || loading) return;
     const retryableItems = itemStates.filter(isItemRetryable);
     if (retryableItems.length === 0) return;
 
     const reqSeq = loadSeqRef.current;
+    safetySeqRef.current += 1;
     setRetrying(true);
     setRunSummaryBanner(null);
 
@@ -1140,6 +1231,24 @@ export function TallyBatchExpensePreviewDialog({
     }
   };
 
+  const allIncludedIdle =
+    includedActionableItems.length > 0 &&
+    includedActionableItems.every((item) => item.runStatus === 'IDLE');
+
+  const allIncludedHaveVoucherDate =
+    includedActionableItems.length > 0 &&
+    includedActionableItems.every((item) => {
+      const billOk =
+        item.scope === 'CHA_ONLY' ||
+        !isEntryOpen(item, 'EXPENSE_BILL') ||
+        item.edits.EXPENSE_BILL.voucherDate.trim().length > 0;
+      const chaOk =
+        item.scope === 'BILL_ONLY' ||
+        !isEntryOpen(item, 'EXPENSE_CHA_REIMB') ||
+        item.edits.EXPENSE_CHA_REIMB.voucherDate.trim().length > 0;
+      return billOk && chaOk;
+    });
+
   const allIncludedSafetyPassed =
     includedActionableItems.length > 0 &&
     includedActionableItems.every((item) => {
@@ -1158,20 +1267,17 @@ export function TallyBatchExpensePreviewDialog({
   const canRunSafetyAll =
     canPushPerm &&
     !loading &&
-    !retrying &&
-    !isRunning &&
-    !checkingSafety &&
-    includedActionableItems.length > 0 &&
+    !isBusy &&
+    allIncludedIdle &&
     !hasDuplicates;
 
   const canPushBatch =
     canPushPerm &&
     livePushEnabled &&
     !loading &&
-    !retrying &&
-    !isRunning &&
-    !checkingSafety &&
-    includedActionableItems.length > 0 &&
+    !isBusy &&
+    allIncludedIdle &&
+    allIncludedHaveVoucherDate &&
     !hasDuplicates &&
     allIncludedSafetyPassed;
 
@@ -1179,10 +1285,9 @@ export function TallyBatchExpensePreviewDialog({
     canPushPerm &&
     !livePushEnabled &&
     !loading &&
-    !retrying &&
-    !isRunning &&
-    !checkingSafety &&
-    includedActionableItems.length > 0 &&
+    !isBusy &&
+    allIncludedIdle &&
+    allIncludedHaveVoucherDate &&
     !hasDuplicates &&
     allIncludedXmlAllowed;
 
@@ -1212,7 +1317,7 @@ export function TallyBatchExpensePreviewDialog({
         ? item.previews?.partyRefAutoReason
         : item.previews?.chaRefAutoReason) ||
       '';
-    const isKindLocked = isRunning || !isEntryOpen(item, kind);
+    const isKindLocked = isBusy || !isEntryOpen(item, kind);
     const isBillPushed =
       item.billOutcome?.status === 'PUSHED' ||
       findRelevantExpenseLog(item.previews?.logs, 'EXPENSE_BILL')?.status === 'PUSHED' ||
@@ -1237,7 +1342,7 @@ export function TallyBatchExpensePreviewDialog({
         autoReasonText={autoReasonText}
         canPushPerm={canPushPerm}
         isKindLocked={isKindLocked}
-        checkingSafety={checkingSafety}
+        checkingSafety={isBusy}
         hideSafetyCheckButton={hideChaSafety}
         safetyPanelNote={hideChaSafety ? CHA_DEFERRED_SAFETY_NOTE : undefined}
         idPrefix={`batch-${item.expenseInvoiceId}`}
@@ -1334,7 +1439,7 @@ export function TallyBatchExpensePreviewDialog({
                       type="date"
                       value={batchDate}
                       onChange={(e) => setBatchDate(e.target.value)}
-                      disabled={isRunning || !canPushPerm}
+                      disabled={isBusy || !canPushPerm}
                       className="h-8 w-44 text-xs"
                     />
                   </div>
@@ -1342,7 +1447,7 @@ export function TallyBatchExpensePreviewDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!batchDate.trim() || isRunning || !canPushPerm}
+                    disabled={!batchDate.trim() || isBusy || !canPushPerm}
                     onClick={handleApplyDateToAll}
                     className="h-8 text-xs"
                   >
@@ -1384,7 +1489,7 @@ export function TallyBatchExpensePreviewDialog({
                       const runMeta =
                         item.runStatus !== 'IDLE' ? RUN_STATUS_META[item.runStatus] : null;
                       const showSinglePreviewLink =
-                        itemHasUnknownOutcome(item) && Boolean(onOpenSinglePreview);
+                        itemHasBlockingVerifyOutcome(item) && Boolean(onOpenSinglePreview);
 
                       return (
                         <div
@@ -1403,9 +1508,10 @@ export function TallyBatchExpensePreviewDialog({
                               checked={item.included}
                               disabled={
                                 !canPushPerm ||
-                                isRunning ||
+                                isBusy ||
                                 Boolean(item.loadError) ||
-                                isItemFinished(item)
+                                isItemFinished(item) ||
+                                itemHasBlockingVerifyOutcome(item)
                               }
                               onChange={(e) =>
                                 handleToggleInclude(item.expenseInvoiceId, e.target.checked)
@@ -1557,7 +1663,7 @@ export function TallyBatchExpensePreviewDialog({
                               <Switch
                                 id={`batch-link-${activeItem.expenseInvoiceId}`}
                                 checked={activeItem.linkBillAndCha}
-                                disabled={isRunning}
+                                disabled={isBusy}
                                 onCheckedChange={(checked) =>
                                   handleLinkToggleChange(activeItem.expenseInvoiceId, checked)
                                 }

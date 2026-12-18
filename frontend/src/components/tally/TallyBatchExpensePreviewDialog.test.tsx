@@ -108,7 +108,7 @@ function makePushResult(
     tallyVoucherNumber: status === 'PUSHED' ? '100' : '',
     alteredCount: 0,
     message: `${entryKind}: ${status}`,
-    safetyReport: makeReport(entryKind, { canPush: status === 'PUSHED' }),
+    safetyReport: makeReport(entryKind, { canPush: status !== 'BLOCKED' }),
     ...overrides,
   };
 }
@@ -544,7 +544,7 @@ describe('TallyBatchExpensePreviewDialog', () => {
     ).toBeInTheDocument();
   });
 
-  it('6. UNKNOWN stops the batch, marks remaining items NOT_RUN, and banner advises Verify in Tally', async () => {
+  it('6. UNKNOWN stops the batch, excludes UNKNOWN item, disables Push until Retry Failed + safety checks, and advises Verify in Tally', async () => {
     vi.mocked(tallyService.pushExpenseVoucher).mockResolvedValueOnce(
       makePushResult('EXPENSE_BILL', 'UNKNOWN', { message: 'Tally timed out during create' }),
     );
@@ -594,6 +594,33 @@ describe('TallyBatchExpensePreviewDialog', () => {
     expect(screen.getAllByText('Not Run')).toHaveLength(2);
     expect(screen.getByText(/Verify in Tally/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Open Single Preview/i })).toBeInTheDocument();
+
+    // Even though backend returned safetyReport.canPush=true on UNKNOWN and NOT_RUN items had pre-run safety,
+    // Push stays disabled and the UNKNOWN item is unchecked & excluded from Retry Failed.
+    expect(pushBtn).toBeDisabled();
+    const unknownCheckbox = screen.getByRole('checkbox', {
+      name: 'Include 2026-27/TI00671',
+    }) as HTMLInputElement;
+    expect(unknownCheckbox.checked).toBe(false);
+    expect(unknownCheckbox).toBeDisabled();
+
+    vi.mocked(tallyService.previewExpenseVouchers).mockClear();
+    vi.mocked(tallyService.runExpenseSafetyCheck).mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Failed/i }));
+
+    await waitFor(() => {
+      expect(tallyService.previewExpenseVouchers).toHaveBeenCalledTimes(2);
+    });
+    expect(tallyService.previewExpenseVouchers).not.toHaveBeenCalledWith('EXP-DIRECT-1');
+    expect(pushBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+    expect(tallyService.runExpenseSafetyCheck).toHaveBeenCalledTimes(2);
+    expect(tallyService.runExpenseSafetyCheck).not.toHaveBeenCalledWith(
+      expect.objectContaining({ expenseInvoiceId: 'EXP-DIRECT-1' }),
+    );
   });
 
   it('7. Retry Failed after partial re-fetches EXP-CHA-1, updates scope to CHA Only, and pushes CHA Only after safety check', async () => {
@@ -637,6 +664,7 @@ describe('TallyBatchExpensePreviewDialog', () => {
       expect(screen.getByRole('button', { name: /Retry Failed/i })).toBeInTheDocument();
     });
     expect(tallyService.pushBothExpenseVouchers).toHaveBeenCalledTimes(1);
+    expect(pushBtn).toBeDisabled();
 
     // Next previewExpenseVouchers for EXP-CHA-1 returns logs with Bill PUSHED
     const baseCha1 = makeExpensePreviewsFixture();
@@ -973,5 +1001,270 @@ describe('TallyBatchExpensePreviewDialog', () => {
     const queue = screen.getByRole('region', { name: /Batch queue/i });
     expect(within(queue).getByText('Failed')).toBeInTheDocument();
     expect(within(queue).getByText('Not Run')).toBeInTheDocument();
+  });
+
+  it('14. FAILED live push with pre-HTTP safetyReport keeps Push disabled until Retry Failed and fresh safety checks', async () => {
+    vi.mocked(tallyService.pushExpenseVoucher).mockResolvedValueOnce(
+      makePushResult('EXPENSE_BILL', 'FAILED', { message: 'Tally rejected voucher' }),
+    );
+
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={liveSettings}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    const pushBtn = screen.getByRole('button', { name: /Push to Tally/i });
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+
+    fireEvent.click(pushBtn);
+    const confirmText = await screen.findByText(/Push 1 voucher\(s\) for 1 invoice\(s\)/i);
+    fireEvent.click(
+      within(confirmText.closest('[role="dialog"]') as HTMLElement).getByRole('button', {
+        name: /^Push$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Retry Failed/i })).toBeInTheDocument();
+    });
+    expect(pushBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Failed/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i })).toBeEnabled();
+    });
+    expect(pushBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+  });
+
+  it('15. INCIDENT stops batch, marks remaining NOT_RUN, shows Open Single Preview, and excludes INCIDENT from Retry Failed', async () => {
+    vi.mocked(tallyService.pushExpenseVoucher).mockResolvedValueOnce(
+      makePushResult('EXPENSE_BILL', 'INCIDENT', {
+        alteredCount: 1,
+        message: 'Unexpected ALTERED=1 on Create',
+      }),
+    );
+
+    const onOpenSinglePreview = vi.fn();
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+      { row: rowById('EXP-CHA-1'), scope: 'BILL_AND_CHA' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={liveSettings}
+        onOpenSinglePreview={onOpenSinglePreview}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    const pushBtn = screen.getByRole('button', { name: /Push to Tally/i });
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+
+    fireEvent.click(pushBtn);
+    const confirmText = await screen.findByText(/Push 3 voucher\(s\) for 2 invoice\(s\)/i);
+    fireEvent.click(
+      within(confirmText.closest('[role="dialog"]') as HTMLElement).getByRole('button', {
+        name: /^Push$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(tallyService.pushExpenseVoucher).toHaveBeenCalledTimes(1);
+    });
+    expect(tallyService.pushBothExpenseVouchers).not.toHaveBeenCalled();
+
+    const queue = screen.getByRole('region', { name: /Batch queue/i });
+    expect(within(queue).getByText('Incident')).toBeInTheDocument();
+    expect(within(queue).getByText('Not Run')).toBeInTheDocument();
+    expect(screen.getByText(/Batch push stopped on INCIDENT outcome/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verify in Tally/i)).toBeInTheDocument();
+    expect(screen.getByText(/Reset Push Lock/i)).toBeInTheDocument();
+    expect(pushBtn).toBeDisabled();
+
+    const incidentCheckbox = screen.getByRole('checkbox', {
+      name: 'Include 2026-27/TI00671',
+    }) as HTMLInputElement;
+    expect(incidentCheckbox.checked).toBe(false);
+    expect(incidentCheckbox).toBeDisabled();
+
+    const singlePreviewBtn = screen.getByRole('button', { name: /Open Single Preview/i });
+    expect(singlePreviewBtn).toBeInTheDocument();
+    fireEvent.click(singlePreviewBtn);
+    expect(onOpenSinglePreview).toHaveBeenCalledWith('EXP-DIRECT-1');
+
+    // Retry Failed only refreshes EXP-CHA-1 (NOT_RUN), never the INCIDENT item
+    vi.mocked(tallyService.previewExpenseVouchers).mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Retry Failed/i }));
+    await waitFor(() => {
+      expect(tallyService.previewExpenseVouchers).toHaveBeenCalledTimes(1);
+    });
+    expect(tallyService.previewExpenseVouchers).toHaveBeenCalledWith('EXP-CHA-1');
+    expect(tallyService.previewExpenseVouchers).not.toHaveBeenCalledWith('EXP-DIRECT-1');
+    expect(incidentCheckbox.checked).toBe(false);
+  });
+
+  it('16. edits, Apply Date to All, link switch, and Include checkboxes are disabled while runExpenseSafetyCheck is pending', async () => {
+    const pendingCheck = createDeferred<TallySafetyReport>();
+    vi.mocked(tallyService.runExpenseSafetyCheck).mockReturnValueOnce(pendingCheck.promise);
+
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-CHA-1'), scope: 'BILL_AND_CHA' },
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={liveSettings}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+
+    const batchDateInput = screen.getByLabelText('Batch voucher date');
+    fireEvent.change(batchDateInput, { target: { value: '2026-12-01' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+
+    await waitFor(() => {
+      expect(tallyService.runExpenseSafetyCheck).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByLabelText('Voucher Date')).toBeDisabled();
+    expect(screen.getByLabelText(/Primary Ref No/i)).toBeDisabled();
+    expect(screen.getByLabelText('Narration')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Reset to Default/i })).toBeDisabled();
+    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(batchDateInput).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Apply Date to All/i })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Include KINVLCL262715765' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Include 2026-27/TI00671' })).toBeDisabled();
+
+    pendingCheck.resolve(makeReport('EXPENSE_BILL', { canPush: true }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Voucher Date')).toBeEnabled();
+    });
+    expect(batchDateInput).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Apply Date to All/i })).toBeEnabled();
+    expect(screen.getByRole('switch')).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Include KINVLCL262715765' })).toBeEnabled();
+  });
+
+  it('17. clearing Voucher Date disables Export Selected XMLs in Phase 1a', async () => {
+    const phase1aSettings: TallySettings = {
+      ...baseSettings,
+      livePushEnabled: false,
+    };
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={phase1aSettings}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+    const exportBtn = screen.getByRole('button', { name: /Export Selected XMLs/i });
+    expect(exportBtn).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Voucher Date'), { target: { value: '' } });
+    expect(exportBtn).toBeDisabled();
+  });
+
+  it('18. BILL_AND_CHA with CHA INCIDENT stops batch, marks remaining NOT_RUN, shows Open Single Preview, and excludes from Retry Failed', async () => {
+    vi.mocked(tallyService.pushBothExpenseVouchers).mockResolvedValueOnce({
+      bill: makePushResult('EXPENSE_BILL', 'PUSHED'),
+      cha: makePushResult('EXPENSE_CHA_REIMB', 'INCIDENT', {
+        alteredCount: 1,
+        message: 'Unexpected ALTERED=1 on CHA Create',
+      }),
+      allSucceeded: false,
+      summary: 'Bill: PUSHED; CHA: INCIDENT',
+    });
+
+    const items: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-CHA-1'), scope: 'BILL_AND_CHA' },
+      { row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' },
+    ];
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={items}
+        settings={liveSettings}
+        onOpenSinglePreview={vi.fn()}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    const pushBtn = screen.getByRole('button', { name: /Push to Tally/i });
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+
+    fireEvent.click(pushBtn);
+    const confirmText = await screen.findByText(/Push 3 voucher\(s\) for 2 invoice\(s\)/i);
+    fireEvent.click(
+      within(confirmText.closest('[role="dialog"]') as HTMLElement).getByRole('button', {
+        name: /^Push$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(tallyService.pushBothExpenseVouchers).toHaveBeenCalledTimes(1);
+    });
+    expect(tallyService.pushExpenseVoucher).not.toHaveBeenCalled();
+
+    const queue = screen.getByRole('region', { name: /Batch queue/i });
+    expect(within(queue).getByText('Partial')).toBeInTheDocument();
+    expect(within(queue).getByText('Not Run')).toBeInTheDocument();
+    expect(screen.getByText(/Batch push stopped on INCIDENT outcome/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open Single Preview/i })).toBeInTheDocument();
+    expect(pushBtn).toBeDisabled();
+
+    const cha1Checkbox = screen.getByRole('checkbox', {
+      name: 'Include KINVLCL262715765',
+    }) as HTMLInputElement;
+    expect(cha1Checkbox.checked).toBe(false);
+    expect(cha1Checkbox).toBeDisabled();
+
+    vi.mocked(tallyService.previewExpenseVouchers).mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Retry Failed/i }));
+    await waitFor(() => {
+      expect(tallyService.previewExpenseVouchers).toHaveBeenCalledTimes(1);
+    });
+    expect(tallyService.previewExpenseVouchers).toHaveBeenCalledWith('EXP-DIRECT-1');
+    expect(tallyService.previewExpenseVouchers).not.toHaveBeenCalledWith('EXP-CHA-1');
   });
 });
