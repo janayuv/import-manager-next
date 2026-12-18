@@ -112,6 +112,19 @@ function getRowDisabledReason(
   return 'All required vouchers are already pushed or marked manual done.';
 }
 
+function getChaCoveringScope(
+  row: TallyExpenseQueueRow,
+  mode: BatchRunMode,
+): Exclude<BatchPushScope, 'NONE' | 'BILL_ONLY'> | null {
+  if (!isRowSelectableForBatch(row, mode)) return null;
+  const scope = getAvailableBatchScopes(row, mode).find((s) => s !== 'BILL_ONLY');
+  return scope === 'BILL_AND_CHA' || scope === 'CHA_ONLY' ? scope : null;
+}
+
+function formatGroupPositions(members: TallyExpenseQueueRow[]): string {
+  return members.map((m) => m.chaGroupIndex).join(', ');
+}
+
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) return false;
   for (const item of a) {
@@ -283,6 +296,17 @@ export function TallyShipmentExpensesPanel({
     [selectedItems],
   );
 
+  // Only selections whose scope pushes the CHA entry keep the CHA group order intact.
+  const chaCoveredIds = React.useMemo(
+    () =>
+      new Set(
+        selectedItems
+          .filter((item) => item.scope === 'BILL_AND_CHA' || item.scope === 'CHA_ONLY')
+          .map((item) => item.row.expenseInvoiceId),
+      ),
+    [selectedItems],
+  );
+
   const handleToggleRow = (row: TallyExpenseQueueRow, checked: boolean) => {
     if (!canPush || !isRowSelectableForBatch(row, mode)) return;
     setSelectedIds((prev) => {
@@ -324,11 +348,21 @@ export function TallyShipmentExpensesPanel({
 
   const handleAddEarlierMembers = (members: TallyExpenseQueueRow[]) => {
     if (!canPush) return;
+    const fixable = members.filter((m) => getChaCoveringScope(m, mode) !== null);
+    if (fixable.length === 0) return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      for (const m of members) {
-        if (isRowSelectableForBatch(m, mode)) {
-          next.add(m.expenseInvoiceId);
+      for (const m of fixable) {
+        next.add(m.expenseInvoiceId);
+      }
+      return next;
+    });
+    setScopeOverrides((prev) => {
+      const next = { ...prev };
+      for (const m of fixable) {
+        const scope = getChaCoveringScope(m, mode);
+        if (scope) {
+          next[m.expenseInvoiceId] = scope;
         }
       }
       return next;
@@ -585,16 +619,27 @@ export function TallyShipmentExpensesPanel({
                           (row.chaGroupCount ?? 0) > 1 &&
                           Boolean(row.chaReimburseInvoiceNo);
 
-                        const earlierUnselected = checked
-                          ? findUnselectedEarlierChaMembers(
-                              row,
-                              selectedGroup.rows,
-                              validSelectedSet,
-                            )
-                          : [];
-                        const earlierSelectable = earlierUnselected.filter((m) =>
-                          isRowSelectableForBatch(m, mode),
+                        const rowCoversCha = chaCoveredIds.has(row.expenseInvoiceId);
+                        const earlierUncovered =
+                          checked && rowCoversCha
+                            ? findUnselectedEarlierChaMembers(row, rows, chaCoveredIds)
+                            : [];
+                        const earlierHere = earlierUncovered.filter(
+                          (m) => m.shipmentId === selectedGroup.shipmentId,
                         );
+                        const earlierNotSelected = earlierHere.filter(
+                          (m) => !validSelectedSet.has(m.expenseInvoiceId),
+                        );
+                        const earlierBillOnly = earlierHere.filter((m) =>
+                          validSelectedSet.has(m.expenseInvoiceId),
+                        );
+                        const earlierElsewhere = earlierUncovered.filter(
+                          (m) => m.shipmentId !== selectedGroup.shipmentId,
+                        );
+                        const earlierFixable = earlierHere.filter(
+                          (m) => getChaCoveringScope(m, mode) !== null,
+                        );
+                        const firstElsewhere = earlierElsewhere[0];
 
                         return (
                           <React.Fragment key={row.expenseInvoiceId}>
@@ -758,29 +803,64 @@ export function TallyShipmentExpensesPanel({
                               </TableCell>
                             </TableRow>
 
-                            {earlierUnselected.length > 0 && (
+                            {earlierUncovered.length > 0 && (
                               <TableRow className="bg-warning-subtle/40 hover:bg-warning-subtle/50">
                                 <TableCell colSpan={12} className="py-2">
                                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-warning">
-                                    <div className="flex items-center gap-2">
-                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                      <span>
-                                        Earlier invoice in CHA {row.chaReimburseInvoiceNo} (
-                                        {earlierUnselected.map((m) => m.chaGroupIndex).join(', ')} of{' '}
-                                        {row.chaGroupCount}) is not selected — push the group in
-                                        order.
-                                      </span>
+                                    <div className="flex items-start gap-2">
+                                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                      <div className="space-y-0.5">
+                                        {earlierNotSelected.length > 0 && (
+                                          <p>
+                                            Earlier invoice in CHA {row.chaReimburseInvoiceNo} (
+                                            {formatGroupPositions(earlierNotSelected)} of{' '}
+                                            {row.chaGroupCount}) is not selected — push the group
+                                            in order.
+                                          </p>
+                                        )}
+                                        {earlierBillOnly.length > 0 && (
+                                          <p>
+                                            Earlier invoice in CHA {row.chaReimburseInvoiceNo} (
+                                            {formatGroupPositions(earlierBillOnly)} of{' '}
+                                            {row.chaGroupCount}) is selected as Bill Only — its CHA
+                                            entry will not be pushed first.
+                                          </p>
+                                        )}
+                                        {earlierElsewhere.map((m) => (
+                                          <p key={m.expenseInvoiceId}>
+                                            Earlier invoice in CHA {row.chaReimburseInvoiceNo} (
+                                            {m.chaGroupIndex} of {row.chaGroupCount}) belongs to
+                                            shipment {m.shipmentInvoiceNo || m.shipmentId} — push it
+                                            from that shipment first.
+                                          </p>
+                                        ))}
+                                      </div>
                                     </div>
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      disabled={!canPush || earlierSelectable.length === 0}
-                                      onClick={() => handleAddEarlierMembers(earlierSelectable)}
-                                      className="h-7 px-2.5 text-xs"
-                                    >
-                                      Add
-                                    </Button>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {earlierHere.length > 0 && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          disabled={!canPush || earlierFixable.length === 0}
+                                          onClick={() => handleAddEarlierMembers(earlierFixable)}
+                                          className="h-7 px-2.5 text-xs"
+                                        >
+                                          Add
+                                        </Button>
+                                      )}
+                                      {firstElsewhere && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          onClick={() => onSelectShipmentId(firstElsewhere.shipmentId)}
+                                          className="h-7 px-2.5 text-xs"
+                                        >
+                                          Open {firstElsewhere.shipmentInvoiceNo || firstElsewhere.shipmentId}
+                                        </Button>
+                                      )}
+                                    </div>
                                   </div>
                                 </TableCell>
                               </TableRow>

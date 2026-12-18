@@ -489,6 +489,69 @@ describe('TallyBatchExpensePreviewDialog', () => {
     expect(onMutated).toHaveBeenCalledTimes(1);
   });
 
+  it('releases the run lock and still calls onMutated when the dialog reloads during a push', async () => {
+    const pending = createDeferred<Awaited<ReturnType<typeof tallyService.pushBothExpenseVouchers>>>();
+    vi.mocked(tallyService.pushBothExpenseVouchers).mockReturnValue(pending.promise);
+
+    const onMutated = vi.fn();
+    const firstItems: SelectedBatchExpenseItem[] = [
+      { row: rowById('EXP-CHA-1'), scope: 'BILL_AND_CHA' },
+    ];
+
+    const { rerender } = render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={firstItems}
+        settings={liveSettings}
+        onMutated={onMutated}
+      />,
+    );
+
+    await screen.findByDisplayValue('DEVP/INZI260730-01/30.07.26');
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+    const pushBtn = screen.getByRole('button', { name: /Push to Tally/i });
+    await waitFor(() => expect(pushBtn).toBeEnabled());
+    fireEvent.click(pushBtn);
+    const confirmText = await screen.findByText(/Confirm Batch Tally Push/i);
+    const confirmDialog = confirmText.closest('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: /^Push$/i }));
+
+    await waitFor(() => expect(tallyService.pushBothExpenseVouchers).toHaveBeenCalledTimes(1));
+    // The footer Close button (the dialog's corner X also has the accessible name "Close")
+    const footerClose = () =>
+      screen
+        .getAllByRole('button', { name: /^Close$/i })
+        .find((b) => !b.querySelector('.sr-only')) as HTMLButtonElement;
+    expect(footerClose()).toBeDisabled();
+
+    // Items change while the push is in flight -> the dialog reloads (new load sequence)
+    rerender(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={[{ row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' }]}
+        settings={liveSettings}
+        onMutated={onMutated}
+      />,
+    );
+
+    pending.resolve({
+      bill: makePushResult('EXPENSE_BILL', 'PUSHED'),
+      cha: makePushResult('EXPENSE_CHA_REIMB', 'PUSHED'),
+      allSucceeded: true,
+      summary: 'Bill: PUSHED; CHA: PUSHED',
+    });
+
+    await waitFor(() => expect(onMutated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(footerClose()).toBeEnabled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i })).toBeEnabled(),
+    );
+  });
+
   it('5. CHA group guard skips later group member when earlier member ends PARTIAL, while pushing unrelated later invoice', async () => {
     vi.mocked(tallyService.pushBothExpenseVouchers).mockResolvedValue({
       bill: makePushResult('EXPENSE_BILL', 'PUSHED'),

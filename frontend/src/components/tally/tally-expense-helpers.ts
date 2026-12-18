@@ -307,19 +307,23 @@ export function countBatchVouchers(items: { scope: BatchPushScope }[]): number {
 }
 
 /**
- * Finds earlier, unfinished, unselected members of the same CHA reimbursement group within a shipment.
+ * Finds earlier members of the same CHA reimbursement group whose CHA entry is not finished and
+ * is not covered by the current batch. CHA groups are keyed by clearing agent + CHA invoice number
+ * and can span shipments, so pass the full queue as `candidateRows`. `chaCoveredIds` must hold only
+ * the selected invoices whose batch scope pushes the CHA entry (`BILL_AND_CHA` or `CHA_ONLY`); an
+ * invoice selected as `BILL_ONLY` does not cover its CHA entry.
  */
 export function findUnselectedEarlierChaMembers(
   row: TallyExpenseQueueRow,
-  shipmentRows: TallyExpenseQueueRow[],
-  selectedIds: ReadonlySet<string>,
+  candidateRows: TallyExpenseQueueRow[],
+  chaCoveredIds: ReadonlySet<string>,
 ): TallyExpenseQueueRow[] {
   const groupKey = row.chaGroupKey?.trim();
   if (!row.isPaidByClearingAgent || !groupKey) {
     return [];
   }
   const targetIndex = row.chaGroupIndex ?? 0;
-  return shipmentRows
+  return candidateRows
     .filter(
       (candidate) =>
         candidate.expenseInvoiceId !== row.expenseInvoiceId &&
@@ -327,7 +331,7 @@ export function findUnselectedEarlierChaMembers(
         candidate.chaGroupKey?.trim() === groupKey &&
         (candidate.chaGroupIndex ?? 0) < targetIndex &&
         !FINISHED_ENTRY_STATUSES.has(candidate.chaStatus) &&
-        !selectedIds.has(candidate.expenseInvoiceId),
+        !chaCoveredIds.has(candidate.expenseInvoiceId),
     )
     .sort((a, b) => (a.chaGroupIndex ?? 0) - (b.chaGroupIndex ?? 0));
 }

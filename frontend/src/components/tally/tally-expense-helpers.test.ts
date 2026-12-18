@@ -224,6 +224,27 @@ describe('tally-expense-helpers (shipment grouping & batch scopes)', () => {
       ).toEqual([]);
     });
 
+    it('finds earlier members in other shipments when given the full queue', () => {
+      const cha1Elsewhere: TallyExpenseQueueRow = {
+        ...byId('EXP-CHA-1'),
+        shipmentId: 'SHP-201',
+        shipmentInvoiceNo: 'OTHER/INV-01',
+      };
+      const cha2 = byId('EXP-CHA-2');
+      expect(
+        findUnselectedEarlierChaMembers(cha2, [cha1Elsewhere, cha2], new Set(['EXP-CHA-2'])),
+      ).toEqual([cha1Elsewhere]);
+    });
+
+    it('treats an earlier member outside chaCoveredIds (e.g. selected as Bill Only) as uncovered', () => {
+      const cha1 = byId('EXP-CHA-1');
+      const cha2 = byId('EXP-CHA-2');
+      // EXP-CHA-1 is selected but as BILL_ONLY, so only EXP-CHA-2 covers its CHA entry
+      expect(findUnselectedEarlierChaMembers(cha2, [cha1, cha2], new Set(['EXP-CHA-2']))).toEqual([
+        cha1,
+      ]);
+    });
+
     it('excludes earlier CHA members whose CHA entry is already finished', () => {
       const cha1Finished: TallyExpenseQueueRow = {
         ...byId('EXP-CHA-1'),

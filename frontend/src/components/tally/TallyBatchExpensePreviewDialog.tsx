@@ -451,6 +451,9 @@ export function TallyBatchExpensePreviewDialog({
     safetySeqRef.current += 1;
     stopRequestedRef.current = false;
     setStopRequested(false);
+    setIsRunning(false);
+    setCheckingSafety(false);
+    setRetrying(false);
     setConfirmPushOpen(false);
     setRunSummaryBanner(null);
     setBatchDate('');
@@ -909,232 +912,237 @@ export function TallyBatchExpensePreviewDialog({
       }
     };
 
-    for (let idx = 0; idx < workingStates.length; idx += 1) {
-      const item = workingStates[idx];
-      if (!item || !item.included || isItemFinished(item) || !item.previews) continue;
+    try {
+      for (let idx = 0; idx < workingStates.length; idx += 1) {
+        const item = workingStates[idx];
+        if (!item || !item.included || isItemFinished(item) || !item.previews) continue;
 
-      if (stopRequestedRef.current) {
-        markRemainingNotRun(idx, 'Stopped before processing.');
-        break;
-      }
+        if (stopRequestedRef.current) {
+          markRemainingNotRun(idx, 'Stopped before processing.');
+          break;
+        }
 
-      const groupKey = item.row.chaGroupKey?.trim();
-      if (groupKey && failedChaGroupKeys.has(groupKey)) {
-        item.runStatus = 'SKIPPED';
-        item.runMessage = `Skipped because an earlier invoice sharing CHA ${item.row.chaReimburseInvoiceNo || groupKey} did not finish.`;
-        item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
-        commitWorkingState(idx);
-        continue;
-      }
-
-      item.runStatus = 'RUNNING';
-      item.runMessage = null;
-      commitWorkingState(idx);
-
-      const isProvisional = provisionalChaIds.has(item.expenseInvoiceId);
-
-      if (runMode === 'LIVE') {
-        try {
-          if (item.scope === 'BILL_AND_CHA') {
-            const billReq = buildItemPushRequest(item, 'EXPENSE_BILL', false);
-            const chaReq = buildItemPushRequest(item, 'EXPENSE_CHA_REIMB', isProvisional);
-            const res = await tallyService.pushBothExpenseVouchers(billReq, chaReq);
-            if (reqSeq !== loadSeqRef.current) return;
-
-            item.billOutcome = res.bill ?? null;
-            item.chaOutcome = res.cha ?? null;
-            item.safety.EXPENSE_BILL =
-              res.bill?.status === 'PUSHED' ? (res.bill.safetyReport ?? null) : null;
-            item.safety.EXPENSE_CHA_REIMB =
-              res.cha?.status === 'PUSHED' ? (res.cha.safetyReport ?? null) : null;
-
-            if (res.allSucceeded) {
-              item.runStatus = 'PUSHED';
-            } else if (res.bill?.status === 'PUSHED') {
-              item.runStatus = 'PARTIAL';
-            } else {
-              const billStatus = res.bill?.status;
-              item.runStatus =
-                billStatus === 'BLOCKED' ||
-                billStatus === 'UNKNOWN' ||
-                billStatus === 'INCIDENT' ||
-                billStatus === 'FAILED'
-                  ? billStatus
-                  : 'FAILED';
-            }
-            item.runMessage = res.summary || res.cha?.message || res.bill?.message || null;
-
-            const hasBlockingVerify =
-              res.bill?.status === 'UNKNOWN' ||
-              res.bill?.status === 'INCIDENT' ||
-              res.cha?.status === 'UNKNOWN' ||
-              res.cha?.status === 'INCIDENT';
-            if (hasBlockingVerify) {
-              item.included = false;
-            }
-            commitWorkingState(idx);
-
-            if (item.runStatus !== 'PUSHED' && groupKey) {
-              failedChaGroupKeys.add(groupKey);
-            }
-
-            if (hasBlockingVerify) {
-              const stopStatus =
-                res.bill?.status === 'INCIDENT' || res.cha?.status === 'INCIDENT'
-                  ? 'INCIDENT'
-                  : 'UNKNOWN';
-              markRemainingNotRun(idx + 1, `Stopped after ${stopStatus} push status.`);
-              break;
-            }
-          } else {
-            const kind = getCheckableEntryKind(item.scope);
-            const req = buildItemPushRequest(
-              item,
-              kind,
-              kind === 'EXPENSE_CHA_REIMB' && isProvisional,
-            );
-            const res = await tallyService.pushExpenseVoucher(req);
-            if (reqSeq !== loadSeqRef.current) return;
-
-            if (kind === 'EXPENSE_BILL') {
-              item.billOutcome = res;
-            } else {
-              item.chaOutcome = res;
-            }
-            item.safety[kind] = res.status === 'PUSHED' ? (res.safetyReport ?? null) : null;
-
-            item.runStatus =
-              res.status === 'PUSHED' ||
-              res.status === 'FAILED' ||
-              res.status === 'BLOCKED' ||
-              res.status === 'UNKNOWN' ||
-              res.status === 'INCIDENT'
-                ? res.status
-                : 'FAILED';
-            item.runMessage = res.message || null;
-
-            const hasBlockingVerify =
-              res.status === 'UNKNOWN' || res.status === 'INCIDENT';
-            if (hasBlockingVerify) {
-              item.included = false;
-            }
-            commitWorkingState(idx);
-
-            if (item.runStatus !== 'PUSHED' && groupKey) {
-              failedChaGroupKeys.add(groupKey);
-            }
-
-            if (hasBlockingVerify) {
-              markRemainingNotRun(idx + 1, `Stopped after ${res.status} push status.`);
-              break;
-            }
-          }
-        } catch (err) {
-          if (reqSeq !== loadSeqRef.current) return;
-          if (isWaitingForCompanySwitchError(err)) {
-            onCompanySwitchWaitDetectedRef.current?.();
-          }
+        const groupKey = item.row.chaGroupKey?.trim();
+        if (groupKey && failedChaGroupKeys.has(groupKey)) {
+          item.runStatus = 'SKIPPED';
+          item.runMessage = `Skipped because an earlier invoice sharing CHA ${item.row.chaReimburseInvoiceNo || groupKey} did not finish.`;
           item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
-          item.runStatus = 'FAILED';
-          item.runMessage = err instanceof Error ? err.message : String(err);
           commitWorkingState(idx);
-          if (groupKey) {
-            failedChaGroupKeys.add(groupKey);
-          }
-          markRemainingNotRun(idx + 1, 'Stopped after error.');
-          break;
+          continue;
         }
-      } else {
-        // XML Export mode (Phase 1a)
-        let billExportedForPair = false;
-        try {
-          if (item.scope === 'BILL_AND_CHA') {
-            const billRes = await tallyService.exportExpenseVoucherXml(
-              buildItemPushRequest(item, 'EXPENSE_BILL', false),
-            );
-            if (reqSeq !== loadSeqRef.current) return;
-            const billFile =
-              billRes.fileName || `tally-expense_bill-${item.expenseInvoiceId}.xml`;
-            if (billRes.xmlContent) {
-              downloadXmlText(billFile, billRes.xmlContent);
-            }
-            item.safety.EXPENSE_BILL = billRes.safetyReport ?? null;
-            billExportedForPair = true;
 
-            const chaRes = await tallyService.exportExpenseVoucherXml(
-              buildItemPushRequest(item, 'EXPENSE_CHA_REIMB', isProvisional),
-            );
-            if (reqSeq !== loadSeqRef.current) return;
-            const chaFile =
-              chaRes.fileName || `tally-expense_cha_reimb-${item.expenseInvoiceId}.xml`;
-            if (chaRes.xmlContent) {
-              downloadXmlText(chaFile, chaRes.xmlContent);
+        item.runStatus = 'RUNNING';
+        item.runMessage = null;
+        commitWorkingState(idx);
+
+        const isProvisional = provisionalChaIds.has(item.expenseInvoiceId);
+
+        if (runMode === 'LIVE') {
+          try {
+            if (item.scope === 'BILL_AND_CHA') {
+              const billReq = buildItemPushRequest(item, 'EXPENSE_BILL', false);
+              const chaReq = buildItemPushRequest(item, 'EXPENSE_CHA_REIMB', isProvisional);
+              const res = await tallyService.pushBothExpenseVouchers(billReq, chaReq);
+              if (reqSeq !== loadSeqRef.current) break;
+
+              item.billOutcome = res.bill ?? null;
+              item.chaOutcome = res.cha ?? null;
+              item.safety.EXPENSE_BILL =
+                res.bill?.status === 'PUSHED' ? (res.bill.safetyReport ?? null) : null;
+              item.safety.EXPENSE_CHA_REIMB =
+                res.cha?.status === 'PUSHED' ? (res.cha.safetyReport ?? null) : null;
+
+              if (res.allSucceeded) {
+                item.runStatus = 'PUSHED';
+              } else if (res.bill?.status === 'PUSHED') {
+                item.runStatus = 'PARTIAL';
+              } else {
+                const billStatus = res.bill?.status;
+                item.runStatus =
+                  billStatus === 'BLOCKED' ||
+                  billStatus === 'UNKNOWN' ||
+                  billStatus === 'INCIDENT' ||
+                  billStatus === 'FAILED'
+                    ? billStatus
+                    : 'FAILED';
+              }
+              item.runMessage = res.summary || res.cha?.message || res.bill?.message || null;
+
+              const hasBlockingVerify =
+                res.bill?.status === 'UNKNOWN' ||
+                res.bill?.status === 'INCIDENT' ||
+                res.cha?.status === 'UNKNOWN' ||
+                res.cha?.status === 'INCIDENT';
+              if (hasBlockingVerify) {
+                item.included = false;
+              }
+              commitWorkingState(idx);
+
+              if (item.runStatus !== 'PUSHED' && groupKey) {
+                failedChaGroupKeys.add(groupKey);
+              }
+
+              if (hasBlockingVerify) {
+                const stopStatus =
+                  res.bill?.status === 'INCIDENT' || res.cha?.status === 'INCIDENT'
+                    ? 'INCIDENT'
+                    : 'UNKNOWN';
+                markRemainingNotRun(idx + 1, `Stopped after ${stopStatus} push status.`);
+                break;
+              }
+            } else {
+              const kind = getCheckableEntryKind(item.scope);
+              const req = buildItemPushRequest(
+                item,
+                kind,
+                kind === 'EXPENSE_CHA_REIMB' && isProvisional,
+              );
+              const res = await tallyService.pushExpenseVoucher(req);
+              if (reqSeq !== loadSeqRef.current) break;
+
+              if (kind === 'EXPENSE_BILL') {
+                item.billOutcome = res;
+              } else {
+                item.chaOutcome = res;
+              }
+              item.safety[kind] = res.status === 'PUSHED' ? (res.safetyReport ?? null) : null;
+
+              item.runStatus =
+                res.status === 'PUSHED' ||
+                res.status === 'FAILED' ||
+                res.status === 'BLOCKED' ||
+                res.status === 'UNKNOWN' ||
+                res.status === 'INCIDENT'
+                  ? res.status
+                  : 'FAILED';
+              item.runMessage = res.message || null;
+
+              const hasBlockingVerify =
+                res.status === 'UNKNOWN' || res.status === 'INCIDENT';
+              if (hasBlockingVerify) {
+                item.included = false;
+              }
+              commitWorkingState(idx);
+
+              if (item.runStatus !== 'PUSHED' && groupKey) {
+                failedChaGroupKeys.add(groupKey);
+              }
+
+              if (hasBlockingVerify) {
+                markRemainingNotRun(idx + 1, `Stopped after ${res.status} push status.`);
+                break;
+              }
             }
-            item.safety.EXPENSE_CHA_REIMB = chaRes.safetyReport ?? null;
-            item.runStatus = 'EXPORTED';
-            item.runMessage = `Exported ${billFile}, ${chaFile}`;
-            commitWorkingState(idx);
-          } else {
-            const kind = getCheckableEntryKind(item.scope);
-            const res = await tallyService.exportExpenseVoucherXml(
-              buildItemPushRequest(item, kind, kind === 'EXPENSE_CHA_REIMB' && isProvisional),
-            );
-            if (reqSeq !== loadSeqRef.current) return;
-            const fileName =
-              res.fileName || `tally-${kind.toLowerCase()}-${item.expenseInvoiceId}.xml`;
-            if (res.xmlContent) {
-              downloadXmlText(fileName, res.xmlContent);
+          } catch (err) {
+            if (reqSeq !== loadSeqRef.current) break;
+            if (isWaitingForCompanySwitchError(err)) {
+              onCompanySwitchWaitDetectedRef.current?.();
             }
-            item.safety[kind] = res.safetyReport ?? null;
-            item.runStatus = 'EXPORTED';
-            item.runMessage = `Exported ${fileName}`;
-            commitWorkingState(idx);
-          }
-        } catch (err) {
-          if (reqSeq !== loadSeqRef.current) return;
-          const isCompanyWait = isWaitingForCompanySwitchError(err);
-          if (isCompanyWait) {
-            onCompanySwitchWaitDetectedRef.current?.();
-          }
-          if (!billExportedForPair) {
             item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
-          } else {
-            item.safety.EXPENSE_CHA_REIMB = null;
+            item.runStatus = 'FAILED';
+            item.runMessage = err instanceof Error ? err.message : String(err);
+            commitWorkingState(idx);
+            if (groupKey) {
+              failedChaGroupKeys.add(groupKey);
+            }
+            markRemainingNotRun(idx + 1, 'Stopped after error.');
+            break;
           }
-          item.runStatus = billExportedForPair ? 'PARTIAL' : 'FAILED';
-          item.runMessage = err instanceof Error ? err.message : String(err);
-          commitWorkingState(idx);
-          if (groupKey) {
-            failedChaGroupKeys.add(groupKey);
+        } else {
+          // XML Export mode (Phase 1a)
+          let billExportedForPair = false;
+          try {
+            if (item.scope === 'BILL_AND_CHA') {
+              const billRes = await tallyService.exportExpenseVoucherXml(
+                buildItemPushRequest(item, 'EXPENSE_BILL', false),
+              );
+              if (reqSeq !== loadSeqRef.current) break;
+              const billFile =
+                billRes.fileName || `tally-expense_bill-${item.expenseInvoiceId}.xml`;
+              if (billRes.xmlContent) {
+                downloadXmlText(billFile, billRes.xmlContent);
+              }
+              item.safety.EXPENSE_BILL = billRes.safetyReport ?? null;
+              billExportedForPair = true;
+
+              const chaRes = await tallyService.exportExpenseVoucherXml(
+                buildItemPushRequest(item, 'EXPENSE_CHA_REIMB', isProvisional),
+              );
+              if (reqSeq !== loadSeqRef.current) break;
+              const chaFile =
+                chaRes.fileName || `tally-expense_cha_reimb-${item.expenseInvoiceId}.xml`;
+              if (chaRes.xmlContent) {
+                downloadXmlText(chaFile, chaRes.xmlContent);
+              }
+              item.safety.EXPENSE_CHA_REIMB = chaRes.safetyReport ?? null;
+              item.runStatus = 'EXPORTED';
+              item.runMessage = `Exported ${billFile}, ${chaFile}`;
+              commitWorkingState(idx);
+            } else {
+              const kind = getCheckableEntryKind(item.scope);
+              const res = await tallyService.exportExpenseVoucherXml(
+                buildItemPushRequest(item, kind, kind === 'EXPENSE_CHA_REIMB' && isProvisional),
+              );
+              if (reqSeq !== loadSeqRef.current) break;
+              const fileName =
+                res.fileName || `tally-${kind.toLowerCase()}-${item.expenseInvoiceId}.xml`;
+              if (res.xmlContent) {
+                downloadXmlText(fileName, res.xmlContent);
+              }
+              item.safety[kind] = res.safetyReport ?? null;
+              item.runStatus = 'EXPORTED';
+              item.runMessage = `Exported ${fileName}`;
+              commitWorkingState(idx);
+            }
+          } catch (err) {
+            if (reqSeq !== loadSeqRef.current) break;
+            const isCompanyWait = isWaitingForCompanySwitchError(err);
+            if (isCompanyWait) {
+              onCompanySwitchWaitDetectedRef.current?.();
+            }
+            if (!billExportedForPair) {
+              item.safety = { EXPENSE_BILL: null, EXPENSE_CHA_REIMB: null };
+            } else {
+              item.safety.EXPENSE_CHA_REIMB = null;
+            }
+            item.runStatus = billExportedForPair ? 'PARTIAL' : 'FAILED';
+            item.runMessage = err instanceof Error ? err.message : String(err);
+            commitWorkingState(idx);
+            if (groupKey) {
+              failedChaGroupKeys.add(groupKey);
+            }
+            markRemainingNotRun(
+              idx + 1,
+              isCompanyWait
+                ? 'Stopped while waiting for Tally company switch.'
+                : 'Stopped after error.',
+            );
+            break;
           }
-          markRemainingNotRun(
-            idx + 1,
-            isCompanyWait
-              ? 'Stopped while waiting for Tally company switch.'
-              : 'Stopped after error.',
-          );
-          break;
         }
       }
+    } finally {
+      // Always release the run lock and refresh the queue: vouchers may already be in Tally even
+      // if this run was superseded by a reload or an unexpected error escaped the loop.
+      if (reqSeq === loadSeqRef.current) {
+        setIsRunning(false);
+        setStopRequested(false);
+        stopRequestedRef.current = false;
+
+        const banner = buildRunSummaryBanner(workingStates, runMode);
+        setRunSummaryBanner(banner);
+        if (banner.variant === 'success') {
+          toast.success(`${banner.title}: ${banner.description}`);
+        } else if (banner.variant === 'warning') {
+          toast.warning(`${banner.title}: ${banner.description}`);
+        } else {
+          toast.error(`${banner.title}: ${banner.description}`);
+        }
+      }
+
+      onMutatedRef.current?.();
     }
-
-    setIsRunning(false);
-    setStopRequested(false);
-    stopRequestedRef.current = false;
-
-    const banner = buildRunSummaryBanner(workingStates, runMode);
-    setRunSummaryBanner(banner);
-    if (banner.variant === 'success') {
-      toast.success(`${banner.title}: ${banner.description}`);
-    } else if (banner.variant === 'warning') {
-      toast.warning(`${banner.title}: ${banner.description}`);
-    } else {
-      toast.error(`${banner.title}: ${banner.description}`);
-    }
-
-    onMutatedRef.current?.();
   };
-
   const handleRetryFailed = async () => {
     if (isBusy || loading) return;
     const retryableItems = itemStates.filter(isItemRetryable);

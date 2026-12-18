@@ -178,6 +178,73 @@ describe('TallyShipmentExpensesPanel', () => {
     ]);
   });
 
+  it('warns when an earlier CHA group member is selected as Bill Only and Add switches it back to Bill + CHA', async () => {
+    render(
+      <TallyShipmentExpensesPanel
+        rows={queueFixtures}
+        canPush={true}
+        mode="LIVE"
+        selectedShipmentId="SHP-102"
+        onSelectShipmentId={vi.fn()}
+        onOpenSinglePreview={vi.fn()}
+        onOpenBatchPreview={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Select All Ready/i }));
+    expect(screen.queryByText(/Earlier invoice in CHA 377A/i)).not.toBeInTheDocument();
+
+    const scopeSelect = screen.getByRole('combobox', {
+      name: /Push scope for KINVLCL262715765/i,
+    });
+    fireEvent.keyDown(scopeSelect, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Bill Only' }));
+
+    expect(
+      screen.getByText(
+        /Earlier invoice in CHA 377A \(1 of 2\) is selected as Bill Only — its CHA entry will not be pushed first\./i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/2 invoice\(s\) • 2 voucher\(s\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.queryByText(/Earlier invoice in CHA 377A/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/2 invoice\(s\) • 3 voucher\(s\)/i)).toBeInTheDocument();
+  });
+
+  it('warns about an earlier CHA group member in another shipment and offers to open that shipment', () => {
+    const onSelectShipmentId = vi.fn();
+    const rows: TallyExpenseQueueRow[] = queueFixtures.map((r) =>
+      r.expenseInvoiceId === 'EXP-CHA-1'
+        ? { ...r, shipmentId: 'SHP-201', shipmentInvoiceNo: 'OTHER/INV-01' }
+        : r,
+    );
+
+    render(
+      <TallyShipmentExpensesPanel
+        rows={rows}
+        canPush={true}
+        mode="LIVE"
+        selectedShipmentId="SHP-102"
+        onSelectShipmentId={onSelectShipmentId}
+        onOpenSinglePreview={vi.fn()}
+        onOpenBatchPreview={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select MAAGILI260900290' }));
+
+    expect(
+      screen.getByText(
+        /Earlier invoice in CHA 377A \(1 of 2\) belongs to shipment OTHER\/INV-01 — push it from that shipment first\./i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open OTHER/INV-01' }));
+    expect(onSelectShipmentId).toHaveBeenCalledWith('SHP-201');
+  });
+
   it('updates voucher count from 3 to 2 when changing EXP-CHA-1 scope to Bill Only', async () => {
     const onSelectShipmentId = vi.fn();
     const onOpenSinglePreview = vi.fn();
