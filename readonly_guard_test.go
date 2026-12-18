@@ -83,18 +83,28 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 	// Exhaustive classification check for every exported method on *tally.ControlService.
 	const tallyPkgPrefix = "github.com/janayuv/import-manager-next/backend/services/tally.ControlService."
 	tallyReadOnlyBlockedMethods := map[string]bool{
-		tallyPkgPrefix + "TestConnection":   true,
-		tallyPkgPrefix + "SyncFromTally":    true,
-		tallyPkgPrefix + "RunSafetyCheck":   true,
-		tallyPkgPrefix + "SaveSettings":     true,
-		tallyPkgPrefix + "SaveMappings":     true,
-		tallyPkgPrefix + "ExportVoucherXML": true,
-		tallyPkgPrefix + "PushVoucher":      true,
-		tallyPkgPrefix + "PushBothVouchers": true,
-		tallyPkgPrefix + "VerifyPushStatus":    true,
-		tallyPkgPrefix + "ResetPushLock":       true,
-		tallyPkgPrefix + "MarkManualEntryDone": true,
-		tallyPkgPrefix + "UndoManualEntryDone": true,
+		tallyPkgPrefix + "TestConnection":              true,
+		tallyPkgPrefix + "SyncFromTally":               true,
+		tallyPkgPrefix + "RunSafetyCheck":              true,
+		tallyPkgPrefix + "SaveSettings":                true,
+		tallyPkgPrefix + "SaveMappings":                true,
+		tallyPkgPrefix + "ExportVoucherXML":            true,
+		tallyPkgPrefix + "PushVoucher":                 true,
+		tallyPkgPrefix + "PushBothVouchers":            true,
+		tallyPkgPrefix + "VerifyPushStatus":            true,
+		tallyPkgPrefix + "ResetPushLock":               true,
+		tallyPkgPrefix + "MarkManualEntryDone":         true,
+		tallyPkgPrefix + "UndoManualEntryDone":         true,
+		tallyPkgPrefix + "SaveExpenseMappings":         true,
+		tallyPkgPrefix + "RunExpenseSafetyCheck":       true,
+		tallyPkgPrefix + "ExportExpenseVoucherXML":     true,
+		tallyPkgPrefix + "PushExpenseVoucher":          true,
+		tallyPkgPrefix + "PushBothExpenseVouchers":     true,
+		tallyPkgPrefix + "VerifyExpensePushStatus":     true,
+		tallyPkgPrefix + "ResetExpensePushLock":        true,
+		tallyPkgPrefix + "MarkExpenseManualDone":       true,
+		tallyPkgPrefix + "BulkMarkExpenseManualDone":   true,
+		tallyPkgPrefix + "UndoExpenseManualDone":       true,
 	}
 	tallyType := reflect.TypeOf(tally.NewControlService(rt.Tally))
 	if tallyType == nil {
@@ -224,6 +234,11 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		"GetCachedMasters",
 		"ListPushLogs",
 		"IsPushInProgress",
+		"GetExpenseMappings",
+		"ListEligibleExpenseInvoices",
+		"PreviewExpenseVouchers",
+		"ListExpensePushLogs",
+		"ScanTallyExpenseMatches",
 	}
 	for idx, method := range tallyAllowed {
 		fqn := tallyPkgPrefix + method
@@ -268,6 +283,16 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		{"tally.SaveMappings", fnv32a(tallyPkgPrefix + "SaveMappings")},
 		{"tally.MarkManualEntryDone", fnv32a(tallyPkgPrefix + "MarkManualEntryDone")},
 		{"tally.UndoManualEntryDone", fnv32a(tallyPkgPrefix + "UndoManualEntryDone")},
+		{"tally.SaveExpenseMappings", fnv32a(tallyPkgPrefix + "SaveExpenseMappings")},
+		{"tally.RunExpenseSafetyCheck", fnv32a(tallyPkgPrefix + "RunExpenseSafetyCheck")},
+		{"tally.ExportExpenseVoucherXML", fnv32a(tallyPkgPrefix + "ExportExpenseVoucherXML")},
+		{"tally.PushExpenseVoucher", fnv32a(tallyPkgPrefix + "PushExpenseVoucher")},
+		{"tally.PushBothExpenseVouchers", fnv32a(tallyPkgPrefix + "PushBothExpenseVouchers")},
+		{"tally.VerifyExpensePushStatus", fnv32a(tallyPkgPrefix + "VerifyExpensePushStatus")},
+		{"tally.ResetExpensePushLock", fnv32a(tallyPkgPrefix + "ResetExpensePushLock")},
+		{"tally.MarkExpenseManualDone", fnv32a(tallyPkgPrefix + "MarkExpenseManualDone")},
+		{"tally.BulkMarkExpenseManualDone", fnv32a(tallyPkgPrefix + "BulkMarkExpenseManualDone")},
+		{"tally.UndoExpenseManualDone", fnv32a(tallyPkgPrefix + "UndoExpenseManualDone")},
 	}
 	for _, tc := range blockedCases {
 		rec := sendCall(map[string]any{

@@ -81,6 +81,17 @@ const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
   writeTimeoutSec: 15,
   livePushEnabled: false,
   requireDeliveryForPush: true,
+  expenseVoucherType: 'Expenses Journal',
+  expenseCgstLedger: 'CGST Receivable',
+  expenseSgstLedger: 'SGST Receivable',
+  expenseIgstLedger: 'IGST Receivable',
+  expenseTdsLedger: 'TDS - Contract',
+  expenseRoundOffLedger: 'Round Off',
+  expenseDefaultVoucherDate: 'TODAY',
+  expenseLineRefSource: 'AUTO',
+  expenseNarrationTemplate:
+    '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
+  expenseGoLiveDate: '',
 };
 
 function settingsToInput(s: TallySettings): TallySettingsInput {
@@ -102,6 +113,18 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
     writeTimeoutSec: s.writeTimeoutSec > 0 ? s.writeTimeoutSec : 15,
     livePushEnabled: Boolean(s.livePushEnabled),
     requireDeliveryForPush: Boolean(s.requireDeliveryForPush),
+    expenseVoucherType: s.expenseVoucherType || 'Expenses Journal',
+    expenseCgstLedger: s.expenseCgstLedger || 'CGST Receivable',
+    expenseSgstLedger: s.expenseSgstLedger || 'SGST Receivable',
+    expenseIgstLedger: s.expenseIgstLedger || 'IGST Receivable',
+    expenseTdsLedger: s.expenseTdsLedger || 'TDS - Contract',
+    expenseRoundOffLedger: s.expenseRoundOffLedger || 'Round Off',
+    expenseDefaultVoucherDate: s.expenseDefaultVoucherDate || 'TODAY',
+    expenseLineRefSource: s.expenseLineRefSource || 'AUTO',
+    expenseNarrationTemplate:
+      s.expenseNarrationTemplate ||
+      '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
+    expenseGoLiveDate: s.expenseGoLiveDate || '',
   };
 }
 

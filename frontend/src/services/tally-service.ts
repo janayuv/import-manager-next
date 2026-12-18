@@ -6,6 +6,22 @@ import type {
   TallyCategoryMappingInput,
   TallyConnectionResult,
   TallyDriftDiff,
+  TallyExpenseBillAllocOverride,
+  TallyExpenseBulkManualDoneResult,
+  TallyExpenseLog,
+  TallyExpenseManualDoneRequest,
+  TallyExpenseManualDoneResult,
+  TallyExpenseMappingsBundle,
+  TallyExpenseMappingsInput,
+  TallyExpensePreviews,
+  TallyExpensePushBothResult,
+  TallyExpensePushRequest,
+  TallyExpenseQueueRow,
+  TallyExpenseScanMatch,
+  TallyExpenseSourceInputs,
+  TallyExpenseSourceLine,
+  TallyExpenseTypeMapping,
+  TallyExpenseTypeMappingInput,
   TallyLedger,
   TallyLoadedCompany,
   TallyManualDoneRequest,
@@ -18,6 +34,8 @@ import type {
   TallyPushResult,
   TallySafetyCheck,
   TallySafetyReport,
+  TallyServiceProviderMapping,
+  TallyServiceProviderMappingInput,
   TallySettings,
   TallySettingsInput,
   TallyShipmentPreviews,
@@ -25,6 +43,7 @@ import type {
   TallySupplierMappingInput,
   TallySyncResult,
   TallyVerifyResult,
+  TallyVoucherBillAllocation,
   TallyVoucherLine,
   TallyVoucherLog,
   TallyVoucherPreview,
@@ -39,6 +58,22 @@ export type {
   TallyCategoryMappingInput,
   TallyConnectionResult,
   TallyDriftDiff,
+  TallyExpenseBillAllocOverride,
+  TallyExpenseBulkManualDoneResult,
+  TallyExpenseLog,
+  TallyExpenseManualDoneRequest,
+  TallyExpenseManualDoneResult,
+  TallyExpenseMappingsBundle,
+  TallyExpenseMappingsInput,
+  TallyExpensePreviews,
+  TallyExpensePushBothResult,
+  TallyExpensePushRequest,
+  TallyExpenseQueueRow,
+  TallyExpenseScanMatch,
+  TallyExpenseSourceInputs,
+  TallyExpenseSourceLine,
+  TallyExpenseTypeMapping,
+  TallyExpenseTypeMappingInput,
   TallyLedger,
   TallyLoadedCompany,
   TallyManualDoneRequest,
@@ -51,6 +86,8 @@ export type {
   TallyPushResult,
   TallySafetyCheck,
   TallySafetyReport,
+  TallyServiceProviderMapping,
+  TallyServiceProviderMappingInput,
   TallySettings,
   TallySettingsInput,
   TallyShipmentPreviews,
@@ -58,6 +95,7 @@ export type {
   TallySupplierMappingInput,
   TallySyncResult,
   TallyVerifyResult,
+  TallyVoucherBillAllocation,
   TallyVoucherLine,
   TallyVoucherLog,
   TallyVoucherPreview,
@@ -136,5 +174,59 @@ export const tallyService = {
   },
   isPushInProgress(): Promise<boolean> {
     return TallyBindings.IsPushInProgress();
+  },
+
+  // Expense invoice Tally entry RPCs
+  getExpenseMappings(): Promise<TallyExpenseMappingsBundle> {
+    return TallyBindings.GetExpenseMappings();
+  },
+  saveExpenseMappings(input: TallyExpenseMappingsInput): Promise<TallyExpenseMappingsBundle> {
+    return TallyBindings.SaveExpenseMappings(input);
+  },
+  listEligibleExpenseInvoices(search = ''): Promise<TallyExpenseQueueRow[]> {
+    return TallyBindings.ListEligibleExpenseInvoices(search).then((r) => r ?? []);
+  },
+  previewExpenseVouchers(expenseInvoiceId: string): Promise<TallyExpensePreviews> {
+    return TallyBindings.PreviewExpenseVouchers(expenseInvoiceId);
+  },
+  runExpenseSafetyCheck(req: TallyExpensePushRequest): Promise<TallySafetyReport> {
+    return TallyBindings.RunExpenseSafetyCheck(req);
+  },
+  exportExpenseVoucherXml(req: TallyExpensePushRequest): Promise<TallyXMLResult> {
+    return TallyBindings.ExportExpenseVoucherXML(req);
+  },
+  pushExpenseVoucher(req: TallyExpensePushRequest): Promise<TallyPushResult> {
+    return TallyBindings.PushExpenseVoucher(req);
+  },
+  pushBothExpenseVouchers(
+    billReq: TallyExpensePushRequest,
+    chaReq: TallyExpensePushRequest,
+  ): Promise<TallyExpensePushBothResult> {
+    return TallyBindings.PushBothExpenseVouchers(billReq, chaReq);
+  },
+  verifyExpensePushStatus(logId: string): Promise<TallyVerifyResult> {
+    return TallyBindings.VerifyExpensePushStatus(logId);
+  },
+  resetExpensePushLock(logId: string, reason: string): Promise<void> {
+    return TallyBindings.ResetExpensePushLock(logId, reason);
+  },
+  listExpensePushLogs(expenseInvoiceId = ''): Promise<TallyExpenseLog[]> {
+    return TallyBindings.ListExpensePushLogs(expenseInvoiceId).then((r) => r ?? []);
+  },
+  markExpenseManualDone(req: TallyExpenseManualDoneRequest): Promise<TallyExpenseManualDoneResult> {
+    return TallyBindings.MarkExpenseManualDone(req);
+  },
+  bulkMarkExpenseManualDone(
+    items: TallyExpenseManualDoneRequest[],
+  ): Promise<TallyExpenseBulkManualDoneResult> {
+    return TallyBindings.BulkMarkExpenseManualDone(items);
+  },
+  undoExpenseManualDone(logId: string, reason: string): Promise<void> {
+    return TallyBindings.UndoExpenseManualDone(logId, reason);
+  },
+  scanTallyExpenseMatches(
+    expenseInvoiceIds: string[] | null = null,
+  ): Promise<TallyExpenseScanMatch[]> {
+    return TallyBindings.ScanTallyExpenseMatches(expenseInvoiceIds as string[]).then((r) => r ?? []);
   },
 };

@@ -108,3 +108,78 @@ func (c *ControlService) MarkManualEntryDone(req models.TallyManualDoneRequest) 
 func (c *ControlService) UndoManualEntryDone(logID, reason string) error {
 	return c.svc.UndoManualEntryDone(logID, reason)
 }
+
+// GetExpenseMappings returns all configured service-provider and expense-type Tally ledger mappings.
+func (c *ControlService) GetExpenseMappings() (models.TallyExpenseMappingsBundle, error) {
+	return c.svc.GetExpenseMappings()
+}
+
+// SaveExpenseMappings persists service-provider and expense-type Tally ledger mappings.
+func (c *ControlService) SaveExpenseMappings(in models.TallyExpenseMappingsInput) (models.TallyExpenseMappingsBundle, error) {
+	return c.svc.SaveExpenseMappings(in)
+}
+
+// ListEligibleExpenseInvoices lists active expense invoices alongside eligibility, mapping flags, and drift diffs.
+func (c *ControlService) ListEligibleExpenseInvoices(search string) ([]models.TallyExpenseQueueRow, error) {
+	return c.svc.ListEligibleExpenseInvoices(search)
+}
+
+// PreviewExpenseVouchers builds EXPENSE_BILL and optional EXPENSE_CHA_REIMB previews for an expense invoice.
+func (c *ControlService) PreviewExpenseVouchers(expenseInvoiceID string) (models.TallyExpensePreviews, error) {
+	return c.svc.PreviewExpenseVouchers(expenseInvoiceID)
+}
+
+// RunExpenseSafetyCheck runs pre-flight safety verification for an expense voucher push request.
+func (c *ControlService) RunExpenseSafetyCheck(req models.TallyExpensePushRequest) (models.TallySafetyReport, error) {
+	return c.svc.RunExpenseSafetyCheck(req)
+}
+
+// ExportExpenseVoucherXML builds and records an offline Tally XML export for an expense voucher.
+func (c *ControlService) ExportExpenseVoucherXML(req models.TallyExpensePushRequest) (models.TallyXMLResult, error) {
+	return c.svc.ExportExpenseVoucherXML(req)
+}
+
+// PushExpenseVoucher performs a single-voucher live push to Tally Prime for an expense voucher.
+func (c *ControlService) PushExpenseVoucher(req models.TallyExpensePushRequest) (models.TallyPushResult, error) {
+	return c.svc.PushExpenseVoucher(req)
+}
+
+// PushBothExpenseVouchers sequentially pushes EXPENSE_BILL and EXPENSE_CHA_REIMB vouchers for an expense invoice.
+func (c *ControlService) PushBothExpenseVouchers(billReq, chaReq models.TallyExpensePushRequest) (models.TallyExpensePushBothResult, error) {
+	return c.svc.PushBothExpenseVouchers(billReq, chaReq)
+}
+
+// VerifyExpensePushStatus queries Tally Prime to resolve an UNKNOWN, INCIDENT, or XML_EXPORTED expense log.
+func (c *ControlService) VerifyExpensePushStatus(logID string) (models.TallyVerifyResult, error) {
+	return c.svc.VerifyExpensePushStatus(logID)
+}
+
+// ResetExpensePushLock transitions a PUSHED or INCIDENT expense push lock to RESET after verifying absence in Tally.
+func (c *ControlService) ResetExpensePushLock(logID, reason string) error {
+	return c.svc.ResetExpensePushLock(logID, reason)
+}
+
+// ListExpensePushLogs returns Tally expense voucher push logs optionally filtered by expense invoice ID.
+func (c *ControlService) ListExpensePushLogs(expenseInvoiceID string) ([]models.TallyExpenseLog, error) {
+	return c.svc.ListExpensePushLogs(expenseInvoiceID)
+}
+
+// MarkExpenseManualDone marks one or both expense vouchers as manually entered in Tally Prime.
+func (c *ControlService) MarkExpenseManualDone(req models.TallyExpenseManualDoneRequest) (models.TallyExpenseManualDoneResult, error) {
+	return c.svc.MarkExpenseManualDone(req)
+}
+
+// BulkMarkExpenseManualDone applies MarkExpenseManualDone across a batch of expense items.
+func (c *ControlService) BulkMarkExpenseManualDone(items []models.TallyExpenseManualDoneRequest) (models.TallyExpenseBulkManualDoneResult, error) {
+	return c.svc.BulkMarkExpenseManualDone(items)
+}
+
+// UndoExpenseManualDone transitions a MANUAL_DONE expense log back to RESET without requiring Tally connectivity.
+func (c *ControlService) UndoExpenseManualDone(logID, reason string) error {
+	return c.svc.UndoExpenseManualDone(logID, reason)
+}
+
+// ScanTallyExpenseMatches performs a read-only FY-wide Journal scan in Tally Prime to propose manual-done matches.
+func (c *ControlService) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.TallyExpenseScanMatch, error) {
+	return c.svc.ScanTallyExpenseMatches(expenseInvoiceIDs)
+}
