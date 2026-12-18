@@ -623,7 +623,11 @@ export function TallyExpensesPage() {
       ) : (
         <>
           {/* 5 KPI Summary Cards */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+          <div
+            role="region"
+            aria-label="Expense KPI summary"
+            className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5"
+          >
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="text-xs font-medium">Ready</CardDescription>

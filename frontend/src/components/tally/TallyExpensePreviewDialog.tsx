@@ -597,7 +597,10 @@ export function TallyExpensePreviewDialog({
         toast.success('Both Expense Bill and CHA Reimbursement vouchers pushed to Tally.');
       } else {
         toast.warning(res.summary || 'Push Both finished with per-voucher outcomes.');
-        if (res.bill?.status === 'PUSHED' && res.cha?.status === 'FAILED') {
+        if (
+          res.bill?.status === 'PUSHED' &&
+          (res.cha?.status === 'FAILED' || res.cha?.status === 'BLOCKED')
+        ) {
           setActiveTab('EXPENSE_CHA_REIMB');
         }
       }
@@ -796,7 +799,8 @@ export function TallyExpensePreviewDialog({
     pushOutcomes.EXPENSE_BILL?.status === 'PUSHED' ||
     (!pushOutcomes.EXPENSE_BILL && billLog?.status === 'PUSHED');
   const isChaCurrentlyFailed = pushOutcomes.EXPENSE_CHA_REIMB
-    ? pushOutcomes.EXPENSE_CHA_REIMB.status === 'FAILED'
+    ? pushOutcomes.EXPENSE_CHA_REIMB.status === 'FAILED' ||
+      pushOutcomes.EXPENSE_CHA_REIMB.status === 'BLOCKED'
     : chaLog?.status === 'FAILED';
   const showRetryChaBanner = Boolean(
     previews?.isPaidByClearingAgent && isBillCurrentlyPushed && isChaCurrentlyFailed,
@@ -1561,7 +1565,11 @@ export function TallyExpensePreviewDialog({
             {showRetryChaBanner && (
               <StatusBanner
                 variant="destructive"
-                title="Expense Bill is PUSHED — CHA Reimbursement failed"
+                title={
+                  pushOutcomes.EXPENSE_CHA_REIMB?.status === 'BLOCKED'
+                    ? 'Expense Bill is PUSHED — CHA Reimbursement blocked'
+                    : 'Expense Bill is PUSHED — CHA Reimbursement failed'
+                }
                 description={
                   pushOutcomes.EXPENSE_CHA_REIMB?.message ||
                   chaLog?.errorMessage ||

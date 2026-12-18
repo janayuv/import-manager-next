@@ -895,6 +895,18 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
 
     expect(await screen.findByText('2026-27/TI00671')).toBeInTheDocument();
 
+    // Verify all 5 KPI summary card counts (Hide finished ON, Show legacy OFF -> 4 active, 1 finished)
+    const kpiRegion = screen.getByRole('region', { name: /Expense KPI summary/i });
+    const getKpiCard = (label: string) =>
+      within(kpiRegion).getByText(label).closest('.rounded-lg') as HTMLElement;
+
+    expect(within(getKpiCard('Ready')).getByRole('heading')).toHaveTextContent('3');
+    expect(within(getKpiCard('Ready')).getByText(/of 4 active queue invoices/i)).toBeInTheDocument();
+    expect(within(getKpiCard('Needs Mapping')).getByRole('heading')).toHaveTextContent('1');
+    expect(within(getKpiCard('Finished')).getByRole('heading')).toHaveTextContent('1');
+    expect(within(getKpiCard('Attention Needed')).getByRole('heading')).toHaveTextContent('1');
+    expect(within(getKpiCard('Drift Detected')).getByRole('heading')).toHaveTextContent('1');
+
     // Hide finished is ON by default -> EXP-FIN-5 is in Entry Finished Expenses, not active queue
     const hideFinishedSwitch = screen.getByRole('switch', { name: /Hide finished/i });
     expect(hideFinishedSwitch).toHaveAttribute('data-state', 'checked');
@@ -917,9 +929,11 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
     // Needs Mapping badge visible on EXP-MAP-3
     expect(screen.getAllByText('Needs Mapping').length).toBeGreaterThanOrEqual(1);
 
-    // Toggle Show legacy ON -> reveals LEGACY-INV-004
+    // Toggle Show legacy ON -> reveals LEGACY-INV-004 and updates Ready KPI count (3 -> 4 of 5 active)
     fireEvent.click(showLegacySwitch);
     expect(await screen.findByText('LEGACY-INV-004')).toBeInTheDocument();
+    expect(within(getKpiCard('Ready')).getByRole('heading')).toHaveTextContent('4');
+    expect(within(getKpiCard('Ready')).getByText(/of 5 active queue invoices/i)).toBeInTheDocument();
 
     // Mode filter: CHA Reimbursement Only -> hides direct invoices
     const modeFilter = screen.getByRole('combobox', { name: /Filter by payment mode/i });
@@ -1285,6 +1299,113 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
 
     const retryChaBtn = await within(dialog).findByRole('button', { name: /Retry CHA only/i });
     expect(retryChaBtn).not.toBeDisabled();
+    fireEvent.click(retryChaBtn);
+
+    await waitFor(() => {
+      expect(tallyService.pushExpenseVoucher).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expenseInvoiceId: 'EXP-CHA-1',
+          entryKind: 'EXPENSE_CHA_REIMB',
+          billVoucherDate: '2026-10-16',
+        }),
+      );
+    });
+  });
+
+  it('switches to CHA tab and offers Retry CHA only when PushBothExpenseVouchers returns Bill=PUSHED and CHA=BLOCKED without a CHA log row', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      ...baseSettings,
+      livePushEnabled: true,
+    });
+    vi.mocked(tallyService.pushBothExpenseVouchers).mockResolvedValue({
+      bill: {
+        logId: 'log-bill-both-blocked',
+        entryKind: 'EXPENSE_BILL',
+        status: 'PUSHED',
+        adopted: false,
+        remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-BILL',
+        tallyMasterId: 'MID-230',
+        tallyVoucherNumber: '230',
+        alteredCount: 0,
+        message: 'Pushed EXPENSE_BILL voucher to Tally (#230)',
+        safetyReport: passingSafetyReport('EXPENSE_BILL', true),
+      },
+      cha: {
+        logId: '',
+        entryKind: 'EXPENSE_CHA_REIMB',
+        status: 'BLOCKED',
+        adopted: false,
+        remoteId: '',
+        tallyMasterId: '',
+        tallyVoucherNumber: '',
+        alteredCount: 0,
+        message:
+          'CHA voucher date (2026-10-15) cannot be earlier than Expense Bill voucher date (2026-10-16)',
+        safetyReport: {
+          ...passingSafetyReport('EXPENSE_CHA_REIMB', true),
+          canPush: false,
+          blockingReasons: [
+            'CHA voucher date (2026-10-15) cannot be earlier than Expense Bill voucher date (2026-10-16)',
+          ],
+        },
+      },
+      allSucceeded: false,
+      summary: 'Bill: PUSHED; CHA: BLOCKED',
+    });
+
+    // Backend writes no CHA log row when CHA is BLOCKED; reload returns only the PUSHED Bill log.
+    vi.mocked(tallyService.previewExpenseVouchers)
+      .mockResolvedValueOnce(makeExpensePreviewsFixture())
+      .mockResolvedValue(
+        makeExpensePreviewsFixture({
+          logs: [
+            {
+              id: 'log-bill-both-blocked',
+              expenseInvoiceId: 'EXP-CHA-1',
+              shipmentId: 'SHP-102',
+              clearingAgentId: 'sp-manthra',
+              entryKind: 'EXPENSE_BILL',
+              voucherType: 'Expenses Journal',
+              voucherDate: '2026-10-16',
+              totalAmountInr: 51684,
+              primaryRefNo: 'DEVP/INZI260730-01/30.07.26',
+              vendorRefNo: 'KINVLCL262715765/09.10.26',
+              chaRefNo: '',
+              chaRefTypeUsed: '',
+              partyLedgerName: 'Kailash CFS',
+              narration: 'Warehouse Charges',
+              remoteId: 'IMPMGR-EXP-comp-1-EXP-CHA-1-BILL',
+              status: 'PUSHED',
+              tallyMasterId: 'MID-230',
+              tallyVoucherNumber: '230',
+              tallyCompanyGuid: 'guid-ici-1',
+              alteredCount: 0,
+              sourceHash: 'hash-exp-bill-1',
+              sourceSnapshotJson: '{}',
+              requestXml: '',
+              responseXml: '',
+              errorMessage: '',
+              pushedBy: 'admin',
+              pushedAt: '2026-12-18T11:00:00Z',
+              resetReason: '',
+              resetBy: '',
+              resetAt: '',
+            },
+          ],
+        }),
+      );
+
+    renderTallyExpenses('/tally-expenses?expenseInvoiceId=EXP-CHA-1');
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Push Both \(Bill \+ CHA\)/i }));
+
+    const retryChaBtn = await within(dialog).findByRole('button', { name: /Retry CHA only/i });
+    expect(retryChaBtn).not.toBeDisabled();
+    expect(
+      within(dialog).getByRole('tab', { name: /2\. CHA Reimbursement/i }),
+    ).toHaveAttribute('aria-selected', 'true');
+
     fireEvent.click(retryChaBtn);
 
     await waitFor(() => {
