@@ -397,7 +397,7 @@ func withDefaultTallySettings(s models.TallySettings) models.TallySettings {
 	if strings.TrimSpace(s.BOEAdvanceRefType) == "" {
 		s.BOEAdvanceRefType = "New Ref"
 	}
-	return s
+	return withDefaultExpenseTallySettings(s)
 }
 
 func normalizeRequiredDate(label, raw string) (string, error) {

@@ -2,48 +2,68 @@ package models
 
 // TallySettings mirrors the singleton tally_settings row (id = 1) in each company's SQLCipher DB.
 type TallySettings struct {
-	ID                     int    `json:"id"`
-	ServerURL              string `json:"serverUrl"`
-	TallyCompanyName       string `json:"tallyCompanyName"`
-	TallyCompanyGUID       string `json:"tallyCompanyGuid"`
-	TallyLockDate          string `json:"tallyLockDate"`
-	InvoiceVoucherType     string `json:"invoiceVoucherType"`
-	BOEVoucherType         string `json:"boeVoucherType"`
-	DefaultPurchaseLedger  string `json:"defaultPurchaseLedger"`
-	IGSTLedger             string `json:"igstLedger"`
-	CustomsDutyLedger      string `json:"customsDutyLedger"`
-	CustomsAdvanceLedger   string `json:"customsAdvanceLedger"`
-	BOERefPrefix           string `json:"boeRefPrefix"`
-	InvoiceSupplierRefType string `json:"invoiceSupplierRefType"`
-	BOEAdvanceRefType      string `json:"boeAdvanceRefType"`
-	ReadTimeoutSec         int    `json:"readTimeoutSec"`
-	WriteTimeoutSec        int    `json:"writeTimeoutSec"`
-	LivePushEnabled        bool   `json:"livePushEnabled"`
-	RequireDeliveryForPush bool   `json:"requireDeliveryForPush"`
-	LastSyncedAt           string `json:"lastSyncedAt"`
-	UpdatedAt              string `json:"updatedAt"`
-	UpdatedBy              string `json:"updatedBy"`
+	ID                        int    `json:"id"`
+	ServerURL                 string `json:"serverUrl"`
+	TallyCompanyName          string `json:"tallyCompanyName"`
+	TallyCompanyGUID          string `json:"tallyCompanyGuid"`
+	TallyLockDate             string `json:"tallyLockDate"`
+	InvoiceVoucherType        string `json:"invoiceVoucherType"`
+	BOEVoucherType            string `json:"boeVoucherType"`
+	DefaultPurchaseLedger     string `json:"defaultPurchaseLedger"`
+	IGSTLedger                string `json:"igstLedger"`
+	CustomsDutyLedger         string `json:"customsDutyLedger"`
+	CustomsAdvanceLedger      string `json:"customsAdvanceLedger"`
+	BOERefPrefix              string `json:"boeRefPrefix"`
+	InvoiceSupplierRefType    string `json:"invoiceSupplierRefType"`
+	BOEAdvanceRefType         string `json:"boeAdvanceRefType"`
+	ReadTimeoutSec            int    `json:"readTimeoutSec"`
+	WriteTimeoutSec           int    `json:"writeTimeoutSec"`
+	LivePushEnabled           bool   `json:"livePushEnabled"`
+	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
+	ExpenseVoucherType        string `json:"expenseVoucherType"`
+	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
+	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`
+	ExpenseIGSTLedger         string `json:"expenseIgstLedger"`
+	ExpenseTDSLedger          string `json:"expenseTdsLedger"`
+	ExpenseRoundOffLedger     string `json:"expenseRoundOffLedger"`
+	ExpenseDefaultVoucherDate string `json:"expenseDefaultVoucherDate"`
+	ExpenseLineRefSource      string `json:"expenseLineRefSource"`
+	ExpenseNarrationTemplate  string `json:"expenseNarrationTemplate"`
+	ExpenseGoLiveDate         string `json:"expenseGoLiveDate"`
+	LastSyncedAt              string `json:"lastSyncedAt"`
+	UpdatedAt                 string `json:"updatedAt"`
+	UpdatedBy                 string `json:"updatedBy"`
 }
 
 // TallySettingsInput carries editable configuration submitted from the Tally Name Mapping page.
 type TallySettingsInput struct {
-	ServerURL              string `json:"serverUrl"`
-	TallyCompanyName       string `json:"tallyCompanyName"`
-	TallyCompanyGUID       string `json:"tallyCompanyGuid"`
-	TallyLockDate          string `json:"tallyLockDate"`
-	InvoiceVoucherType     string `json:"invoiceVoucherType"`
-	BOEVoucherType         string `json:"boeVoucherType"`
-	DefaultPurchaseLedger  string `json:"defaultPurchaseLedger"`
-	IGSTLedger             string `json:"igstLedger"`
-	CustomsDutyLedger      string `json:"customsDutyLedger"`
-	CustomsAdvanceLedger   string `json:"customsAdvanceLedger"`
-	BOERefPrefix           string `json:"boeRefPrefix"`
-	InvoiceSupplierRefType string `json:"invoiceSupplierRefType"`
-	BOEAdvanceRefType      string `json:"boeAdvanceRefType"`
-	ReadTimeoutSec         int    `json:"readTimeoutSec"`
-	WriteTimeoutSec        int    `json:"writeTimeoutSec"`
-	LivePushEnabled        bool   `json:"livePushEnabled"`
-	RequireDeliveryForPush bool   `json:"requireDeliveryForPush"`
+	ServerURL                 string `json:"serverUrl"`
+	TallyCompanyName          string `json:"tallyCompanyName"`
+	TallyCompanyGUID          string `json:"tallyCompanyGuid"`
+	TallyLockDate             string `json:"tallyLockDate"`
+	InvoiceVoucherType        string `json:"invoiceVoucherType"`
+	BOEVoucherType            string `json:"boeVoucherType"`
+	DefaultPurchaseLedger     string `json:"defaultPurchaseLedger"`
+	IGSTLedger                string `json:"igstLedger"`
+	CustomsDutyLedger         string `json:"customsDutyLedger"`
+	CustomsAdvanceLedger      string `json:"customsAdvanceLedger"`
+	BOERefPrefix              string `json:"boeRefPrefix"`
+	InvoiceSupplierRefType    string `json:"invoiceSupplierRefType"`
+	BOEAdvanceRefType         string `json:"boeAdvanceRefType"`
+	ReadTimeoutSec            int    `json:"readTimeoutSec"`
+	WriteTimeoutSec           int    `json:"writeTimeoutSec"`
+	LivePushEnabled           bool   `json:"livePushEnabled"`
+	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
+	ExpenseVoucherType        string `json:"expenseVoucherType"`
+	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
+	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`
+	ExpenseIGSTLedger         string `json:"expenseIgstLedger"`
+	ExpenseTDSLedger          string `json:"expenseTdsLedger"`
+	ExpenseRoundOffLedger     string `json:"expenseRoundOffLedger"`
+	ExpenseDefaultVoucherDate string `json:"expenseDefaultVoucherDate"`
+	ExpenseLineRefSource      string `json:"expenseLineRefSource"`
+	ExpenseNarrationTemplate  string `json:"expenseNarrationTemplate"`
+	ExpenseGoLiveDate         string `json:"expenseGoLiveDate"`
 }
 
 // TallyLedger mirrors a cached ledger master synced read-only from Tally Prime.
@@ -154,49 +174,64 @@ type TallyVoucherSourceInputs struct {
 	BOECalcID             string `json:"boeCalcId"`
 }
 
+// TallyVoucherBillAllocation represents one bill-by-bill allocation row inside an Excel-style voucher line.
+type TallyVoucherBillAllocation struct {
+	RefNo     string `json:"refNo"`
+	RefType   string `json:"refType"`
+	Purpose   string `json:"purpose,omitempty"` // "", "NEW", "SETTLE", "ADD"
+	DrCr      string `json:"drCr"`              // "Dr" or "Cr"
+	AmountINR int64  `json:"amountInr"`
+}
+
 // TallyVoucherLine represents a single Dr/Cr ledger row in an Excel-style Tally voucher preview.
 type TallyVoucherLine struct {
-	Ledger        string `json:"ledger"`
-	RefNo         string `json:"refNo"`
-	RefType       string `json:"refType"`
-	DrCr          string `json:"drCr"` // "Dr" or "Cr"
-	AmountINR     int64  `json:"amountInr"`
-	AmountLabel   string `json:"amountLabel"`
-	OmittedInXML  bool   `json:"omittedInXml"`
-	IsBillwiseOn  bool   `json:"isBillwiseOn"`
-	IsPartyLedger bool   `json:"isPartyLedger"`
+	Ledger          string                       `json:"ledger"`
+	RefNo           string                       `json:"refNo"`
+	RefType         string                       `json:"refType"`
+	Purpose         string                       `json:"purpose,omitempty"`
+	DrCr            string                       `json:"drCr"` // "Dr" or "Cr"
+	AmountINR       int64                        `json:"amountInr"`
+	AmountLabel     string                       `json:"amountLabel"`
+	OmittedInXML    bool                         `json:"omittedInXml"`
+	IsBillwiseOn    bool                         `json:"isBillwiseOn"`
+	IsPartyLedger   bool                         `json:"isPartyLedger"`
+	BillAllocations []TallyVoucherBillAllocation `json:"billAllocations,omitempty"`
 }
 
 // TallyVoucherPreview represents a complete whole-INR voucher preview ready for inspection, XML export, or push.
 type TallyVoucherPreview struct {
-	EntryKind                   string                   `json:"entryKind"` // "INVOICE" or "BOE"
-	ShipmentID                  string                   `json:"shipmentId"`
-	BOEID                       string                   `json:"boeId"`
-	BOECalcID                   string                   `json:"boeCalcId"`
-	VoucherType                 string                   `json:"voucherType"`
-	NumberingMethod             string                   `json:"numberingMethod,omitempty"`
-	VoucherNumber               string                   `json:"voucherNumber,omitempty"`
-	VoucherDate                 string                   `json:"voucherDate"` // YYYY-MM-DD or "" if MissingDeliveryDate
-	MissingDeliveryDate         bool                     `json:"missingDeliveryDate"`
-	PrimaryRefNo                string                   `json:"primaryRefNo"`
-	BOERefNo                    string                   `json:"boeRefNo"`
-	RefType                     string                   `json:"refType"`
-	PartyLedgerName             string                   `json:"partyLedgerName"`
-	InvoiceNumber               string                   `json:"invoiceNumber"`
-	InvoiceDateNormalized       string                   `json:"invoiceDateNormalized"`
-	BENumber                    string                   `json:"beNumber"`
-	BEDateNormalized            string                   `json:"beDateNormalized"`
-	PortCode                    string                   `json:"portCode"`
-	TotalAmountINR              int64                    `json:"totalAmountInr"`
-	TotalDrINR                  int64                    `json:"totalDrInr"`
-	TotalCrINR                  int64                    `json:"totalCrInr"`
-	Narration                   string                   `json:"narration"`
-	RemoteID                    string                   `json:"remoteId"`
-	SourceHash                  string                   `json:"sourceHash"`
-	SourceInputs                TallyVoucherSourceInputs `json:"sourceInputs"`
-	Lines                       []TallyVoucherLine       `json:"lines"`
-	InvoiceValueMismatchWarning string                   `json:"invoiceValueMismatchWarning,omitempty"`
-	Warnings                    []string                 `json:"warnings,omitempty"`
+	EntryKind                   string                    `json:"entryKind"` // "INVOICE", "BOE", "EXPENSE_BILL", or "EXPENSE_CHA_REIMB"
+	ShipmentID                  string                    `json:"shipmentId"`
+	ExpenseInvoiceID            string                    `json:"expenseInvoiceId,omitempty"`
+	BOEID                       string                    `json:"boeId"`
+	BOECalcID                   string                    `json:"boeCalcId"`
+	VoucherType                 string                    `json:"voucherType"`
+	NumberingMethod             string                    `json:"numberingMethod,omitempty"`
+	VoucherNumber               string                    `json:"voucherNumber,omitempty"`
+	VoucherDate                 string                    `json:"voucherDate"` // YYYY-MM-DD or "" if MissingDeliveryDate
+	ReferenceDateNormalized     string                    `json:"referenceDateNormalized,omitempty"`
+	MissingDeliveryDate         bool                      `json:"missingDeliveryDate"`
+	PrimaryRefNo                string                    `json:"primaryRefNo"`
+	BOERefNo                    string                    `json:"boeRefNo"`
+	RefType                     string                    `json:"refType"`
+	AutoRefReason               string                    `json:"autoRefReason,omitempty"`
+	PartyLedgerName             string                    `json:"partyLedgerName"`
+	InvoiceNumber               string                    `json:"invoiceNumber"`
+	InvoiceDateNormalized       string                    `json:"invoiceDateNormalized"`
+	BENumber                    string                    `json:"beNumber"`
+	BEDateNormalized            string                    `json:"beDateNormalized"`
+	PortCode                    string                    `json:"portCode"`
+	TotalAmountINR              int64                     `json:"totalAmountInr"`
+	TotalDrINR                  int64                     `json:"totalDrInr"`
+	TotalCrINR                  int64                     `json:"totalCrInr"`
+	Narration                   string                    `json:"narration"`
+	RemoteID                    string                    `json:"remoteId"`
+	SourceHash                  string                    `json:"sourceHash"`
+	SourceInputs                TallyVoucherSourceInputs  `json:"sourceInputs"`
+	ExpenseSourceInputs         *TallyExpenseSourceInputs `json:"expenseSourceInputs,omitempty"`
+	Lines                       []TallyVoucherLine        `json:"lines"`
+	InvoiceValueMismatchWarning string                    `json:"invoiceValueMismatchWarning,omitempty"`
+	Warnings                    []string                  `json:"warnings,omitempty"`
 }
 
 // TallyShipmentPreviews bundles both Invoice Entry and BOE Entry previews alongside eligibility and active logs.
@@ -395,4 +430,265 @@ type TallyManualDoneResult struct {
 	BOE        *TallyVoucherLog `json:"boe,omitempty"`
 	Skipped    []string         `json:"skipped,omitempty"`
 	Message    string           `json:"message"`
+}
+
+// TallyServiceProviderMapping maps an Import Manager service provider to a Tally Prime ledger and overrides.
+type TallyServiceProviderMapping struct {
+	ID                  string `json:"id"`
+	ServiceProviderID   string `json:"serviceProviderId"`
+	ServiceProviderName string `json:"serviceProviderName,omitempty"`
+	GSTIN               string `json:"gstin,omitempty"`
+	TallyLedgerName     string `json:"tallyLedgerName"`
+	LineRefSource       string `json:"lineRefSource"` // "INHERIT", "SHIPMENT_INVOICE", "VENDOR_INVOICE"
+	TDSLedger           string `json:"tdsLedger"`
+	NarrationTemplate   string `json:"narrationTemplate"`
+	IsBillwiseOn        *bool  `json:"isBillwiseOn,omitempty"`
+	UpdatedAt           string `json:"updatedAt"`
+	UpdatedBy           string `json:"updatedBy"`
+}
+
+// TallyServiceProviderMappingInput carries a service-provider-to-ledger mapping entry to save.
+type TallyServiceProviderMappingInput struct {
+	ServiceProviderID string `json:"serviceProviderId"`
+	TallyLedgerName   string `json:"tallyLedgerName"`
+	LineRefSource     string `json:"lineRefSource,omitempty"`
+	TDSLedger         string `json:"tdsLedger,omitempty"`
+	NarrationTemplate string `json:"narrationTemplate,omitempty"`
+}
+
+// TallyExpenseTypeMapping maps an expense type and optional shipment mode to a Tally expense ledger.
+type TallyExpenseTypeMapping struct {
+	ID                 string `json:"id"`
+	ExpenseTypeID      string `json:"expenseTypeId"`
+	ExpenseTypeName    string `json:"expenseTypeName,omitempty"`
+	ShipmentMode       string `json:"shipmentMode"` // "" = default/any mode, or mode e.g. "Air", "LCL"
+	TallyExpenseLedger string `json:"tallyExpenseLedger"`
+	NarrationLabel     string `json:"narrationLabel"`
+	IsBillwiseOn       *bool  `json:"isBillwiseOn,omitempty"`
+	UpdatedAt          string `json:"updatedAt"`
+	UpdatedBy          string `json:"updatedBy"`
+}
+
+// TallyExpenseTypeMappingInput carries an expense-type-to-ledger mapping entry to save.
+type TallyExpenseTypeMappingInput struct {
+	ExpenseTypeID      string `json:"expenseTypeId"`
+	ShipmentMode       string `json:"shipmentMode,omitempty"`
+	TallyExpenseLedger string `json:"tallyExpenseLedger"`
+	NarrationLabel     string `json:"narrationLabel,omitempty"`
+}
+
+// TallyExpenseMappingsInput carries bulk service-provider and expense-type mappings submitted from the UI.
+type TallyExpenseMappingsInput struct {
+	ServiceProviderMappings []TallyServiceProviderMappingInput `json:"serviceProviderMappings"`
+	ExpenseTypeMappings     []TallyExpenseTypeMappingInput     `json:"expenseTypeMappings"`
+}
+
+// TallyExpenseMappingsBundle returns current service-provider and expense-type mappings together.
+type TallyExpenseMappingsBundle struct {
+	ServiceProviderMappings []TallyServiceProviderMapping `json:"serviceProviderMappings"`
+	ExpenseTypeMappings     []TallyExpenseTypeMapping     `json:"expenseTypeMappings"`
+}
+
+// TallyExpenseSourceLine captures immutable per-line values hashed for post-push expense drift detection.
+type TallyExpenseSourceLine struct {
+	ExpenseTypeID string `json:"expenseTypeId"`
+	AmountPaise   int64  `json:"amountPaise"`
+	CGSTPaise     int64  `json:"cgstPaise"`
+	SGSTPaise     int64  `json:"sgstPaise"`
+	IGSTPaise     int64  `json:"igstPaise"`
+	TDSPaise      int64  `json:"tdsPaise"`
+}
+
+// TallyExpenseSourceInputs captures only immutable expense invoice source values hashed for drift detection.
+type TallyExpenseSourceInputs struct {
+	ExpenseInvoiceID      string                   `json:"expenseInvoiceId"`
+	ServiceProviderID     string                   `json:"serviceProviderId"`
+	ShipmentID            string                   `json:"shipmentId"`
+	Currency              string                   `json:"currency"`
+	InvoiceNo             string                   `json:"invoiceNo"`
+	NormalizedInvoiceDate string                   `json:"normalizedInvoiceDate"`
+	IsPaidByClearingAgent bool                     `json:"isPaidByClearingAgent"`
+	ClearingAgentID       string                   `json:"clearingAgentId"`
+	CHAReimburseInvoiceNo string                   `json:"chaReimburseInvoiceNo"`
+	NormalizedCHADate     string                   `json:"normalizedChaDate"`
+	RoundOffPaise         int64                    `json:"roundOffPaise"`
+	Lines                 []TallyExpenseSourceLine `json:"lines"`
+}
+
+// TallyExpensePreviews bundles EXPENSE_BILL and optional EXPENSE_CHA_REIMB previews alongside eligibility and logs.
+type TallyExpensePreviews struct {
+	ExpenseInvoiceID      string               `json:"expenseInvoiceId"`
+	ShipmentID            string               `json:"shipmentId"`
+	IsPaidByClearingAgent bool                 `json:"isPaidByClearingAgent"`
+	Eligible              bool                 `json:"eligible"`
+	IneligibleReason      string               `json:"ineligibleReason"`
+	NeedsMapping          bool                 `json:"needsMapping,omitempty"`
+	MappingIssues         []string             `json:"mappingIssues,omitempty"`
+	Bill                  *TallyVoucherPreview `json:"bill,omitempty"`
+	CHA                   *TallyVoucherPreview `json:"cha,omitempty"`
+	BillError             string               `json:"billError,omitempty"`
+	CHAError              string               `json:"chaError,omitempty"`
+	PartyRefAutoReason    string               `json:"partyRefAutoReason,omitempty"`
+	CHARefAutoReason      string               `json:"chaRefAutoReason,omitempty"`
+	Logs                  []TallyExpenseLog    `json:"logs,omitempty"`
+}
+
+// TallyExpenseBillAllocOverride lets an operator override an allocation's RefType (New Ref / Agst Ref) in Preview.
+type TallyExpenseBillAllocOverride struct {
+	Ledger  string `json:"ledger"`
+	RefNo   string `json:"refNo"`
+	RefType string `json:"refType"` // "New Ref" or "Agst Ref"
+}
+
+// TallyExpensePushRequest carries operator-confirmed expense voucher fields for safety checks, XML export, or push.
+type TallyExpensePushRequest struct {
+	ExpenseInvoiceID        string                          `json:"expenseInvoiceId"`
+	EntryKind               string                          `json:"entryKind"` // "EXPENSE_BILL" or "EXPENSE_CHA_REIMB"
+	VoucherDate             string                          `json:"voucherDate"`
+	VoucherNumber           string                          `json:"voucherNumber,omitempty"`
+	PrimaryRefNo            string                          `json:"primaryRefNo"`
+	Narration               string                          `json:"narration"`
+	PartyRefTypeOverride    string                          `json:"partyRefTypeOverride,omitempty"`
+	CHARefTypeOverride      string                          `json:"chaRefTypeOverride,omitempty"`
+	BillAllocationOverrides []TallyExpenseBillAllocOverride `json:"billAllocationOverrides,omitempty"`
+	BillVoucherDate         string                          `json:"billVoucherDate,omitempty"`
+	ExpectedSourceHash      string                          `json:"expectedSourceHash,omitempty"`
+}
+
+// TallyExpensePushBothResult reports independent outcomes for sequential EXPENSE_BILL + EXPENSE_CHA_REIMB pushes.
+type TallyExpensePushBothResult struct {
+	Bill         *TallyPushResult `json:"bill,omitempty"`
+	CHA          *TallyPushResult `json:"cha,omitempty"`
+	AllSucceeded bool             `json:"allSucceeded"`
+	Summary      string           `json:"summary"`
+}
+
+// TallyExpenseQueueRow summarizes an expense invoice's Tally eligibility, push statuses, CHA grouping, and drift state.
+type TallyExpenseQueueRow struct {
+	ExpenseInvoiceID        string           `json:"expenseInvoiceId"`
+	ShipmentID              string           `json:"shipmentId"`
+	ShipmentInvoiceNo       string           `json:"shipmentInvoiceNo"`
+	ShipmentInvoiceDate     string           `json:"shipmentInvoiceDate"`
+	ShipmentMode            string           `json:"shipmentMode"`
+	BENumber                string           `json:"beNumber"`
+	BEDate                  string           `json:"beDate"`
+	SupplierID              string           `json:"supplierId"`
+	SupplierName            string           `json:"supplierName"`
+	SupplierShortName       string           `json:"supplierShortName"`
+	ServiceProviderID       string           `json:"serviceProviderId"`
+	ServiceProviderName     string           `json:"serviceProviderName"`
+	InvoiceNo               string           `json:"invoiceNo"`
+	InvoiceDate             string           `json:"invoiceDate"`
+	Currency                string           `json:"currency"`
+	IsPaidByClearingAgent   bool             `json:"isPaidByClearingAgent"`
+	ClearingAgentID         string           `json:"clearingAgentId"`
+	ClearingAgentName       string           `json:"clearingAgentName"`
+	CHAReimburseInvoiceNo   string           `json:"chaReimburseInvoiceNo"`
+	CHAReimburseInvoiceDate string           `json:"chaReimburseInvoiceDate"`
+	CHAGroupKey             string           `json:"chaGroupKey,omitempty"`
+	CHAGroupIndex           int              `json:"chaGroupIndex,omitempty"`
+	CHAGroupCount           int              `json:"chaGroupCount,omitempty"`
+	BaseAmountINR           int64            `json:"baseAmountInr"`
+	GSTAmountINR            int64            `json:"gstAmountInr"`
+	TDSAmountINR            int64            `json:"tdsAmountInr"`
+	GrossAmountINR          int64            `json:"grossAmountInr"`
+	NetPayableINR           int64            `json:"netPayableInr"`
+	IsLegacy                bool             `json:"isLegacy"`
+	Eligible                bool             `json:"eligible"`
+	NeedsMapping            bool             `json:"needsMapping"`
+	MappingIssues           []string         `json:"mappingIssues,omitempty"`
+	EligibilityBadge        string           `json:"eligibilityBadge"`
+	IneligibleReason        string           `json:"ineligibleReason"`
+	BillStatus              string           `json:"billStatus"`
+	BillVoucherNumber       string           `json:"billVoucherNumber"`
+	BillLogID               string           `json:"billLogId"`
+	CHAStatus               string           `json:"chaStatus"`
+	CHAVoucherNumber        string           `json:"chaVoucherNumber"`
+	CHALogID                string           `json:"chaLogId"`
+	ChangedAfterPush        bool             `json:"changedAfterPush"`
+	BillChangedAfterPush    bool             `json:"billChangedAfterPush"`
+	CHAChangedAfterPush     bool             `json:"chaChangedAfterPush"`
+	DriftDiffs              []TallyDriftDiff `json:"driftDiffs,omitempty"`
+}
+
+// TallyExpenseLog mirrors a row in tally_expense_logs.
+type TallyExpenseLog struct {
+	ID                 string `json:"id"`
+	ExpenseInvoiceID   string `json:"expenseInvoiceId"`
+	ShipmentID         string `json:"shipmentId"`
+	ClearingAgentID    string `json:"clearingAgentId"`
+	EntryKind          string `json:"entryKind"`
+	VoucherType        string `json:"voucherType"`
+	VoucherDate        string `json:"voucherDate"`
+	TotalAmountINR     int64  `json:"totalAmountInr"`
+	PrimaryRefNo       string `json:"primaryRefNo"`
+	VendorRefNo        string `json:"vendorRefNo"`
+	CHARefNo           string `json:"chaRefNo"`
+	CHARefTypeUsed     string `json:"chaRefTypeUsed"`
+	PartyLedgerName    string `json:"partyLedgerName"`
+	Narration          string `json:"narration"`
+	RemoteID           string `json:"remoteId"`
+	Status             string `json:"status"`
+	TallyMasterID      string `json:"tallyMasterId"`
+	TallyVoucherNumber string `json:"tallyVoucherNumber"`
+	TallyCompanyGUID   string `json:"tallyCompanyGuid"`
+	AlteredCount       int    `json:"alteredCount"`
+	SourceHash         string `json:"sourceHash"`
+	SourceSnapshotJSON string `json:"sourceSnapshotJson"`
+	RequestXML         string `json:"requestXml"`
+	ResponseXML        string `json:"responseXml"`
+	ErrorMessage       string `json:"errorMessage"`
+	PushedBy           string `json:"pushedBy"`
+	PushedAt           string `json:"pushedAt"`
+	ResetReason        string `json:"resetReason"`
+	ResetBy            string `json:"resetBy"`
+	ResetAt            string `json:"resetAt"`
+}
+
+// TallyExpenseManualDoneRequest marks one or both expense vouchers as manually entered in Tally.
+type TallyExpenseManualDoneRequest struct {
+	ExpenseInvoiceID   string `json:"expenseInvoiceId"`
+	EntryKind          string `json:"entryKind"` // "EXPENSE_BILL", "EXPENSE_CHA_REIMB", or "BOTH"
+	TallyMasterID      string `json:"tallyMasterId,omitempty"`
+	TallyVoucherNumber string `json:"tallyVoucherNumber,omitempty"`
+	VoucherDate        string `json:"voucherDate,omitempty"`
+	Note               string `json:"note,omitempty"`
+}
+
+// TallyExpenseManualDoneResult reports the outcome of marking expense vouchers as manually done in Tally.
+type TallyExpenseManualDoneResult struct {
+	ExpenseInvoiceID string           `json:"expenseInvoiceId"`
+	Bill             *TallyExpenseLog `json:"bill,omitempty"`
+	CHA              *TallyExpenseLog `json:"cha,omitempty"`
+	Skipped          []string         `json:"skipped,omitempty"`
+	Message          string           `json:"message"`
+}
+
+// TallyExpenseBulkManualDoneResult summarizes bulk manual-done marking (e.g., from Scan Tally & Match).
+type TallyExpenseBulkManualDoneResult struct {
+	MarkedCount  int                            `json:"markedCount"`
+	SkippedCount int                            `json:"skippedCount"`
+	Results      []TallyExpenseManualDoneResult `json:"results"`
+	Errors       []string                       `json:"errors,omitempty"`
+	Message      string                         `json:"message"`
+}
+
+// TallyExpenseScanMatch represents a live Tally voucher matched by ScanTallyExpenseMatches for manual-done adoption.
+type TallyExpenseScanMatch struct {
+	ExpenseInvoiceID    string `json:"expenseInvoiceId"`
+	EntryKind           string `json:"entryKind"` // "EXPENSE_BILL" or "EXPENSE_CHA_REIMB"
+	InvoiceNo           string `json:"invoiceNo"`
+	InvoiceDate         string `json:"invoiceDate"`
+	ServiceProviderName string `json:"serviceProviderName"`
+	VendorRefNo         string `json:"vendorRefNo"`
+	CHARefNo            string `json:"chaRefNo,omitempty"`
+	PartyLedgerName     string `json:"partyLedgerName"`
+	TallyMasterID       string `json:"tallyMasterId"`
+	TallyVoucherNumber  string `json:"tallyVoucherNumber"`
+	TallyVoucherType    string `json:"tallyVoucherType"`
+	TallyVoucherDate    string `json:"tallyVoucherDate"`
+	MatchedBy           string `json:"matchedBy"` // "REMOTEID", "ALLOCATION_MATCH"
+	ExpectedAmountINR   int64  `json:"expectedAmountInr"`
+	TallyAmountINR      int64  `json:"tallyAmountInr"`
+	Message             string `json:"message"`
 }
