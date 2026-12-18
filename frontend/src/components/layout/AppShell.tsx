@@ -153,6 +153,7 @@ const NAV_GROUPS: NavGroup[] = [
     desktopOnly: true,
     items: [
       { to: '/tally-push', label: 'Tally Voucher Push', icon: Send, permission: 'data.read' },
+      { to: '/tally-expenses', label: 'Expense Vouchers', icon: Receipt, permission: 'data.read' },
       { to: '/tally-mapping', label: 'Tally Name Mapping', icon: Link2, permission: 'data.read' },
     ],
   },
