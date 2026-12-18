@@ -1823,7 +1823,13 @@ func (s *Service) evaluateExpenseSafety(
 		db, ctxData.inv, ctxData.chaDateValid, kind, previewPtr, req.ExpectedSourceHash, offlineOnly,
 	)
 
-	effectiveBillDate := firstNonEmpty(req.BillVoucherDate, chk1BillDate)
+	effectiveBillDate := firstNonEmpty(chk1BillDate, req.BillVoucherDate)
+	if chk1BillDate != "" && req.BillVoucherDate != chk1BillDate {
+		req.BillVoucherDate = chk1BillDate
+		if rebuilt, rErr := buildPreview(nil, nil, false, false); rErr == nil {
+			previewPtr = rebuilt
+		}
+	}
 	vendorRef := buildVendorRefFallback(ctxData.inv)
 	chaRef := buildCHARefFallback(ctxData.inv)
 
@@ -1891,6 +1897,20 @@ func (s *Service) evaluateExpenseSafety(
 		} else {
 			chk3, matchedCo, blk3, warn3 = CheckLoadedCompanyGUID(ctxData.settings, companies)
 			if matchedCo != nil && previewPtr != nil {
+				liveLedgers, lErr := client.FetchLedgers(ctx, matchedCo.Name)
+				var vtErr error
+				if lErr == nil {
+					if ctxData.billwiseMap == nil {
+						ctxData.billwiseMap = make(map[string]bool, len(liveLedgers))
+					}
+					for _, l := range liveLedgers {
+						if key := strings.ToLower(strings.TrimSpace(l.Name)); key != "" {
+							ctxData.billwiseMap[key] = l.IsBillwiseOn
+						}
+					}
+					liveVTypes, vtErr = client.FetchVoucherTypes(ctx, matchedCo.Name)
+				}
+
 				// Fetch live pending bills for AUTO RefType resolution before Check 4/5
 				var pendingParty, pendingCHA []TallyPendingBill
 				var partyLoaded, chaLoaded bool
@@ -1908,13 +1928,26 @@ func (s *Service) evaluateExpenseSafety(
 						chaLoaded = true
 					}
 				}
-				if partyLoaded || chaLoaded {
+				var rebuildErr error
+				if lErr == nil || partyLoaded || chaLoaded {
 					if rebuilt, rErr := buildPreview(pendingParty, pendingCHA, partyLoaded, chaLoaded); rErr == nil {
 						previewPtr = rebuilt
+					} else {
+						rebuildErr = rErr
+						previewErr = rErr
 					}
 				}
 
-				chk4, liveVTypes, blk4, warn4 = CheckExpenseLiveMastersAndBillwise(ctx, client, matchedCo.Name, previewPtr)
+				switch {
+				case lErr != nil:
+					chk4, liveVTypes, blk4, warn4 = expenseLiveMastersBlockResult(fmt.Sprintf("failed to fetch live Tally ledgers: %v", lErr))
+				case vtErr != nil:
+					chk4, liveVTypes, blk4, warn4 = expenseLiveMastersBlockResult(fmt.Sprintf("failed to fetch live Tally voucher types: %v", vtErr))
+				case rebuildErr != nil:
+					chk4, liveVTypes, blk4, warn4 = expenseLiveMastersBlockResult(rebuildErr.Error())
+				default:
+					chk4, liveVTypes, blk4, warn4 = checkExpenseLiveMastersAndBillwiseWithMasters(ctx, client, matchedCo.Name, previewPtr, liveLedgers, liveVTypes)
+				}
 				vTypesForScan := ctxData.cachedVTypes
 				if len(liveVTypes) > 0 {
 					vTypesForScan = liveVTypes
@@ -1959,7 +1992,7 @@ func (s *Service) evaluateExpenseSafety(
 	_ = offlineChk1LogID
 	_, offlineBlk2, _ := CheckExpenseMathInputsAndBooksPeriod(
 		previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN,
-		ctxData.chaDateNorm, firstNonEmpty(req.BillVoucherDate, offlineBillDate), ctxData.settings, ctxData.cachedVTypes, nil, true,
+		ctxData.chaDateNorm, firstNonEmpty(offlineBillDate, req.BillVoucherDate), ctxData.settings, ctxData.cachedVTypes, nil, true,
 	)
 	report.CanExportXML = len(offlineBlk1) == 0 && len(offlineBlk2) == 0 && previewPtr != nil
 

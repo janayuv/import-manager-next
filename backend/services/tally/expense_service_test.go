@@ -1293,3 +1293,225 @@ func TestExpenseService_VerifyResetDriftAndLifecycle(t *testing.T) {
 		t.Fatalf("exported XML invalid: %v", err)
 	}
 }
+
+func TestExpenseSafety_PersistedBillDateOverridesCallerBillVoucherDate(t *testing.T) {
+	env := setupExpenseTestEnv(t, "COMP-1")
+	mockCfg := newDefaultExpenseMockTally()
+	srv := startMockExpenseTallyServer(t, mockCfg)
+	env.configureExpenseDefaults(srv.URL, true)
+
+	inv := env.createCHAInvoice("BILLDATE-OV-01", "2026-11-19", "490A", "2026-11-23", 1000000)
+
+	// 1. Offline mode: EXPENSE_BILL is XML_EXPORTED on 2026-11-25
+	if _, err := env.svc.ExportExpenseVoucherXML(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: inv.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-11-25",
+	}); err != nil {
+		t.Fatalf("ExportExpenseVoucherXML(BILL) failed: %v", err)
+	}
+
+	// Caller passes an earlier spoofed BillVoucherDate (2026-11-20) with CHAVoucherDate (2026-11-24).
+	// Persisted EXPENSE_BILL XML_EXPORTED log date (2026-11-25) MUST take precedence and block!
+	chaEarlyOffline := models.TallyExpensePushRequest{
+		ExpenseInvoiceID: inv.ID,
+		EntryKind:        tally.EntryKindExpenseCHAReimb,
+		VoucherDate:      "2026-11-24",
+		BillVoucherDate:  "2026-11-20",
+	}
+	if _, err := env.svc.ExportExpenseVoucherXML(chaEarlyOffline); err == nil || !strings.Contains(err.Error(), "2026-11-25") {
+		t.Fatalf("expected ExportExpenseVoucherXML(CHA) to enforce persisted 2026-11-25 bill date over caller BillVoucherDate, got err=%v", err)
+	}
+
+	// 2. Live mode: EXPENSE_BILL is PUSHED/MANUAL_DONE on 2026-11-25
+	mockCfg.mu.Lock()
+	mockCfg.pendingBillsByLdg["Ennore Cargo"] = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<BILL NAME="BILLDATE-OV-01/19.11.26"><NAME>BILLDATE-OV-01/19.11.26</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261125</BILLDATE><CLOSINGBALANCE>11800.00 Cr</CLOSINGBALANCE></BILL>
+		<BILL NAME="BILLDATE-OV-01/19.11.26/TDS"><NAME>BILLDATE-OV-01/19.11.26/TDS</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261125</BILLDATE><CLOSINGBALANCE>200.00 Dr</CLOSINGBALANCE></BILL>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	if _, err := env.svc.MarkExpenseManualDone(models.TallyExpenseManualDoneRequest{
+		ExpenseInvoiceID:   inv.ID,
+		EntryKind:          tally.EntryKindExpenseBill,
+		TallyVoucherNumber: "490",
+		VoucherDate:        "2026-11-25",
+	}); err != nil {
+		t.Fatalf("MarkExpenseManualDone(BILL) failed: %v", err)
+	}
+
+	// Spoofed caller BillVoucherDate (2026-11-20) MUST NOT bypass persisted MANUAL_DONE bill date (2026-11-25)
+	rep, err := env.svc.RunExpenseSafetyCheck(chaEarlyOffline)
+	if err != nil {
+		t.Fatalf("RunExpenseSafetyCheck failed: %v", err)
+	}
+	if rep.CanPush || rep.CanExportXML {
+		t.Fatalf("expected persisted EXPENSE_BILL date 2026-11-25 to block CHAVoucherDate 2026-11-24 despite caller BillVoucherDate=2026-11-20; got rep=%+v", rep)
+	}
+	foundDateBlock := false
+	for _, b := range rep.BlockingReasons {
+		if strings.Contains(b, "2026-11-25") && strings.Contains(b, "2026-11-24") {
+			foundDateBlock = true
+			break
+		}
+	}
+	if !foundDateBlock {
+		t.Fatalf("expected blocking reason naming 2026-11-25 and 2026-11-24, got %v", rep.BlockingReasons)
+	}
+
+	if res, err := env.svc.PushExpenseVoucher(chaEarlyOffline); err == nil || res.Status != "BLOCKED" {
+		t.Fatalf("expected PushExpenseVoucher(CHA) to block on persisted bill date, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestExpenseService_StaleCacheBillwiseMismatchRebuildsPreviewAndXML(t *testing.T) {
+	env := setupExpenseTestEnv(t, "COMP-1")
+	mockCfg := newDefaultExpenseMockTally()
+
+	var capturedImportBodies []string
+	mockCfg.importResponseFn = func(body string) string {
+		capturedImportBodies = append(capturedImportBodies, body)
+		if strings.Contains(body, "STALE-BW-01/19.11.26") && !strings.Contains(body, "<BILLTYPE>Agst Ref</BILLTYPE>") {
+			mockCfg.mu.Lock()
+			mockCfg.pendingBillsByLdg["Ennore Cargo"] = `<ENVELOPE><BODY><DATA><COLLECTION>
+				<BILL NAME="STALE-BW-01/19.11.26"><NAME>STALE-BW-01/19.11.26</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261125</BILLDATE><CLOSINGBALANCE>11800.00 Cr</CLOSINGBALANCE></BILL>
+				<BILL NAME="STALE-BW-01/19.11.26/TDS"><NAME>STALE-BW-01/19.11.26/TDS</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261125</BILLDATE><CLOSINGBALANCE>200.00 Dr</CLOSINGBALANCE></BILL>
+			</COLLECTION></DATA></BODY></ENVELOPE>`
+			mockCfg.mu.Unlock()
+			return `<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><LASTVCHID>8801</LASTVCHID><VCHNUMBER>881</VCHNUMBER></RESPONSE>`
+		}
+		return `<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><LASTVCHID>8802</LASTVCHID><VCHNUMBER>882</VCHNUMBER></RESPONSE>`
+	}
+
+	srv := startMockExpenseTallyServer(t, mockCfg)
+	env.configureExpenseDefaults(srv.URL, true)
+
+	// Seed STALE tally_ledger_cache with is_billwise_on = 0 for all expense/GST/party/CHA ledgers,
+	// while live mock Tally has ISBILLWISEON = Yes for them!
+	staleLedgers := []string{
+		"Warehouse Charges-LCL",
+		"CGST Receivable",
+		"SGST Receivable",
+		"Ennore Cargo",
+		"MANTHRA SHIPPING",
+	}
+	for _, name := range staleLedgers {
+		if _, err := env.db.Exec(`
+			INSERT INTO tally_ledger_cache (name, parent_group, is_billwise_on, synced_at)
+			VALUES (?, 'Test', 0, '2026-10-01T00:00:00Z')
+			ON CONFLICT(name) DO UPDATE SET is_billwise_on = 0`, name,
+		); err != nil {
+			t.Fatalf("seed stale cache ledger %q: %v", name, err)
+		}
+	}
+
+	inv := env.createCHAInvoice("STALE-BW-01", "2026-11-19", "499A", "2026-11-23", 1000000)
+
+	// Verify RunExpenseSafetyCheck on EXPENSE_BILL reports CanPush=true despite stale cache
+	billReq := models.TallyExpensePushRequest{
+		ExpenseInvoiceID: inv.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-11-25",
+	}
+	billRep, err := env.svc.RunExpenseSafetyCheck(billReq)
+	if err != nil {
+		t.Fatalf("RunExpenseSafetyCheck(BILL) failed: %v", err)
+	}
+	if !billRep.CanPush {
+		t.Fatalf("expected CanPush=true when live Tally ledgers are bill-wise despite stale cache, got blocking=%v", billRep.BlockingReasons)
+	}
+
+	// Push EXPENSE_BILL: must rebuild preview with live IsBillwiseOn=true and emit valid XML with RefNo + /TDS split
+	billPushRes, err := env.svc.PushExpenseVoucher(billReq)
+	if err != nil || billPushRes.Status != "PUSHED" {
+		t.Fatalf("expected PushExpenseVoucher(BILL) with stale cache to succeed, got res=%+v err=%v", billPushRes, err)
+	}
+
+	// Push EXPENSE_CHA_REIMB: must also rebuild preview with live IsBillwiseOn=true and emit valid XML with Agst Ref + CHA /TDS split
+	chaReq := models.TallyExpensePushRequest{
+		ExpenseInvoiceID: inv.ID,
+		EntryKind:        tally.EntryKindExpenseCHAReimb,
+		VoucherDate:      "2026-11-25",
+	}
+	chaPushRes, err := env.svc.PushExpenseVoucher(chaReq)
+	if err != nil || chaPushRes.Status != "PUSHED" {
+		t.Fatalf("expected PushExpenseVoucher(CHA) with stale cache to succeed, got res=%+v err=%v", chaPushRes, err)
+	}
+
+	if len(capturedImportBodies) != 2 {
+		t.Fatalf("expected 2 Import Data XML payloads, got %d", len(capturedImportBodies))
+	}
+
+	type parsedAlloc struct {
+		Name     string `xml:"NAME"`
+		BillType string `xml:"BILLTYPE"`
+		Amount   string `xml:"AMOUNT"`
+	}
+	type parsedLedger struct {
+		LedgerName      string        `xml:"LEDGERNAME"`
+		Amount          string        `xml:"AMOUNT"`
+		BillAllocations []parsedAlloc `xml:"BILLALLOCATIONS.LIST"`
+	}
+	type parsedVoucherEnv struct {
+		Body struct {
+			ImportData struct {
+				RequestData struct {
+					TallyMessage struct {
+						Voucher struct {
+							LedgerEntries []parsedLedger `xml:"ALLLEDGERENTRIES.LIST"`
+						} `xml:"VOUCHER"`
+					} `xml:"TALLYMESSAGE"`
+				} `xml:"REQUESTDATA"`
+			} `xml:"IMPORTDATA"`
+		} `xml:"BODY"`
+	}
+
+	var billEnv parsedVoucherEnv
+	if err := xml.Unmarshal([]byte(capturedImportBodies[0]), &billEnv); err != nil {
+		t.Fatalf("unmarshal BILL XML: %v", err)
+	}
+	billEntries := billEnv.Body.ImportData.RequestData.TallyMessage.Voucher.LedgerEntries
+	foundPartyTDS := false
+	foundWarehouseAlloc := false
+	for _, le := range billEntries {
+		if le.LedgerName == "Warehouse Charges-LCL" && len(le.BillAllocations) == 1 && le.BillAllocations[0].Name == "SHP-99/01.10.26" {
+			foundWarehouseAlloc = true
+		}
+		if le.LedgerName == "Ennore Cargo" && len(le.BillAllocations) == 2 &&
+			le.BillAllocations[0].Name == "STALE-BW-01/19.11.26" && le.BillAllocations[0].Amount == "11800" &&
+			le.BillAllocations[1].Name == "STALE-BW-01/19.11.26/TDS" && le.BillAllocations[1].Amount == "-200" {
+			foundPartyTDS = true
+		}
+	}
+	if !foundWarehouseAlloc || !foundPartyTDS {
+		t.Fatalf("expected rebuilt BILL XML to include Warehouse New Ref and Ennore Cargo Gross+/TDS allocations, got entries=%+v", billEntries)
+	}
+
+	var chaEnv parsedVoucherEnv
+	if err := xml.Unmarshal([]byte(capturedImportBodies[1]), &chaEnv); err != nil {
+		t.Fatalf("unmarshal CHA XML: %v", err)
+	}
+	chaEntries := chaEnv.Body.ImportData.RequestData.TallyMessage.Voucher.LedgerEntries
+	if len(chaEntries) != 2 || len(chaEntries[0].BillAllocations) != 2 || len(chaEntries[1].BillAllocations) != 2 {
+		t.Fatalf("expected 2 CHA ledger entries each with 2 BILLALLOCATIONS.LIST, got %+v", chaEntries)
+	}
+
+	// Direct CheckExpenseLiveMastersAndBillwise call on an un-rebuilt stale preview (IsBillwiseOn=false, empty RefNo/BillAllocations)
+	// MUST block instead of falsely passing when live Tally has ISBILLWISEON=Yes!
+	client, err := tally.NewTallyClient(srv.URL, 2*time.Second, 2*time.Second)
+	if err != nil {
+		t.Fatalf("NewTallyClient: %v", err)
+	}
+	stalePreview := models.TallyVoucherPreview{
+		EntryKind:   tally.EntryKindExpenseBill,
+		VoucherType: "Expenses Journal",
+		Lines: []models.TallyVoucherLine{
+			{Ledger: "Warehouse Charges-LCL", DrCr: "Dr", AmountINR: 10000, IsBillwiseOn: false},
+			{Ledger: "Ennore Cargo", RefNo: "STALE-BW-01/19.11.26", DrCr: "Cr", AmountINR: 9800, IsBillwiseOn: false, IsPartyLedger: true},
+		},
+	}
+	chk, _, blk, _ := tally.CheckExpenseLiveMastersAndBillwise(context.Background(), client, "Test Import Company", &stalePreview)
+	if chk.Passed || len(blk) != 2 {
+		t.Fatalf("expected direct CheckExpenseLiveMastersAndBillwise on un-rebuilt stale preview to block both lines, got chk=%+v blk=%v", chk, blk)
+	}
+}

@@ -341,6 +341,16 @@ func expenseInvoiceTaxFlags(inv models.ExpenseInvoice) (hasCGSTSGST, hasIGST boo
 	return hasCGSTSGST, hasIGST
 }
 
+func expenseLiveMastersBlockResult(msg string) (models.TallySafetyCheck, []models.TallyVoucherType, []string, []string) {
+	return models.TallySafetyCheck{
+		ID:      "live_masters_and_billwise",
+		Name:    "Live Masters & Bill-wise Check",
+		Status:  checkStatusBlock,
+		Passed:  false,
+		Message: msg,
+	}, nil, []string{msg}, nil
+}
+
 // CheckExpenseLiveMastersAndBillwise executes Check 4 for expense vouchers: verifies live Ledgers
 // and VoucherTypes in Tally, canonicalizes ledger spellings/IsBillwiseOn, and validates every
 // BillAllocation according to its Purpose (SETTLE, ADD, NEW).
@@ -350,43 +360,45 @@ func CheckExpenseLiveMastersAndBillwise(
 	companyName string,
 	preview *models.TallyVoucherPreview,
 ) (models.TallySafetyCheck, []models.TallyVoucherType, []string, []string) {
+	if client == nil {
+		return expenseLiveMastersBlockResult("Tally client is not initialized")
+	}
+	if preview == nil {
+		return expenseLiveMastersBlockResult("expense voucher preview is nil")
+	}
+
+	ledgers, err := client.FetchLedgers(ctx, companyName)
+	if err != nil {
+		return expenseLiveMastersBlockResult(fmt.Sprintf("failed to fetch live Tally ledgers: %v", err))
+	}
+	vtypes, err := client.FetchVoucherTypes(ctx, companyName)
+	if err != nil {
+		return expenseLiveMastersBlockResult(fmt.Sprintf("failed to fetch live Tally voucher types: %v", err))
+	}
+
+	return checkExpenseLiveMastersAndBillwiseWithMasters(ctx, client, companyName, preview, ledgers, vtypes)
+}
+
+func checkExpenseLiveMastersAndBillwiseWithMasters(
+	ctx context.Context,
+	client *TallyClient,
+	companyName string,
+	preview *models.TallyVoucherPreview,
+	ledgers []models.TallyLedger,
+	vtypes []models.TallyVoucherType,
+) (models.TallySafetyCheck, []models.TallyVoucherType, []string, []string) {
+	if client == nil {
+		return expenseLiveMastersBlockResult("Tally client is not initialized")
+	}
+	if preview == nil {
+		return expenseLiveMastersBlockResult("expense voucher preview is nil")
+	}
+
 	check := models.TallySafetyCheck{
 		ID:     "live_masters_and_billwise",
 		Name:   "Live Masters & Bill-wise Check",
 		Status: checkStatusPass,
 		Passed: true,
-	}
-
-	if client == nil {
-		msg := "Tally client is not initialized"
-		check.Status = checkStatusBlock
-		check.Passed = false
-		check.Message = msg
-		return check, nil, []string{msg}, nil
-	}
-	if preview == nil {
-		msg := "expense voucher preview is nil"
-		check.Status = checkStatusBlock
-		check.Passed = false
-		check.Message = msg
-		return check, nil, []string{msg}, nil
-	}
-
-	ledgers, err := client.FetchLedgers(ctx, companyName)
-	if err != nil {
-		msg := fmt.Sprintf("failed to fetch live Tally ledgers: %v", err)
-		check.Status = checkStatusBlock
-		check.Passed = false
-		check.Message = msg
-		return check, nil, []string{msg}, nil
-	}
-	vtypes, err := client.FetchVoucherTypes(ctx, companyName)
-	if err != nil {
-		msg := fmt.Sprintf("failed to fetch live Tally voucher types: %v", err)
-		check.Status = checkStatusBlock
-		check.Passed = false
-		check.Message = msg
-		return check, nil, []string{msg}, nil
 	}
 
 	var blockReasons []string
@@ -440,6 +452,7 @@ func CheckExpenseLiveMastersAndBillwise(
 			blockReasons = append(blockReasons, fmt.Sprintf("ledger %q does not exist in Tally company %q", ln.Ledger, companyName))
 			continue
 		}
+		prevBillwise := ln.IsBillwiseOn
 		ln.Ledger = liveLedger.Name
 		ln.IsBillwiseOn = liveLedger.IsBillwiseOn
 		if ln.IsPartyLedger {
@@ -448,6 +461,13 @@ func CheckExpenseLiveMastersAndBillwise(
 
 		allocs := effectiveLineAllocations(*ln)
 		if len(allocs) == 0 {
+			if liveLedger.IsBillwiseOn {
+				blockReasons = append(blockReasons, fmt.Sprintf("bill-wise ledger %q requires bill allocations or a reference number — refresh preview or re-sync Tally masters", liveLedger.Name))
+			}
+			continue
+		}
+		if !prevBillwise && liveLedger.IsBillwiseOn && len(ln.BillAllocations) == 0 {
+			blockReasons = append(blockReasons, fmt.Sprintf("ledger %q has bill-by-bill tracking enabled in Tally but preview lacks bill allocations — refresh preview or re-sync Tally masters", liveLedger.Name))
 			continue
 		}
 
