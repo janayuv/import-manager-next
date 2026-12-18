@@ -270,8 +270,8 @@ func TestMigration0033_ManualDoneAndDeliveryGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run to v33 failed: %v", err)
 	}
-	if res.CurrentVersion != 33 || res.AppliedCount != 1 {
-		t.Fatalf("expected CurrentVersion=33 and AppliedCount=1, got %+v", res)
+	if res.CurrentVersion < 33 || res.AppliedCount < 1 {
+		t.Fatalf("expected upgrade to at least CurrentVersion=33 and AppliedCount>=1, got %+v", res)
 	}
 
 	// Verify all 7 pre-existing rows survived intact.

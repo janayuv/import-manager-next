@@ -22,8 +22,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 33 {
-		t.Fatalf("expected 33 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 34 {
+		t.Fatalf("expected 34 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -51,9 +51,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 186 tables, 1 view
-	if len(tables) != 186 {
-		t.Errorf("expected exactly 186 tables, got %d", len(tables))
+	// Verify exact count: 189 tables, 1 view
+	if len(tables) != 189 {
+		t.Errorf("expected exactly 189 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)

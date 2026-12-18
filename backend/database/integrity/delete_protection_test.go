@@ -536,3 +536,53 @@ func TestTallyForeignKeyDependencyChecks(t *testing.T) {
 		t.Fatalf("expected tally_supplier_mappings dependency on supplier, got %+v", supDep.Dependencies)
 	}
 }
+
+func TestTallyExpenseForeignKeyDependencyChecks(t *testing.T) {
+	rt := setupTestRuntime(t)
+	db := rt.DB.DB()
+
+	stmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, phone, is_active) VALUES ('SUP-TE-1', 'Tally Exp Sup', 'JP', 'te@sup.jp', '+811234', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		 VALUES ('SHP-TE-1', 'SUP-TE-1', 'INV-TE-1', '2026-12-18', 'Parts', 500, 'USD', 'FOB')`,
+		`INSERT INTO service_providers (id, name) VALUES ('SP-TE-1', 'Movemax')`,
+		`INSERT INTO expense_types (id, name) VALUES ('ET-TE-1', 'Warehouse')`,
+		`INSERT INTO expense_invoices (id, shipment_id, service_provider_id, invoice_no, invoice_date, total_amount)
+		 VALUES ('EINV-TE-1', 'SHP-TE-1', 'SP-TE-1', 'MM-001', '2026-12-18', 1000.00)`,
+		`INSERT INTO tally_service_provider_mappings (id, service_provider_id, tally_ledger_name, updated_at, updated_by)
+		 VALUES ('TSPM-1', 'SP-TE-1', 'MOVEMAX', '2026-12-18T10:00:00Z', 'admin')`,
+		`INSERT INTO tally_expense_type_mappings (id, expense_type_id, shipment_mode, tally_expense_ledger, updated_at, updated_by)
+		 VALUES ('TETM-1', 'ET-TE-1', 'Air', 'Warehouse Charges-Air', '2026-12-18T10:00:00Z', 'admin')`,
+		`INSERT INTO tally_expense_logs (
+			id, expense_invoice_id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr,
+			primary_ref_no, vendor_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at
+		) VALUES (
+			'TEL-1', 'EINV-TE-1', 'SHP-TE-1', 'EXPENSE_BILL', 'Expenses Journal', '2026-12-18', 1000,
+			'MM-001/18.12.26', 'MM-001/18.12.26', 'Warehouse', 'IMPMGR-EXP-test-TEL-1',
+			'XML_EXPORTED', '<ENVELOPE/>', 'admin', '2026-12-18T10:00:00Z'
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	assertDep := func(parentTable, parentID, wantChild, wantFK string) {
+		t.Helper()
+		dep, err := integrity.CheckDependencies(t.Context(), db, parentTable, parentID, false)
+		if err != nil || dep == nil || !strings.HasPrefix(dep.Message, "DEPENDENCY:") {
+			t.Fatalf("expected DEPENDENCY violation for %s(%s), got dep=%+v err=%v", parentTable, parentID, dep, err)
+		}
+		for _, d := range dep.Dependencies {
+			if d.ChildTable == wantChild && d.ForeignKey == wantFK {
+				return
+			}
+		}
+		t.Fatalf("expected %s.%s dependency on %s, got %+v", wantChild, wantFK, parentTable, dep.Dependencies)
+	}
+
+	assertDep("service_providers", "SP-TE-1", "tally_service_provider_mappings", "service_provider_id")
+	assertDep("expense_types", "ET-TE-1", "tally_expense_type_mappings", "expense_type_id")
+	assertDep("expense_invoices", "EINV-TE-1", "tally_expense_logs", "expense_invoice_id")
+}

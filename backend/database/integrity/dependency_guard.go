@@ -50,13 +50,16 @@ var ParentChildRegistry = map[string][]ChildRelation{
 	"service_providers": {
 		{ChildTable: "expense_invoices", FKColumn: "service_provider_id"},
 		{ChildTable: "expenses", FKColumn: "service_provider_id"},
+		{ChildTable: "tally_service_provider_mappings", FKColumn: "service_provider_id"},
 	},
 	"expense_types": {
 		{ChildTable: "expenses", FKColumn: "expense_type_id"},
+		{ChildTable: "tally_expense_type_mappings", FKColumn: "expense_type_id"},
 	},
 	"expense_invoices": {
 		{ChildTable: "expenses", FKColumn: "expense_invoice_id"},
 		{ChildTable: "expense_attachments", FKColumn: "expense_invoice_id"},
+		{ChildTable: "tally_expense_logs", FKColumn: "expense_invoice_id"},
 	},
 	"expenses": {
 		{ChildTable: "expense_attachments", FKColumn: "expense_id"},
