@@ -51,6 +51,7 @@ export interface DraftLine {
   manualIgstInr: string;
   tdsPct: string;
   remarks: string;
+  isSuggested?: boolean;
 }
 
 export function shouldShowSupplyBadge(
@@ -241,8 +242,14 @@ export function analyzeDraftLines(lines: DraftLine[]) {
   );
   const hasDuplicateType = duplicateTypeIds.size > 0;
   const hasLineErrors = Object.keys(lineErrors).length > 0;
+  const hasPositiveLine = lines.some(
+    (l) => Boolean(l.expenseTypeId) && Math.round((Number.parseFloat(l.amountInr) || 0) * 100) > 0,
+  );
   const hasZeroOrEmptyLine = lines.some(
-    (l) => !l.expenseTypeId || Math.round((Number.parseFloat(l.amountInr) || 0) * 100) <= 0,
+    (l) =>
+      !l.expenseTypeId ||
+      (Math.round((Number.parseFloat(l.amountInr) || 0) * 100) <= 0 &&
+        !(l.isSuggested && hasPositiveLine)),
   );
 
   return {
@@ -590,6 +597,14 @@ export function ExpenseLinesGrid({
                       {line.isManualGst ? 'Manual ₹' : 'Auto %'}
                     </button>
                   </div>
+                  {line.isSuggested && (
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] border-amber-400/60 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                    >
+                      Suggested
+                    </Badge>
+                  )}
                   {lineErr && <div className="text-[11px] font-medium text-destructive">{lineErr}</div>}
                   {!lineErr && isDup && (
                     <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
@@ -610,9 +625,16 @@ export function ExpenseLinesGrid({
                     min="0"
                     step="1"
                     aria-label={`${billLabelPrefix}Basic (INR)`}
+                    placeholder={line.isSuggested ? 'Enter amount' : undefined}
                     value={line.amountInr}
                     onFocus={(e) => e.target.select()}
-                    onChange={(e) => updateLine(idx, { amountInr: e.target.value })}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      updateLine(idx, {
+                        amountInr: nextVal,
+                        isSuggested: (Number.parseFloat(nextVal) || 0) > 0 ? false : line.isSuggested,
+                      });
+                    }}
                   />
                 </TableCell>
 

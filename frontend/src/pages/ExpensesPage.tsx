@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -50,7 +51,15 @@ import {
   validateServiceProviderTaxFields,
 } from '@/components/master/ManageServiceProvidersDialog';
 import { ExpenseCatalogAndLedgerTabs } from '@/components/expenses/ExpenseCatalogAndLedgerTabs';
+import { ExpenseConditionsTab } from '@/components/expenses/ExpenseConditionsTab';
 import { ExpenseBulkImportDialog, ExpensePasteLinesDialog } from '@/components/expenses/ExpenseBulkAndPasteDialogs';
+import {
+  buildSuggestedLinesFromChecklist,
+  ExpenseChecklistStatusStrip,
+  groupMissingItemsByProvider,
+  ShipmentExpenseChecklistCard,
+  stripUnusedSuggestedLines,
+} from '@/components/expenses/ShipmentExpenseChecklistCard';
 import {
   analyzeDraftLines,
   detectSupplyTypeTaxMismatches,
@@ -89,6 +98,7 @@ import {
   type ExpenseTypeInput,
   type ServiceProvider,
   type ServiceProviderInput,
+  type ShipmentExpenseChecklist,
 } from '@/services/expense-service';
 import { shipmentService, type Shipment } from '@/services/shipment-invoice-service';
 
@@ -193,6 +203,10 @@ export function ExpensesPage() {
   const [sharedChaReimburseInvoiceNo, setSharedChaReimburseInvoiceNo] = React.useState('');
   const [sharedChaReimburseInvoiceDate, setSharedChaReimburseInvoiceDate] = React.useState('');
   const [targetBatchBillKey, setTargetBatchBillKey] = React.useState<string | null>(null);
+  const [editorChecklist, setEditorChecklist] = React.useState<ShipmentExpenseChecklist | null>(null);
+  const [checklistRefreshTick, setChecklistRefreshTick] = React.useState(0);
+  const draftTouchedRef = React.useRef(false);
+  const autoPopulatedKeyRef = React.useRef('');
 
   // Bulk import dialog
   const [bulkOpen, setBulkOpen] = React.useState(false);
@@ -893,8 +907,98 @@ export function ExpensesPage() {
     [activeTypes, types],
   );
 
+  React.useEffect(() => {
+    if (!invOpen || editingInv || !shipmentId) {
+      setEditorChecklist(null);
+      return;
+    }
+    if (typeof expenseService.getShipmentExpenseChecklist !== 'function') {
+      setEditorChecklist(null);
+      return;
+    }
+    let cancelled = false;
+    void expenseService
+      .getShipmentExpenseChecklist(shipmentId)
+      .then((res) => {
+        if (!cancelled) {
+          setEditorChecklist(res ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEditorChecklist(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [invOpen, editingInv, shipmentId]);
+
+  React.useEffect(() => {
+    if (
+      !invOpen ||
+      editingInv ||
+      entryMode !== 'single' ||
+      !editorChecklist ||
+      editorChecklist.shipmentId !== shipmentId ||
+      !serviceProviderId ||
+      draftTouchedRef.current
+    ) {
+      return;
+    }
+    const comboKey = `${shipmentId}|${serviceProviderId}`;
+    if (autoPopulatedKeyRef.current === comboKey) {
+      return;
+    }
+    const untouched =
+      invoiceNo.trim() === '' &&
+      remarks.trim() === '' &&
+      draftLines.every(
+        (l) => (Number.parseFloat(l.amountInr) || 0) <= 0 && l.remarks.trim() === '',
+      );
+    if (!untouched) {
+      return;
+    }
+    autoPopulatedKeyRef.current = comboKey;
+    const suggested = buildSuggestedLinesFromChecklist(
+      editorChecklist,
+      serviceProviderId,
+      new Set(),
+      types,
+      selectedProvider,
+      currentCompany,
+    );
+    if (suggested.length > 0) {
+      pendingFocusKeyRef.current = suggested[0]!.key;
+      setDraftLines(suggested);
+      setBackendPreview(null);
+    } else if (draftLines.some((l) => l.isSuggested)) {
+      const pool = activeTypes.length > 0 ? activeTypes : types;
+      setDraftLines([emptyLine(pool[0], false, supplyType, selectedProvider, currentCompany)]);
+      setBackendPreview(null);
+    }
+  }, [
+    invOpen,
+    editingInv,
+    entryMode,
+    editorChecklist,
+    shipmentId,
+    serviceProviderId,
+    invoiceNo,
+    remarks,
+    draftLines,
+    types,
+    activeTypes,
+    selectedProvider,
+    currentCompany,
+    supplyType,
+  ]);
+
   const openCreateInvoice = () => {
     setEditingInv(null);
+    draftTouchedRef.current = false;
+    autoPopulatedKeyRef.current = '';
+    setEditorChecklist(null);
     const activeSh = shipments.find((s) => !s.isFrozen);
     setShipmentId((prev) => {
       if (shipmentFilter && shipments.some((s) => s.id === shipmentFilter && !s.isFrozen)) {
@@ -962,6 +1066,9 @@ export function ExpensesPage() {
     setTargetBatchBillKey(null);
     setPasteTargetBillKey(null);
     setRecoverableDraft(null);
+    draftTouchedRef.current = true;
+    autoPopulatedKeyRef.current = '';
+    setEditorChecklist(null);
     setShipmentId(inv.shipmentId);
     setServiceProviderId(inv.serviceProviderId);
     setInvoiceNo(inv.invoiceNo);
@@ -1223,6 +1330,81 @@ export function ExpensesPage() {
     }
   };
 
+  const handleBuildBillsFromMissingExpenses = () => {
+    const groups = groupMissingItemsByProvider(editorChecklist);
+    if (groups.length === 0) {
+      toast.info('No missing expected expenses to build bills from.');
+      return;
+    }
+    const hasTypedBatch = batchBills.some(
+      (b) =>
+        b.invoiceNo.trim().length > 0 ||
+        b.remarks.trim().length > 0 ||
+        b.lines.some((l) => (Number.parseFloat(l.amountInr) || 0) > 0 || l.remarks.trim().length > 0),
+    );
+    if (
+      hasTypedBatch &&
+      !window.confirm('Replace current draft batch bills with bills grouped from missing expenses?')
+    ) {
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const nextBills: BatchBill[] = groups.map((group) => {
+      const prov = providers.find((p) => p.id === group.providerId) ?? null;
+      const groupChecklist: ShipmentExpenseChecklist = {
+        ...editorChecklist!,
+        items: group.items,
+      };
+      const lines = buildSuggestedLinesFromChecklist(
+        groupChecklist,
+        null,
+        new Set(),
+        types,
+        prov,
+        currentCompany,
+      );
+      return {
+        key: makeLineKey(),
+        serviceProviderId: group.providerId,
+        invoiceNo: '',
+        invoiceDate: today,
+        isPaidByClearingAgent: false,
+        clearingAgentId: '',
+        chaReimburseInvoiceNo: '',
+        chaReimburseInvoiceDate: '',
+        remarks: '',
+        roundOffInr: '0',
+        idempotencyKey: makeIdempotencyKey(),
+        lines,
+        collapsed: false,
+      };
+    });
+    setBatchBills(nextBills);
+    setEntryMode('batch');
+    toast.success(`Built ${nextBills.length} bill card(s) from missing expenses`);
+  };
+
+  const handleLoadMissingExpectedLines = () => {
+    const existingIds = new Set(draftLines.map((l) => l.expenseTypeId).filter(Boolean));
+    const appended = buildSuggestedLinesFromChecklist(
+      editorChecklist,
+      null,
+      existingIds,
+      types,
+      selectedProvider,
+      currentCompany,
+    );
+    if (appended.length === 0) {
+      toast.info('All missing expected lines are already in this draft.');
+      return;
+    }
+    draftTouchedRef.current = true;
+    pendingFocusKeyRef.current = appended[0]!.key;
+    const next = [...draftLines, ...appended];
+    setDraftLines(next);
+    scheduleBackendPreview(next);
+  };
+
   const handleSaveBatch = async () => {
     if (!shipmentId) {
       toast.error('Please select a shipment.');
@@ -1232,8 +1414,16 @@ export function ExpensesPage() {
       toast.error('Please resolve highlighted bill errors before saving.');
       return;
     }
-    const batchMismatches = batchBills.flatMap((b) =>
-      detectSupplyTypeTaxMismatches(toLineInputs(b.lines), getProviderSupplyType(b.serviceProviderId)),
+    const preparedBills = batchBills.map((b) => {
+      const { cleanedLines, removedCount } = stripUnusedSuggestedLines(b.lines);
+      return { bill: b, cleanedLines, removedCount };
+    });
+    const totalRemoved = preparedBills.reduce((acc, item) => acc + item.removedCount, 0);
+    const batchMismatches = preparedBills.flatMap(({ bill, cleanedLines }) =>
+      detectSupplyTypeTaxMismatches(
+        toLineInputs(cleanedLines),
+        getProviderSupplyType(bill.serviceProviderId),
+      ),
     );
     if (batchMismatches.length > 0) {
       toast.warning(
@@ -1242,7 +1432,7 @@ export function ExpensesPage() {
     }
     setSavingInv(true);
     try {
-      const reqs = batchBills.map((b) => {
+      const reqs = preparedBills.map(({ bill: b, cleanedLines }) => {
         const roundOffVal = Math.round(Number.parseFloat(b.roundOffInr) || 0);
         return {
           id: '',
@@ -1260,13 +1450,17 @@ export function ExpensesPage() {
           version: 1,
           mergeDuplicates: false,
           roundOffPaise: roundOffVal * 100,
-          lines: toLineInputs(b.lines),
+          lines: toLineInputs(cleanedLines),
         };
       });
       await expenseService.createExpenseInvoicesBatch(reqs);
+      if (totalRemoved > 0) {
+        toast.info(`${totalRemoved} unused suggested line(s) removed`);
+      }
       toast.success(`Recorded ${reqs.length} expense invoice(s) atomically`);
       handleDiscardDraft();
       setInvOpen(false);
+      setChecklistRefreshTick((t) => t + 1);
       await loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -1281,6 +1475,9 @@ export function ExpensesPage() {
       setClearingAgentId('');
     }
     if (editingInv) return;
+    if (!draftTouchedRef.current) {
+      autoPopulatedKeyRef.current = '';
+    }
     const nextProv = providers.find((p) => p.id === nextProvId) ?? null;
     const nextLines = reResolveAutoLines(draftLines, types, nextProv, currentCompany);
     setDraftLines(nextLines);
@@ -1288,12 +1485,14 @@ export function ExpensesPage() {
   };
 
   const updateLine = (idx: number, patch: Partial<DraftLine>) => {
+    draftTouchedRef.current = true;
     const next = draftLines.map((l, i) => (i === idx ? { ...l, ...patch } : l));
     setDraftLines(next);
     scheduleBackendPreview(next);
   };
 
   const addDraftLine = (focusNew = false) => {
+    draftTouchedRef.current = true;
     setDraftLines((prev) => {
       const nextEt = pickNextUnusedType(prev);
       const created = emptyLine(
@@ -1313,6 +1512,7 @@ export function ExpensesPage() {
   };
 
   const duplicateDraftLine = (idx: number) => {
+    draftTouchedRef.current = true;
     const src = draftLines[idx];
     if (!src) return;
     const nextEt = pickNextUnusedType(draftLines);
@@ -1353,12 +1553,14 @@ export function ExpensesPage() {
       tdsPct: (l.tdsRateBp / 100).toFixed(2),
       remarks: l.remarks,
     }));
+    draftTouchedRef.current = true;
     setDraftLines(next);
     scheduleBackendPreview(next);
     toast.success(`Loaded ${next.length} line(s) from invoice ${prevBill.invoiceNo}`);
   };
 
   const handleApplyPaste = () => {
+    draftTouchedRef.current = true;
     const pool = activeTypes.length > 0 ? activeTypes : types;
     const targetBill = pasteTargetBillKey
       ? batchBills.find((b) => b.key === pasteTargetBillKey)
@@ -1418,6 +1620,7 @@ export function ExpensesPage() {
 
   const handleRestoreDraft = () => {
     if (!recoverableDraft) return;
+    draftTouchedRef.current = true;
     setShipmentId(recoverableDraft.shipmentId);
     setServiceProviderId(recoverableDraft.serviceProviderId);
     setInvoiceNo(recoverableDraft.invoiceNo);
@@ -1528,7 +1731,8 @@ export function ExpensesPage() {
       toast.error(`Round-off adjustment must be within ±₹${MAX_ROUND_OFF_PAISE / 100}.`);
       return;
     }
-    const lineInputs = toLineInputs(draftLines);
+    const lineInputsRaw = stripUnusedSuggestedLines(draftLines);
+    const lineInputs = toLineInputs(lineInputsRaw.cleanedLines);
     const mismatches = detectSupplyTypeTaxMismatches(lineInputs, supplyType);
     if (mismatches.length > 0) {
       toast.warning(
@@ -1561,10 +1765,16 @@ export function ExpensesPage() {
         toast.success('Expense invoice updated');
       } else {
         await expenseService.createExpenseInvoice(req);
+        if (lineInputsRaw.removedCount > 0) {
+          toast.info(`${lineInputsRaw.removedCount} unused suggested line(s) removed`);
+        }
         toast.success('Expense invoice recorded');
         handleDiscardDraft();
       }
+      setChecklistRefreshTick((t) => t + 1);
       if (saveAndNew && !editingInv) {
+        draftTouchedRef.current = false;
+        autoPopulatedKeyRef.current = '';
         setInvoiceNo('');
         setChaReimburseInvoiceNo('');
         setRemarks('');
@@ -1867,7 +2077,12 @@ export function ExpensesPage() {
                       <Label>Shipment (Shared for all bills in batch) *</Label>
                       <SearchableCombobox
                         value={shipmentId}
-                        onValueChange={setShipmentId}
+                        onValueChange={(nextId) => {
+                          if (!draftTouchedRef.current) {
+                            autoPopulatedKeyRef.current = '';
+                          }
+                          setShipmentId(nextId);
+                        }}
                         ariaLabel="Batch Shipment"
                         placeholder="Choose shipment"
                         searchPlaceholder="Search shipment invoice or supplier..."
@@ -1901,6 +2116,33 @@ export function ExpensesPage() {
                       </div>
                     </div>
                   </div>
+
+                  {editorChecklist && !editorChecklist.exemptReason && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex-1 min-w-[260px]">
+                        <ExpenseChecklistStatusStrip
+                          checklist={editorChecklist}
+                          existingExpenseTypeIds={
+                            new Set(
+                              batchBills.flatMap((b) =>
+                                b.lines.map((l) => l.expenseTypeId).filter(Boolean),
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-8 text-xs shrink-0"
+                        disabled={editorChecklist.missingCount === 0}
+                        onClick={handleBuildBillsFromMissingExpenses}
+                      >
+                        Build bills from missing expenses
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Shared CHA Reimbursement Defaults */}
                   <div className="rounded-lg border p-3.5 bg-muted/20 space-y-3">
@@ -2445,7 +2687,12 @@ export function ExpensesPage() {
                       <Label>Shipment *</Label>
                       <SearchableCombobox
                         value={shipmentId}
-                        onValueChange={setShipmentId}
+                        onValueChange={(nextId) => {
+                          if (!draftTouchedRef.current) {
+                            autoPopulatedKeyRef.current = '';
+                          }
+                          setShipmentId(nextId);
+                        }}
                         ariaLabel="Shipment"
                         placeholder="Choose shipment"
                         searchPlaceholder="Search shipment invoice or supplier..."
@@ -2498,7 +2745,10 @@ export function ExpensesPage() {
                         maxLength={100}
                         placeholder="e.g. INV-2026-001"
                         value={invoiceNo}
-                        onChange={(e) => setInvoiceNo(e.target.value)}
+                        onChange={(e) => {
+                          draftTouchedRef.current = true;
+                          setInvoiceNo(e.target.value);
+                        }}
                       />
                     </div>
 
@@ -2609,7 +2859,16 @@ export function ExpensesPage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base font-semibold">Expense Lines ({draftLines.length})</CardTitle>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
+                  {!editingInv && (
+                    <ExpenseChecklistStatusStrip
+                      checklist={editorChecklist}
+                      existingExpenseTypeIds={
+                        new Set(draftLines.map((l) => l.expenseTypeId).filter(Boolean))
+                      }
+                      onLoadMissingLines={handleLoadMissingExpectedLines}
+                    />
+                  )}
                   <ExpenseLinesGrid
                     lines={draftLines}
                     types={types}
@@ -2618,6 +2877,7 @@ export function ExpensesPage() {
                     company={currentCompany}
                     lineAmountRefs={lineAmountRefs}
                     onChangeLines={(next) => {
+                      draftTouchedRef.current = true;
                       setDraftLines(next);
                       scheduleBackendPreview(next);
                     }}
@@ -2817,7 +3077,7 @@ export function ExpensesPage() {
           </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full sm:w-auto h-auto">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-6 w-full sm:w-auto h-auto">
           <TabsTrigger value="invoices" className="gap-2" onClick={() => setActiveTab('invoices')}>
             <Layers className="h-4 w-4" />
             <span>Expense Invoices ({displayInvoices.length})</span>
@@ -2832,6 +3092,10 @@ export function ExpensesPage() {
           </TabsTrigger>
           <TabsTrigger value="providers" onClick={() => setActiveTab('providers')}>Service Providers ({providers.length})</TabsTrigger>
           <TabsTrigger value="types" onClick={() => setActiveTab('types')}>Expense Types ({types.length})</TabsTrigger>
+          <TabsTrigger value="conditions" className="gap-2" onClick={() => setActiveTab('conditions')}>
+            <SlidersHorizontal className="h-4 w-4" />
+            <span>Expense Conditions</span>
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="invoices" className="space-y-4">
@@ -2886,6 +3150,16 @@ export function ExpensesPage() {
               </Button>
             )}
           </div>
+
+          {shipmentFilter && (
+            <ShipmentExpenseChecklistCard
+              key={`${shipmentFilter}-${checklistRefreshTick}`}
+              shipmentId={shipmentFilter}
+              canWrite={canWrite}
+              isFrozen={shipments.find((s) => s.id === shipmentFilter)?.isFrozen}
+              onRefresh={loadAll}
+            />
+          )}
 
           {clearingAgentSummaries.length > 0 && (
             <div className="space-y-2">
@@ -3145,7 +3419,10 @@ export function ExpensesPage() {
                                       } else {
                                         void expenseService
                                           .deleteExpenseInvoice(inv.id)
-                                          .then(loadAll)
+                                          .then(() => {
+                                            setChecklistRefreshTick((t) => t + 1);
+                                            return loadAll();
+                                          })
                                           .then(() => toast.success('Expense invoice moved to Recycle Bin'))
                                           .catch((err) => toast.error(String(err)));
                                       }
@@ -3602,6 +3879,14 @@ export function ExpensesPage() {
           etForm={etForm}
           setEtForm={setEtForm}
           handleSaveType={handleSaveType}
+        />
+
+        <ExpenseConditionsTab
+          canWrite={canWrite}
+          canDelete={canDelete}
+          providers={providers}
+          types={types}
+          shipments={shipments}
         />
       </Tabs>
     </>

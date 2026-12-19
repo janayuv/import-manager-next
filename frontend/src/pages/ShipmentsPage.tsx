@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { Link, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
@@ -48,6 +49,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Select,
   SelectContent,
@@ -69,9 +71,11 @@ import { ShipmentLifecycleStepper } from '@/components/shipment/ShipmentLifecycl
 import { ContainerMovementDialog } from '@/components/shipment/ContainerMovementDialog';
 import { ShipmentInsuranceDialog } from '@/components/shipment/ShipmentInsuranceDialog';
 import { WarehouseDwellMonitor } from '@/components/shipment/WarehouseDwellMonitor';
+import { ShipmentExpenseChecklistCard } from '@/components/expenses/ShipmentExpenseChecklistCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDateFormat, useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
+import { deriveCargoCategory, normalizeIncoterm } from '@/lib/expense-conditions';
 import { formatCurrencyAmount, formatDateSetting } from '@/lib/format';
 import {
   insuranceService,
@@ -84,7 +88,9 @@ import {
   type Supplier,
 } from '@/services/master-service';
 import {
+  parseFreezeConfirmationError,
   shipmentService,
+  type FreezeConfirmationErrorPayload,
   type Shipment,
   type ShipmentContainerInput,
   type ShipmentDetail,
@@ -362,6 +368,12 @@ export function ShipmentsPage() {
   const [deliverySubmitting, setDeliverySubmitting] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const [optionEditor, setOptionEditor] = React.useState<{ table: string; title: string } | null>(null);
+  const [freezeConfirmState, setFreezeConfirmState] = React.useState<{
+    shipment: Shipment;
+    payload: FreezeConfirmationErrorPayload;
+  } | null>(null);
+  const [freezeOverrideReason, setFreezeOverrideReason] = React.useState('');
+  const [freezeSubmitting, setFreezeSubmitting] = React.useState(false);
 
   const form = useForm<ShipmentFormValues>({
     resolver: zodResolver(shipmentSchema),
@@ -840,7 +852,7 @@ export function ShipmentsPage() {
         updated = await shipmentService.unfreeze(sh.id);
         toast.success(`Unfroze shipment ${sh.id}`);
       } else {
-        updated = await shipmentService.freeze(sh.id);
+        updated = await shipmentService.freezeWithConfirmation(sh.id, false, '');
         toast.success(`Froze shipment ${sh.id}`);
       }
       await loadShipments();
@@ -848,7 +860,37 @@ export function ShipmentsPage() {
         setDetail((prev) => (prev ? { ...prev, shipment: updated } : null));
       }
     } catch (err) {
+      const confirmation = !sh.isFrozen ? parseFreezeConfirmationError(err) : null;
+      if (confirmation) {
+        setFreezeOverrideReason('');
+        setFreezeConfirmState({ shipment: sh, payload: confirmation });
+        return;
+      }
       toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmFreezeAnyway = async () => {
+    if (!freezeConfirmState) return;
+    const sh = freezeConfirmState.shipment;
+    setFreezeSubmitting(true);
+    try {
+      const updated = await shipmentService.freezeWithConfirmation(
+        sh.id,
+        true,
+        freezeOverrideReason.trim(),
+      );
+      toast.success(`Froze shipment ${sh.id}`);
+      setFreezeConfirmState(null);
+      setFreezeOverrideReason('');
+      await loadShipments();
+      if (detail && detail.shipment.id === sh.id) {
+        setDetail((prev) => (prev ? { ...prev, shipment: updated } : null));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFreezeSubmitting(false);
     }
   };
 
@@ -2054,6 +2096,13 @@ export function ShipmentsPage() {
                 )}
               </div>
 
+              <ShipmentExpenseChecklistCard
+                shipmentId={detail.shipment.id}
+                canWrite={canWrite}
+                isFrozen={detail.shipment.isFrozen}
+                compact
+              />
+
               <div>
                 <h4 className="mb-1 font-semibold">Linked Expenses ({(detail.expenses ?? []).length})</h4>
                 {(detail.expenses ?? []).length === 0 ? (
@@ -2179,6 +2228,78 @@ export function ShipmentsPage() {
           }
         }}
       />
+
+      <AlertDialogPrimitive.Root
+        open={Boolean(freezeConfirmState)}
+        onOpenChange={(open) => {
+          if (!open && !freezeSubmitting) {
+            setFreezeConfirmState(null);
+            setFreezeOverrideReason('');
+          }
+        }}
+      >
+        <AlertDialogPrimitive.Portal>
+          <AlertDialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          <AlertDialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-card p-5 sm:p-6 shadow-lg">
+            {freezeConfirmState && (() => {
+              const sh = freezeConfirmState.shipment;
+              const { missingRequiredExpenses, criteriaWarnings } = freezeConfirmState.payload;
+              const profile = `${deriveCargoCategory(sh.shipmentMode, sh.shipmentType) || 'Unknown'} · ${normalizeIncoterm(sh.incoterm) || '—'}`;
+              return (
+                <>
+                  <div className="space-y-1.5">
+                    <AlertDialogPrimitive.Title className="flex items-center gap-2 text-lg font-semibold tracking-tight text-destructive">
+                      <AlertTriangle className="h-5 w-5 shrink-0" />
+                      Confirm Shipment Freeze
+                    </AlertDialogPrimitive.Title>
+                    <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
+                      {missingRequiredExpenses.length > 0
+                        ? `${sh.id} (${profile}) is missing required expenses: ${missingRequiredExpenses.join(', ')}.`
+                        : `${sh.id} (${profile}) has unresolved expense criteria warnings.`}
+                    </AlertDialogPrimitive.Description>
+                  </div>
+
+                  {criteriaWarnings.length > 0 && (
+                    <div className="rounded-md border border-amber-400/60 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1">
+                      {criteriaWarnings.map((warning) => (
+                        <div key={warning}>{warning}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="shipments-freeze-reason">Reason (Optional)</Label>
+                    <Textarea
+                      id="shipments-freeze-reason"
+                      rows={2}
+                      value={freezeOverrideReason}
+                      onChange={(e) => setFreezeOverrideReason(e.target.value)}
+                      placeholder="Optional override reason for audit log"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap justify-end gap-2 pt-2">
+                    <AlertDialogPrimitive.Cancel asChild>
+                      <Button type="button" variant="outline" disabled={freezeSubmitting}>
+                        Cancel — record expenses
+                      </Button>
+                    </AlertDialogPrimitive.Cancel>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={freezeSubmitting}
+                      onClick={() => void handleConfirmFreezeAnyway()}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>{freezeSubmitting ? 'Freezing...' : 'Freeze anyway'}</span>
+                    </Button>
+                  </div>
+                </>
+              );
+            })()}
+          </AlertDialogPrimitive.Content>
+        </AlertDialogPrimitive.Portal>
+      </AlertDialogPrimitive.Root>
     </div>
   );
 }

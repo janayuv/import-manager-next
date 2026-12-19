@@ -25,6 +25,13 @@ import {
   reResolveAutoLines,
   type DraftLine,
 } from '@/components/expenses/ExpenseLinesGrid';
+import {
+  buildSuggestedLinesFromChecklist,
+  ExpenseChecklistStatusStrip,
+  ShipmentExpenseChecklistCard,
+  stripUnusedSuggestedLines,
+} from '@/components/expenses/ShipmentExpenseChecklistCard';
+import { deriveCargoCategory, normalizeIncoterm } from '@/lib/expense-conditions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -67,6 +74,7 @@ import {
   formatPaiseINR,
   type ExpenseType,
   type ServiceProvider,
+  type ShipmentExpenseChecklist,
 } from '@/services/expense-service';
 import {
   shipmentWizardService,
@@ -592,6 +600,38 @@ export function StepExpensesPanel({
   const [remarks, setRemarks] = React.useState('');
   const [lines, setLines] = React.useState<DraftLine[]>([]);
   const [saving, setSaving] = React.useState(false);
+  const [checklist, setChecklist] = React.useState<ShipmentExpenseChecklist | null>(
+    state.expenseChecklist ?? null,
+  );
+  const draftTouchedRef = React.useRef(false);
+  const autoPopulatedKeyRef = React.useRef('');
+
+  React.useEffect(() => {
+    setChecklist(state.expenseChecklist ?? null);
+  }, [state.expenseChecklist, state.shipment.id]);
+
+  React.useEffect(() => {
+    if (state.expenseChecklist) {
+      return;
+    }
+    if (typeof expenseService.getShipmentExpenseChecklist !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    void expenseService
+      .getShipmentExpenseChecklist(state.shipment.id)
+      .then((res) => {
+        if (!cancelled) {
+          setChecklist(res ?? null);
+        }
+      })
+      .catch(() => {
+        // leave null on error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.shipment.id, state.expenseChecklist]);
 
   const isReadOnly = !canWrite || state.shipment.isFrozen;
   const hasCompanyTaxIdentity = Boolean(
@@ -620,6 +660,8 @@ export function StepExpensesPanel({
   const openAddDialog = async () => {
     setDialogOpen(true);
     setLoadingMaster(true);
+    draftTouchedRef.current = false;
+    autoPopulatedKeyRef.current = '';
     setInvoiceNo('');
     setInvoiceDate(new Date().toISOString().slice(0, 10));
     setIsPaidByClearingAgent(false);
@@ -646,9 +688,24 @@ export function StepExpensesPanel({
         defaultProv?.gstTreatment,
       );
       setServiceProviderId(defaultProv?.id ?? '');
-      setLines([
-        makeEmptyDraftLine(typeList[0], false, initialSupply, defaultProv, currentCompany),
-      ]);
+      const suggested = defaultProv
+        ? buildSuggestedLinesFromChecklist(
+            checklist,
+            defaultProv.id,
+            new Set(),
+            typeList,
+            defaultProv,
+            currentCompany,
+          )
+        : [];
+      if (suggested.length > 0 && defaultProv) {
+        autoPopulatedKeyRef.current = `${state.shipment.id}|${defaultProv.id}`;
+        setLines(suggested);
+      } else {
+        setLines([
+          makeEmptyDraftLine(typeList[0], false, initialSupply, defaultProv, currentCompany),
+        ]);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -662,10 +719,58 @@ export function StepExpensesPanel({
       setClearingAgentId('');
     }
     const nextProv = providers.find((p) => p.id === nextProvId) ?? null;
+    const untouched =
+      !draftTouchedRef.current &&
+      invoiceNo.trim() === '' &&
+      remarks.trim() === '' &&
+      lines.every((l) => (Number.parseFloat(l.amountInr) || 0) <= 0 && !l.remarks.trim());
+    if (untouched && checklist && nextProvId) {
+      const suggested = buildSuggestedLinesFromChecklist(
+        checklist,
+        nextProvId,
+        new Set(),
+        types,
+        nextProv,
+        currentCompany,
+      );
+      autoPopulatedKeyRef.current = `${state.shipment.id}|${nextProvId}`;
+      if (suggested.length > 0) {
+        setLines(suggested);
+        return;
+      }
+      if (lines.some((l) => l.isSuggested)) {
+        const nextSupply = resolveSupplyType(
+          currentCompany?.gstin,
+          currentCompany?.state,
+          nextProv?.gstin,
+          nextProv?.state,
+          nextProv?.gstTreatment,
+        );
+        setLines([makeEmptyDraftLine(types[0], false, nextSupply, nextProv, currentCompany)]);
+        return;
+      }
+    }
     setLines((prev) => reResolveAutoLines(prev, types, nextProv, currentCompany));
   };
 
-  const analysis = React.useMemo(() => analyzeDraftLines(lines), [lines]);
+  const handleLoadMissingLines = () => {
+    const existingIds = new Set(lines.map((l) => l.expenseTypeId).filter(Boolean));
+    const appended = buildSuggestedLinesFromChecklist(
+      checklist,
+      null,
+      existingIds,
+      types,
+      selectedProvider,
+      currentCompany,
+    );
+    if (appended.length === 0) {
+      toast.info('All missing expected lines are already in this draft.');
+      return;
+    }
+    draftTouchedRef.current = true;
+    setLines((prev) => [...prev, ...appended]);
+  };
+
   const roundOffPaise = Math.round((Number.parseFloat(roundOffInr) || 0) * 100);
   const calc = React.useMemo(
     () => calculateInvoiceLocal(draftLinesToInputs(lines), roundOffPaise),
@@ -673,6 +778,7 @@ export function StepExpensesPanel({
   );
 
   const handleAddLine = () => {
+    draftTouchedRef.current = true;
     const usedIds = new Set(lines.map((l) => l.expenseTypeId).filter(Boolean));
     const nextType = types.find((t) => !usedIds.has(t.id)) ?? types[0];
     setLines((prev) => [
@@ -711,15 +817,17 @@ export function StepExpensesPanel({
       toast.error('Select a distinct Clearing Agent.');
       return;
     }
-    if (analysis.hasDuplicateType) {
+    const { cleanedLines, removedCount } = stripUnusedSuggestedLines(lines);
+    const cleanedAnalysis = analyzeDraftLines(cleanedLines);
+    if (cleanedAnalysis.hasDuplicateType) {
       toast.error('Duplicate expense type detected across lines.');
       return;
     }
-    if (analysis.hasLineErrors) {
-      toast.error(Object.values(analysis.lineErrors)[0] || 'Fix line validation errors.');
+    if (cleanedAnalysis.hasLineErrors) {
+      toast.error(Object.values(cleanedAnalysis.lineErrors)[0] || 'Fix line validation errors.');
       return;
     }
-    if (analysis.hasZeroOrEmptyLine) {
+    if (cleanedAnalysis.hasZeroOrEmptyLine) {
       toast.error('Each expense line needs an expense type and positive basic amount.');
       return;
     }
@@ -728,7 +836,7 @@ export function StepExpensesPanel({
       return;
     }
 
-    const lineInputs = draftLinesToInputs(lines);
+    const lineInputs = draftLinesToInputs(cleanedLines);
     const mismatches = detectSupplyTypeTaxMismatches(lineInputs, supplyType);
     if (mismatches.length > 0) {
       toast.warning(
@@ -760,6 +868,9 @@ export function StepExpensesPanel({
         roundOffPaise,
         lines: lineInputs,
       });
+      if (removedCount > 0) {
+        toast.info(`${removedCount} unused suggested line(s) removed`);
+      }
       toast.success(`Added expense bill ${invoiceNo.trim()}`);
       setDialogOpen(false);
       await onRefreshState();
@@ -772,6 +883,15 @@ export function StepExpensesPanel({
 
   return (
     <div className="space-y-4" data-step-slot="expenses">
+      <ShipmentExpenseChecklistCard
+        shipmentId={state.shipment.id}
+        checklist={checklist}
+        canWrite={canWrite}
+        isFrozen={state.shipment.isFrozen}
+        onChanged={setChecklist}
+        onRefresh={onRefreshState}
+      />
+
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -903,7 +1023,10 @@ export function StepExpensesPanel({
                     <Input
                       id="wiz-exp-invoiceNo"
                       value={invoiceNo}
-                      onChange={(e) => setInvoiceNo(e.target.value)}
+                      onChange={(e) => {
+                        draftTouchedRef.current = true;
+                        setInvoiceNo(e.target.value);
+                      }}
                       placeholder="e.g. BILL-2026-01"
                     />
                   </div>
@@ -960,13 +1083,24 @@ export function StepExpensesPanel({
                   )}
                 </div>
 
+                <ExpenseChecklistStatusStrip
+                  checklist={checklist}
+                  existingExpenseTypeIds={
+                    new Set(lines.map((l) => l.expenseTypeId).filter(Boolean))
+                  }
+                  onLoadMissingLines={handleLoadMissingLines}
+                />
+
                 <ExpenseLinesGrid
                   lines={lines}
                   types={types}
                   supplyType={supplyType}
                   provider={selectedProvider}
                   company={currentCompany}
-                  onChangeLines={setLines}
+                  onChangeLines={(next) => {
+                    draftTouchedRef.current = true;
+                    setLines(next);
+                  }}
                   onAddLine={handleAddLine}
                   onDuplicateLine={handleDuplicateLine}
                 />
@@ -987,7 +1121,10 @@ export function StepExpensesPanel({
                     <Input
                       id="wiz-exp-remarks"
                       value={remarks}
-                      onChange={(e) => setRemarks(e.target.value)}
+                      onChange={(e) => {
+                        draftTouchedRef.current = true;
+                        setRemarks(e.target.value);
+                      }}
                       placeholder="Optional bill notes"
                     />
                   </div>
@@ -1061,7 +1198,16 @@ export function StepFreezePanel({
   const readiness = state.freezeReadiness;
   const pendingItems = readiness.pendingItems ?? [];
   const blockedItems = readiness.blockedItems ?? [];
-  const hasUnresolved = pendingItems.length > 0 || blockedItems.length > 0 || readiness.requiresOverride;
+  const missingRequiredExpenses = readiness.missingRequiredExpenses ?? [];
+  const expenseCriteriaWarnings = readiness.expenseCriteriaWarnings ?? [];
+  const hasExpenseWarnings =
+    missingRequiredExpenses.length > 0 || expenseCriteriaWarnings.length > 0;
+  const hasUnresolved =
+    pendingItems.length > 0 ||
+    blockedItems.length > 0 ||
+    hasExpenseWarnings ||
+    readiness.requiresOverride;
+  const shipmentProfile = `${deriveCargoCategory(state.shipment.shipmentMode, state.shipment.shipmentType) || 'Unknown'} · ${normalizeIncoterm(state.shipment.incoterm) || '—'}`;
 
   const executeFreeze = async (confirmIncomplete: boolean, reason: string) => {
     setFreezing(true);
@@ -1200,6 +1346,35 @@ export function StepFreezePanel({
                 </div>
               )}
 
+              {hasExpenseWarnings && (
+                <div className="rounded-md border border-amber-400/70 bg-amber-50/70 p-3 space-y-2 dark:border-amber-700/60 dark:bg-amber-950/30">
+                  {missingRequiredExpenses.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="font-semibold text-amber-900 dark:text-amber-200">
+                        Missing Required Expenses ({missingRequiredExpenses.length})
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-amber-900 dark:text-amber-200">
+                        {missingRequiredExpenses.map((name) => (
+                          <li key={name}>{name}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {expenseCriteriaWarnings.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="font-semibold text-amber-900 dark:text-amber-200">
+                        Expense Criteria Warnings
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-amber-900 dark:text-amber-200">
+                        {expenseCriteriaWarnings.map((warning) => (
+                          <li key={warning}>{warning}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {!hasUnresolved && (
                 <p className="text-muted-foreground">
                   All operational, customs, and expense items are resolved. Ready to freeze without warnings.
@@ -1222,11 +1397,35 @@ export function StepFreezePanel({
                 Incomplete Clearance Items Detected
               </AlertDialogPrimitive.Title>
               <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
-                Freezing now locks all shipment, BOE, container, and expense records while the following items remain unresolved (supplier payments are excluded):
+                {missingRequiredExpenses.length > 0
+                  ? `${state.shipment.id} (${shipmentProfile}) is missing required expenses: ${missingRequiredExpenses.join(', ')}.`
+                  : 'Freezing now locks all shipment, BOE, container, and expense records while the following items remain unresolved (supplier payments are excluded):'}
               </AlertDialogPrimitive.Description>
             </div>
 
             <div className="max-h-52 overflow-y-auto space-y-2 rounded-md border border-border bg-muted/20 p-3 text-xs">
+              {missingRequiredExpenses.map((name) => (
+                <div
+                  key={`exp-miss-${name}`}
+                  className="flex items-center justify-between gap-2 border-b border-border/60 pb-1.5 last:border-b-0 last:pb-0"
+                >
+                  <span className="font-medium text-foreground">{name}</span>
+                  <Badge variant="warning" className="text-[10px]">
+                    MISSING
+                  </Badge>
+                </div>
+              ))}
+              {expenseCriteriaWarnings.map((warning) => (
+                <div
+                  key={`exp-warn-${warning}`}
+                  className="flex items-start justify-between gap-2 border-b border-border/60 pb-1.5 last:border-b-0 last:pb-0"
+                >
+                  <span className="text-amber-900 dark:text-amber-200">{warning}</span>
+                  <Badge variant="warning" className="text-[10px] shrink-0">
+                    WARNING
+                  </Badge>
+                </div>
+              ))}
               {blockedItems.map((item) => (
                 <div key={item.activityCode} className="flex items-start justify-between gap-2 border-b border-border/60 pb-1.5 last:border-b-0 last:pb-0">
                   <div>
@@ -1264,7 +1463,9 @@ export function StepFreezePanel({
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <AlertDialogPrimitive.Cancel asChild>
                 <Button type="button" variant="outline" disabled={freezing}>
-                  Cancel
+                  {hasExpenseWarnings && blockedItems.length === 0 && pendingItems.length === 0
+                    ? 'Cancel — record expenses'
+                    : 'Cancel'}
                 </Button>
               </AlertDialogPrimitive.Cancel>
               <Button
@@ -1274,7 +1475,13 @@ export function StepFreezePanel({
                 onClick={() => void executeFreeze(true, overrideReason)}
               >
                 <Lock className="h-3.5 w-3.5" />
-                <span>{freezing ? 'Freezing...' : 'Confirm Incomplete Freeze'}</span>
+                <span>
+                  {freezing
+                    ? 'Freezing...'
+                    : hasExpenseWarnings && blockedItems.length === 0 && pendingItems.length === 0
+                      ? 'Freeze anyway'
+                      : 'Confirm Incomplete Freeze'}
+                </span>
               </Button>
             </div>
           </AlertDialogPrimitive.Content>
