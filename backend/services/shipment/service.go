@@ -57,15 +57,47 @@ var shipmentTemplateHeaders = []string{
 	"dateOfDelivery",
 }
 
+// ConfirmationRequiredCode is the structured error code emitted when a shipment freeze requires user confirmation.
+const ConfirmationRequiredCode = "CONFIRMATION_REQUIRED"
+
+// ErrConfirmationRequired is returned when freezing a shipment that has missing required
+// expenses or incomplete shipment criteria without explicit confirmation.
+type ErrConfirmationRequired struct {
+	Code                    string   `json:"code"`
+	Message                 string   `json:"message"`
+	ShipmentID              string   `json:"shipmentId"`
+	MissingRequiredExpenses []string `json:"missingRequiredExpenses"`
+	CriteriaWarnings        []string `json:"criteriaWarnings"`
+}
+
+func (e *ErrConfirmationRequired) Error() string {
+	if e == nil {
+		return "confirmation required to freeze shipment"
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf(
+		"confirmation required to freeze shipment %s: %d missing required expenses, %d criteria warnings",
+		e.ShipmentID, len(e.MissingRequiredExpenses), len(e.CriteriaWarnings),
+	)
+}
+
+// ChecklistProvider evaluates expected-vs-recorded/waived expense checklists for a shipment.
+type ChecklistProvider interface {
+	GetShipmentExpenseChecklist(shipmentID string) (models.ShipmentExpenseChecklist, error)
+}
+
 // Service implements Shipment lifecycle, multi-container tracking, freeze workflow, readiness automation, and CSV stream import.
 type Service struct {
-	db            *sql.DB
-	repo          *repositories.ShipmentRepository
-	containerRepo *repositories.ContainerRepository
-	itemRepo      *repositories.ItemRepository
-	supRepo       *repositories.SupplierRepository
-	sec           *security.Service
-	audit         *audit.Service
+	db                *sql.DB
+	repo              *repositories.ShipmentRepository
+	containerRepo     *repositories.ContainerRepository
+	itemRepo          *repositories.ItemRepository
+	supRepo           *repositories.SupplierRepository
+	sec               *security.Service
+	audit             *audit.Service
+	checklistProvider ChecklistProvider
 }
 
 // NewService constructs a shipment Service.
@@ -88,6 +120,11 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.containerRepo = repositories.NewContainerRepository(db)
 	s.itemRepo = repositories.NewItemRepository(db)
 	s.supRepo = repositories.NewSupplierRepository(db)
+}
+
+// SetChecklistProvider wires the optional expense checklist provider checked before freezing.
+func (s *Service) SetChecklistProvider(provider ChecklistProvider) {
+	s.checklistProvider = provider
 }
 
 // List returns filtered, sorted, paginated active shipments.
@@ -173,17 +210,75 @@ func (s *Service) Update(id string, in models.ShipmentInput) (models.Shipment, e
 	return updated, nil
 }
 
-// Freeze places a terminal commercial lock on a shipment.
+// Freeze places a terminal commercial lock on a shipment when no confirmation warnings exist.
 func (s *Service) Freeze(id string) (models.Shipment, error) {
+	return s.FreezeWithConfirmation(id, false, "")
+}
+
+// FreezeWithConfirmation places a terminal commercial lock on a shipment, returning *ErrConfirmationRequired
+// when missing required expenses or incomplete criteria exist unless confirmIncomplete is true.
+func (s *Service) FreezeWithConfirmation(id string, confirmIncomplete bool, reason string) (models.Shipment, error) {
 	sess, err := s.sec.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return models.Shipment{}, err
 	}
-	updated, err := s.repo.SetFrozen(id, true)
+	before, err := s.repo.GetByID(id)
 	if err != nil {
 		return models.Shipment{}, err
 	}
-	_ = s.audit.RecordUserActivity(sess.UserID, "shipment.freeze", "shipment", id, "SUCCESS", "INFO", map[string]any{"isFrozen": true})
+	if before.IsFrozen {
+		return before, nil
+	}
+
+	missingRequired := make([]string, 0)
+	criteriaWarnings := make([]string, 0)
+	if s.checklistProvider != nil {
+		chk, chkErr := s.checklistProvider.GetShipmentExpenseChecklist(before.ID)
+		if chkErr != nil {
+			return models.Shipment{}, chkErr
+		}
+		if len(chk.MissingRequiredNames) > 0 {
+			missingRequired = append([]string{}, chk.MissingRequiredNames...)
+		}
+		if len(chk.CriteriaWarnings) > 0 {
+			criteriaWarnings = append([]string{}, chk.CriteriaWarnings...)
+		}
+		if (len(missingRequired) > 0 || len(criteriaWarnings) > 0) && !confirmIncomplete {
+			var parts []string
+			if len(missingRequired) > 0 {
+				parts = append(parts, "missing required expenses: "+strings.Join(missingRequired, ", "))
+			}
+			if len(criteriaWarnings) > 0 {
+				parts = append(parts, "criteria warnings: "+strings.Join(criteriaWarnings, "; "))
+			}
+			return models.Shipment{}, &ErrConfirmationRequired{
+				Code:                    ConfirmationRequiredCode,
+				ShipmentID:              before.ID,
+				MissingRequiredExpenses: missingRequired,
+				CriteriaWarnings:        criteriaWarnings,
+				Message:                 fmt.Sprintf("confirmation required to freeze shipment %s (%s)", before.ID, strings.Join(parts, "; ")),
+			}
+		}
+	}
+
+	updated, err := s.repo.SetFrozen(before.ID, true)
+	if err != nil {
+		return models.Shipment{}, err
+	}
+	auditMeta := map[string]any{
+		"isFrozen": true,
+	}
+	if len(missingRequired) > 0 || len(criteriaWarnings) > 0 {
+		auditMeta["freezeOverrideConfirmed"] = true
+		auditMeta["overrideReason"] = strings.TrimSpace(reason)
+		if len(missingRequired) > 0 {
+			auditMeta["missingRequiredExpenses"] = missingRequired
+		}
+		if len(criteriaWarnings) > 0 {
+			auditMeta["expenseCriteriaWarnings"] = criteriaWarnings
+		}
+	}
+	_ = s.audit.RecordUserActivity(sess.UserID, "shipment.freeze", "shipment", before.ID, "SUCCESS", "INFO", auditMeta)
 	return updated, nil
 }
 

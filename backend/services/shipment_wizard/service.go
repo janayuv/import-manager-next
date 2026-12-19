@@ -79,17 +79,24 @@ func buildActivityMap() map[string]activityDef {
 	return m
 }
 
+// ChecklistProvider evaluates expected-vs-recorded/waived expense checklists for shipments.
+type ChecklistProvider interface {
+	GetShipmentExpenseChecklist(shipmentID string) (models.ShipmentExpenseChecklist, error)
+	BuildChecklists(shipments []models.Shipment) (map[string]models.ShipmentExpenseChecklist, error)
+}
+
 // Service orchestrates the Shipment Clearance & Closure Wizard workflow, live canonical reconciliation,
 // and resumable shipment queue queries.
 type Service struct {
-	db             *sql.DB
-	shipRepo       *repositories.ShipmentRepository
-	invRepo        *repositories.InvoiceRepository
-	containerRepo  *repositories.ContainerRepository
-	boeSvc         *boe.Service
-	sec            *security.Service
-	audit          *audit.Service
-	attachmentsDir string
+	db                *sql.DB
+	shipRepo          *repositories.ShipmentRepository
+	invRepo           *repositories.InvoiceRepository
+	containerRepo     *repositories.ContainerRepository
+	boeSvc            *boe.Service
+	sec               *security.Service
+	audit             *audit.Service
+	attachmentsDir    string
+	checklistProvider ChecklistProvider
 }
 
 // NewService constructs a shipment_wizard Service bound to db and domain collaborators.
@@ -115,6 +122,11 @@ func (s *Service) SetDB(db *sql.DB) {
 	if s.boeSvc != nil {
 		s.boeSvc.SetDB(db)
 	}
+}
+
+// SetChecklistProvider wires the optional expense checklist provider used for freeze readiness evaluation.
+func (s *Service) SetChecklistProvider(provider ChecklistProvider) {
+	s.checklistProvider = provider
 }
 
 type workflowRow struct {
@@ -228,6 +240,14 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 		return nil, err
 	}
 
+	var checklistsByShip map[string]models.ShipmentExpenseChecklist
+	if s.checklistProvider != nil && len(items) > 0 {
+		checklistsByShip, err = s.checklistProvider.BuildChecklists(items)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	searchLower := strings.ToLower(strings.TrimSpace(filter.Search))
 	statusFilter := normalizeQueueStatusFilter(filter.Status)
 	stepFilter := strings.ToLower(strings.TrimSpace(filter.StepKey))
@@ -259,7 +279,12 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 
 		reconciled := reconcileActivities(sh, wf.ID, activitiesByShip[sh.ID], snap)
 		milestones := buildMilestones(reconciled)
-		readiness := buildFreezeReadiness(sh, reconciled)
+		var chkPtr *models.ShipmentExpenseChecklist
+		if c, ok := checklistsByShip[sh.ID]; ok {
+			chkCopy := c
+			chkPtr = &chkCopy
+		}
+		readiness := buildFreezeReadiness(sh, reconciled, chkPtr)
 		overallStatus := computeOverallStatus(sh, readiness)
 		completedCount, optionalCount, blockedCount, pendingCount, inProgressCount, totalTracked, completionPct := summarizeTrackedCounts(reconciled)
 		completedMilestones := countCompletedMilestones(milestones)
@@ -353,9 +378,18 @@ func (s *Service) GetWizardState(shipmentID string) (models.ShipmentWizardState,
 		return models.ShipmentWizardState{}, err
 	}
 
+	var expenseChecklist *models.ShipmentExpenseChecklist
+	if s.checklistProvider != nil {
+		chk, chkErr := s.checklistProvider.GetShipmentExpenseChecklist(sh.ID)
+		if chkErr != nil {
+			return models.ShipmentWizardState{}, chkErr
+		}
+		expenseChecklist = &chk
+	}
+
 	reconciled := reconcileActivities(sh, wf.ID, persisted, snap)
 	milestones := buildMilestones(reconciled)
-	readiness := buildFreezeReadiness(sh, reconciled)
+	readiness := buildFreezeReadiness(sh, reconciled, expenseChecklist)
 	overallStatus := computeOverallStatus(sh, readiness)
 	_, _, _, _, _, _, completionPct := summarizeTrackedCounts(reconciled)
 
@@ -443,6 +477,7 @@ func (s *Service) GetWizardState(shipmentID string) (models.ShipmentWizardState,
 		Containers:              snap.Containers,
 		Expenses:                snap.Expenses,
 		TotalExpensesPaise:      snap.TotalExpensesPaise,
+		ExpenseChecklist:        expenseChecklist,
 		FreezeReadiness:         readiness,
 	}, nil
 }
@@ -1743,14 +1778,16 @@ func buildMilestones(activities []models.WizardActivityState) []models.WizardMil
 	return out
 }
 
-func buildFreezeReadiness(sh models.Shipment, activities []models.WizardActivityState) models.FreezeReadinessReport {
+func buildFreezeReadiness(sh models.Shipment, activities []models.WizardActivityState, checklist *models.ShipmentExpenseChecklist) models.FreezeReadinessReport {
 	rep := models.FreezeReadinessReport{
-		ShipmentID:            sh.ID,
-		IsFrozen:              sh.IsFrozen,
-		PendingItems:          make([]models.WizardActivityState, 0),
-		BlockedItems:          make([]models.WizardActivityState, 0),
-		ExcludedInformational: make([]string, 0),
-		SupplierPaymentStatus: models.WizardStatusPending,
+		ShipmentID:              sh.ID,
+		IsFrozen:                sh.IsFrozen,
+		PendingItems:            make([]models.WizardActivityState, 0),
+		BlockedItems:            make([]models.WizardActivityState, 0),
+		ExcludedInformational:   make([]string, 0),
+		SupplierPaymentStatus:   models.WizardStatusPending,
+		MissingRequiredExpenses: make([]string, 0),
+		ExpenseCriteriaWarnings: make([]string, 0),
 	}
 
 	for _, act := range activities {
@@ -1779,7 +1816,19 @@ func buildFreezeReadiness(sh models.Shipment, activities []models.WizardActivity
 		}
 	}
 
-	rep.RequiresOverride = len(rep.PendingItems) > 0 || len(rep.BlockedItems) > 0
+	if checklist != nil {
+		if len(checklist.MissingRequiredNames) > 0 {
+			rep.MissingRequiredExpenses = append(rep.MissingRequiredExpenses, checklist.MissingRequiredNames...)
+		}
+		if len(checklist.CriteriaWarnings) > 0 {
+			rep.ExpenseCriteriaWarnings = append(rep.ExpenseCriteriaWarnings, checklist.CriteriaWarnings...)
+		}
+	}
+
+	rep.RequiresOverride = len(rep.PendingItems) > 0 ||
+		len(rep.BlockedItems) > 0 ||
+		len(rep.MissingRequiredExpenses) > 0 ||
+		len(rep.ExpenseCriteriaWarnings) > 0
 	rep.CanFreezeWithoutWarning = !rep.RequiresOverride
 	return rep
 }
@@ -2930,8 +2979,12 @@ func (s *Service) FreezeShipment(req models.FreezeWizardRequest) (models.Shipmen
 
 	if state.FreezeReadiness.RequiresOverride && !req.ConfirmIncompleteFreeze {
 		return models.ShipmentWizardState{}, fmt.Errorf(
-			"cannot freeze shipment %s: %d pending and %d blocked clearance items remain; confirmation required (confirmIncompleteFreeze=true)",
-			state.Shipment.ID, state.FreezeReadiness.PendingCount, state.FreezeReadiness.BlockedCount,
+			"cannot freeze shipment %s: %d pending, %d blocked, %d missing required expenses, %d criteria warnings remain; confirmation required (confirmIncompleteFreeze=true)",
+			state.Shipment.ID,
+			state.FreezeReadiness.PendingCount,
+			state.FreezeReadiness.BlockedCount,
+			len(state.FreezeReadiness.MissingRequiredExpenses),
+			len(state.FreezeReadiness.ExpenseCriteriaWarnings),
 		)
 	}
 
@@ -2940,6 +2993,21 @@ func (s *Service) FreezeShipment(req models.FreezeWizardRequest) (models.Shipmen
 	if state.FreezeReadiness.RequiresOverride {
 		overrideConfirmed = 1
 		overrideReason = strings.TrimSpace(req.OverrideReason)
+		var expenseNotes []string
+		if len(state.FreezeReadiness.MissingRequiredExpenses) > 0 {
+			expenseNotes = append(expenseNotes, "Missing required expenses: "+strings.Join(state.FreezeReadiness.MissingRequiredExpenses, ", "))
+		}
+		if len(state.FreezeReadiness.ExpenseCriteriaWarnings) > 0 {
+			expenseNotes = append(expenseNotes, "Expense criteria warnings: "+strings.Join(state.FreezeReadiness.ExpenseCriteriaWarnings, "; "))
+		}
+		if len(expenseNotes) > 0 {
+			suffix := strings.Join(expenseNotes, "; ")
+			if overrideReason != "" {
+				overrideReason = overrideReason + " | " + suffix
+			} else {
+				overrideReason = suffix
+			}
+		}
 	}
 
 	now := nowTimestamp()
@@ -2980,6 +3048,8 @@ func (s *Service) FreezeShipment(req models.FreezeWizardRequest) (models.Shipmen
 					"source":                  "shipment_wizard",
 					"freezeOverrideConfirmed": overrideConfirmed == 1,
 					"overrideReason":          overrideReason,
+					"missingRequiredExpenses": state.FreezeReadiness.MissingRequiredExpenses,
+					"expenseCriteriaWarnings": state.FreezeReadiness.ExpenseCriteriaWarnings,
 				},
 			); aErr != nil {
 				return aErr
@@ -3013,6 +3083,8 @@ func (s *Service) FreezeShipment(req models.FreezeWizardRequest) (models.Shipmen
 			"optionalCount":           state.FreezeReadiness.OptionalCount,
 			"pendingCount":            state.FreezeReadiness.PendingCount,
 			"blockedCount":            state.FreezeReadiness.BlockedCount,
+			"missingRequiredExpenses": state.FreezeReadiness.MissingRequiredExpenses,
+			"expenseCriteriaWarnings": state.FreezeReadiness.ExpenseCriteriaWarnings,
 		})
 	}
 	return s.GetWizardState(state.Shipment.ID)

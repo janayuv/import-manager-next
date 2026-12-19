@@ -189,6 +189,8 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	boeEntrySvc := boe_entry.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	boeSummarySvc := boe_summary.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	expSvc := expenses.NewService(dbMgr.DB(), securitySvc, auditSvc, cfg.Paths.AttachmentsDir)
+	shipSvc.SetChecklistProvider(expSvc)
+	shipWizSvc.SetChecklistProvider(expSvc)
 	expRepSvc := expense_reports.NewService(dbMgr.DB(), securitySvc)
 	repSvc := reports.NewService(dbMgr.DB(), securitySvc)
 	rodtepSvc := rodtep.NewService(dbMgr.DB(), securitySvc, auditSvc)
@@ -482,6 +484,12 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.Expenses != nil {
 		r.Expenses.SetDB(newDB)
+		if r.Shipments != nil {
+			r.Shipments.SetChecklistProvider(r.Expenses)
+		}
+		if r.ShipmentWizard != nil {
+			r.ShipmentWizard.SetChecklistProvider(r.Expenses)
+		}
 	}
 	if r.ExpenseReports != nil {
 		r.ExpenseReports.SetDB(newDB)
