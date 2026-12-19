@@ -110,14 +110,15 @@ func TestShipmentLifecycleFreezeCSVAndReadyDly(t *testing.T) {
 		t.Fatalf("unfreeze: %v", err)
 	}
 	deliveredShp, err := svc.Update(sh.ID, models.ShipmentInput{
-		SupplierID:     sup.ID,
-		InvoiceNumber:  "INV-2026-10",
-		InvoiceDate:    "2023-07-17",
-		InvoiceValue:   2500.50,
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-2026-10",
+		InvoiceDate:     "2023-07-17",
+		InvoiceValue:    2500.50,
 		InvoiceCurrency: "USD",
-		Incoterm:       "CIF",
-		Status:         "ready-dly", // submitted as ready-dly with delivery date
-		DateOfDelivery: "2026-10-25",
+		Incoterm:        "CIF",
+		CustomsOOCDate:  "2026-10-24",
+		Status:          "ready-dly", // submitted as ready-dly with delivery date
+		DateOfDelivery:  "2026-10-25",
 	})
 	if err != nil {
 		t.Fatalf("update delivery date: %v", err)
@@ -906,5 +907,136 @@ func TestShipmentFreezeWithConfirmationAndChecklistProvider(t *testing.T) {
 	}
 	if !frozenDDP.IsFrozen {
 		t.Fatalf("expected DDP shipment to be frozen")
+	}
+}
+
+func TestShipmentDeliveryBOEGateAndReset(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_boe_gate_test.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{
+		SupplierName: "GateTest Supplier",
+		Country:      "Japan",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	svc := shipment.NewService(db, secSvc, auditSvc)
+	sh, err := svc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-GATE-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		Status:          "in-transit",
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "GATE-40-1", ContainerSizeType: "40FT", RouteType: "DIRECT"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+	if sh.IsBOEFinalized {
+		t.Fatalf("expected IsBOEFinalized to be false before BOE finalization")
+	}
+
+	// Setting delivery date without finalized BOE must fail
+	if _, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-GATE-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		Status:          "delivered",
+		DateOfDelivery:  "2026-11-10",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error when setting delivery date, got %v", err)
+	}
+
+	// Unrelated edits without delivery date must still succeed when BOE is not finalized
+	if _, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-GATE-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Electronics",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		Status:          "in-transit",
+	}); err != nil {
+		t.Fatalf("expected unrelated update without BOE finalization to succeed, got %v", err)
+	}
+
+	// Simulate wrongly recorded delivery in DB without finalized BOE
+	if _, err := db.Exec(`
+		UPDATE shipments SET status = 'delivered', date_of_delivery = '2026-11-10', factory_delivery_date = '2026-11-10'
+		WHERE id = ?`, sh.ID); err != nil {
+		t.Fatalf("seed wrongly delivered shipment: %v", err)
+	}
+	if _, err := db.Exec(`
+		UPDATE shipment_containers SET delivery_status = 'DELIVERED', date_of_delivery = '2026-11-10'
+		WHERE shipment_id = ?`, sh.ID); err != nil {
+		t.Fatalf("seed wrongly delivered container: %v", err)
+	}
+
+	// ResetDelivery must succeed even when BOE is not finalized
+	resetSh, err := svc.ResetDelivery(sh.ID)
+	if err != nil {
+		t.Fatalf("ResetDelivery failed: %v", err)
+	}
+	if resetSh.Status != "in-transit" || resetSh.DateOfDelivery != "" || resetSh.FactoryDeliveryDate != "" || resetSh.EmptyReturnDate != "" {
+		t.Fatalf("expected reset shipment in-transit with cleared dates, got status=%q dod=%q fdd=%q", resetSh.Status, resetSh.DateOfDelivery, resetSh.FactoryDeliveryDate)
+	}
+	conts, err := svc.ListContainers(sh.ID)
+	if err != nil || len(conts) != 1 || conts[0].DeliveryStatus != "PENDING" || conts[0].DateOfDelivery != "" {
+		t.Fatalf("expected container reset to PENDING with cleared date, got %+v err=%v", conts, err)
+	}
+
+	// After BOE is finalized (via CustomsOOCDate), setting delivery date succeeds
+	delivered, err := svc.Update(sh.ID, models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-GATE-001",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Electronics",
+		InvoiceValue:    5000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		CustomsOOCDate:  "2026-11-09",
+		Status:          "delivered",
+		DateOfDelivery:  "2026-11-12",
+	})
+	if err != nil {
+		t.Fatalf("expected delivery update after BOE finalization to succeed, got %v", err)
+	}
+	if !delivered.IsBOEFinalized || delivered.Status != "delivered" || delivered.DateOfDelivery != "2026-11-12" {
+		t.Fatalf("unexpected delivered state: %+v", delivered)
+	}
+
+	// Frozen shipment rejects ResetDelivery
+	if _, err := svc.Freeze(sh.ID); err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	if _, err := svc.ResetDelivery(sh.ID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on ResetDelivery, got %v", err)
 	}
 }

@@ -2672,10 +2672,58 @@ func (s *Service) SaveStepDeliveryOrWarehouse(req models.SaveWizardDeliveryReque
 
 	actionType := strings.ToUpper(strings.TrimSpace(req.ActionType))
 	switch actionType {
-	case "DIRECT_DELIVER", "MOVE_TO_WAREHOUSE", "DISPATCH_FROM_WAREHOUSE":
+	case "DIRECT_DELIVER", "MOVE_TO_WAREHOUSE", "DISPATCH_FROM_WAREHOUSE", "UPDATE_DELIVERY_DATE", "RESET_DELIVERY":
 	default:
-		return models.ShipmentWizardState{}, fmt.Errorf("invalid actionType %q (expected DIRECT_DELIVER, MOVE_TO_WAREHOUSE, or DISPATCH_FROM_WAREHOUSE)", req.ActionType)
+		return models.ShipmentWizardState{}, fmt.Errorf("invalid actionType %q (expected DIRECT_DELIVER, MOVE_TO_WAREHOUSE, DISPATCH_FROM_WAREHOUSE, UPDATE_DELIVERY_DATE, or RESET_DELIVERY)", req.ActionType)
 	}
+
+	if actionType == "RESET_DELIVERY" {
+		now := nowTimestamp()
+		nowLocal := localContainerTimestamp()
+		if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+			wf, persisted, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+			if provErr != nil {
+				return provErr
+			}
+			if rErr := s.shipRepo.ResetDeliveryTx(tx, sh.ID, "in-transit", now, nowLocal); rErr != nil {
+				return rErr
+			}
+			if err := clearActivityPinTx(tx, persisted, models.WizardActivityCargoRoutingAndDelivery, sess.UserID, now); err != nil {
+				return err
+			}
+			if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+				return tErr
+			}
+			if s.audit != nil {
+				after := map[string]any{
+					"actionType":          actionType,
+					"status":              "in-transit",
+					"dateOfDelivery":      "",
+					"factoryDeliveryDate": "",
+				}
+				if aErr := s.audit.RecordTableAuditTx(tx, "shipments", sh.ID, "UPDATE", sess.UserID, map[string]any{"status": sh.Status, "dateOfDelivery": sh.DateOfDelivery}, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneDeliveryWarehouse}); aErr != nil {
+					return aErr
+				}
+			}
+			return nil
+		}); err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+		if s.audit != nil {
+			_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.reset_delivery", "shipment", sh.ID, "SUCCESS", "INFO", map[string]any{
+				"shipmentId":     sh.ID,
+				"previousStatus": sh.Status,
+				"previousDate":   sh.DateOfDelivery,
+				"status":         "in-transit",
+			})
+		}
+		return s.GetWizardState(sh.ID)
+	}
+
+	if (actionType == "DIRECT_DELIVER" || actionType == "DISPATCH_FROM_WAREHOUSE" || actionType == "UPDATE_DELIVERY_DATE") && !sh.IsBOEFinalized {
+		return models.ShipmentWizardState{}, fmt.Errorf("cannot record or update delivery date before BOE is finalized for shipment %s; complete BOE Final Copy / OOC first", sh.ID)
+	}
+
 	if req.FreeDaysAllowed < 0 {
 		return models.ShipmentWizardState{}, errors.New("freeDaysAllowed cannot be negative")
 	}
@@ -2706,6 +2754,130 @@ func (s *Service) SaveStepDeliveryOrWarehouse(req models.SaveWizardDeliveryReque
 	if dateOfDelivery == "" && factoryDeliveryDate != "" {
 		dateOfDelivery = factoryDeliveryDate
 	}
+
+	if actionType == "UPDATE_DELIVERY_DATE" {
+		if dateOfDelivery == "" {
+			return models.ShipmentWizardState{}, errors.New("dateOfDelivery is required")
+		}
+		existingContainers, err := s.containerRepo.ListByShipment(sh.ID)
+		if err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+		byID := make(map[string]models.ShipmentContainer, len(existingContainers))
+		hasDeliveredContainer := false
+		for _, c := range existingContainers {
+			byID[c.ID] = c
+			if strings.EqualFold(c.DeliveryStatus, "DELIVERED") {
+				hasDeliveredContainer = true
+			}
+		}
+		hasRecordedDelivery := strings.EqualFold(sh.Status, "delivered") ||
+			strings.EqualFold(sh.Status, "partially-delivered") ||
+			strings.TrimSpace(sh.DateOfDelivery) != "" ||
+			strings.TrimSpace(sh.FactoryDeliveryDate) != "" ||
+			hasDeliveredContainer
+		if !hasRecordedDelivery {
+			return models.ShipmentWizardState{}, fmt.Errorf("shipment %s has no recorded delivery date to update; use Direct Delivery or Dispatch from Warehouse first", sh.ID)
+		}
+
+		var targetIDs []string
+		if len(req.ContainerIDs) > 0 {
+			seen := make(map[string]bool, len(req.ContainerIDs))
+			for _, cid := range req.ContainerIDs {
+				cleanCID := strings.TrimSpace(cid)
+				if cleanCID == "" || seen[cleanCID] {
+					continue
+				}
+				if _, ok := byID[cleanCID]; !ok {
+					return models.ShipmentWizardState{}, fmt.Errorf("container %q does not belong to active shipment %s", cleanCID, sh.ID)
+				}
+				seen[cleanCID] = true
+				targetIDs = append(targetIDs, cleanCID)
+			}
+		}
+
+		facDate := factoryDeliveryDate
+		if facDate == "" {
+			facDate = dateOfDelivery
+		}
+		cleanRemarks := strings.TrimSpace(req.Remarks)
+		now := nowTimestamp()
+		nowLocal := localContainerTimestamp()
+		if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+			wf, persisted, provErr := s.ensureWorkflowTx(tx, sh.ID, sess.UserID)
+			if provErr != nil {
+				return provErr
+			}
+			if _, uErr := tx.Exec(`
+				UPDATE shipments
+				SET date_of_delivery = ?, factory_delivery_date = ?,
+				    empty_return_date = COALESCE(NULLIF(?, ''), empty_return_date),
+				    updated_at = ?
+				WHERE id = ? AND deleted_at IS NULL`,
+				dateOfDelivery, facDate, emptyReturnDate, now, sh.ID,
+			); uErr != nil {
+				return uErr
+			}
+			if len(targetIDs) > 0 {
+				for _, cid := range targetIDs {
+					if _, uErr := tx.Exec(`
+						UPDATE shipment_containers
+						SET date_of_delivery = ?,
+						    empty_return_date = COALESCE(NULLIF(?, ''), empty_return_date),
+						    remarks = CASE WHEN ? != '' THEN ? ELSE remarks END,
+						    updated_at = ?
+						WHERE id = ? AND shipment_id = ? AND deleted_at IS NULL`,
+						dateOfDelivery, emptyReturnDate, cleanRemarks, cleanRemarks, nowLocal, cid, sh.ID,
+					); uErr != nil {
+						return uErr
+					}
+				}
+			} else {
+				if _, uErr := tx.Exec(`
+					UPDATE shipment_containers
+					SET date_of_delivery = ?,
+					    empty_return_date = COALESCE(NULLIF(?, ''), empty_return_date),
+					    remarks = CASE WHEN ? != '' THEN ? ELSE remarks END,
+					    updated_at = ?
+					WHERE shipment_id = ? AND UPPER(delivery_status) = 'DELIVERED' AND deleted_at IS NULL`,
+					dateOfDelivery, emptyReturnDate, cleanRemarks, cleanRemarks, nowLocal, sh.ID,
+				); uErr != nil {
+					return uErr
+				}
+			}
+			if err := clearActivityPinTx(tx, persisted, models.WizardActivityCargoRoutingAndDelivery, sess.UserID, now); err != nil {
+				return err
+			}
+			if tErr := touchWorkflowSyncTx(tx, wf.ID, sess.UserID, now); tErr != nil {
+				return tErr
+			}
+			if s.audit != nil {
+				after := map[string]any{
+					"actionType":          actionType,
+					"containerIds":        targetIDs,
+					"status":              sh.Status,
+					"dateOfDelivery":      dateOfDelivery,
+					"factoryDeliveryDate": facDate,
+				}
+				if aErr := s.audit.RecordTableAuditTx(tx, "shipments", sh.ID, "UPDATE", sess.UserID, map[string]any{"status": sh.Status, "dateOfDelivery": sh.DateOfDelivery}, after, map[string]any{"source": "shipment_wizard", "step": models.WizardMilestoneDeliveryWarehouse}); aErr != nil {
+					return aErr
+				}
+			}
+			return nil
+		}); err != nil {
+			return models.ShipmentWizardState{}, err
+		}
+		if s.audit != nil {
+			_ = s.audit.RecordUserActivity(sess.UserID, "shipment_wizard.update_delivery_date", "shipment", sh.ID, "SUCCESS", "INFO", map[string]any{
+				"shipmentId":     sh.ID,
+				"actionType":     actionType,
+				"dateOfDelivery": dateOfDelivery,
+				"containerIds":   targetIDs,
+			})
+		}
+		return s.GetWizardState(sh.ID)
+	}
+
 	if actionType == "DISPATCH_FROM_WAREHOUSE" && gateOutDate == "" && dateOfDelivery != "" {
 		gateOutDate = dateOfDelivery
 	}

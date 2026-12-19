@@ -41,6 +41,7 @@ type Shipment struct {
 	Status                   string  `json:"status"`
 	DateOfDelivery           string  `json:"dateOfDelivery"`
 	IsFrozen                 bool    `json:"isFrozen"`
+	IsBOEFinalized           bool    `json:"isBoeFinalized,omitempty"`
 	CreatedAt                string  `json:"createdAt"`
 }
 

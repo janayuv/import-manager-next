@@ -67,6 +67,7 @@ func TestSplitShipment3x40ftDirectAndWarehouseWorkflow(t *testing.T) {
 		VesselName:      "EVER GIVEN",
 		ContainerNumber: "CONT-A, CONT-B, CONT-C",
 		GrossWeightKg:   60000.0,
+		CustomsOOCDate:  "2026-11-02",
 		Status:          "customs-clearance",
 		Containers: []models.ShipmentContainerInput{
 			{
@@ -274,6 +275,7 @@ func TestSplitShipment2Direct1Warehouse(t *testing.T) {
 		ShipmentMode:    "Sea",
 		ShipmentType:    "FCL",
 		BLAWBNumber:     "HAPAG-12345",
+		CustomsOOCDate:  "2026-11-02",
 		Containers: []models.ShipmentContainerInput{
 			{ContainerNumber: "HL-40-1", ContainerSizeType: "40FT", RouteType: "DIRECT"},
 			{ContainerNumber: "HL-40-2", ContainerSizeType: "40FT", RouteType: "DIRECT"},
@@ -636,5 +638,64 @@ func TestContainerItemHydrationSafeUpdateAndDeleteCleanup(t *testing.T) {
 		if ln.ItemID == p1.ID && ln.ContainerID != "" {
 			t.Fatalf("expected P-1 invoice line ContainerID cleared after C-1 delete, got %q", ln.ContainerID)
 		}
+	}
+}
+
+func TestProcessContainerMovementBOEGate(t *testing.T) {
+	svc, supID := setupTestService(t)
+
+	sh, err := svc.Create(models.ShipmentInput{
+		SupplierID:      supID,
+		InvoiceNumber:   "INV-CONT-GATE-01",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    12000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "FCL",
+		Status:          "in-transit",
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "CGATE-40-1", ContainerSizeType: "40FT", RouteType: "DIRECT"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+	conts, err := svc.ListContainers(sh.ID)
+	if err != nil || len(conts) != 1 {
+		t.Fatalf("list containers: %v (len=%d)", err, len(conts))
+	}
+
+	// DIRECT_DELIVER rejected before BOE finalization
+	if err := svc.ProcessContainerMovement(models.ContainerMovementAction{
+		ShipmentID:     sh.ID,
+		ContainerIDs:   []string{conts[0].ID},
+		ActionType:     "DIRECT_DELIVER",
+		DateOfDelivery: "2026-11-05",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error on DIRECT_DELIVER, got %v", err)
+	}
+
+	// MOVE_TO_WAREHOUSE allowed before BOE finalization
+	if err := svc.ProcessContainerMovement(models.ContainerMovementAction{
+		ShipmentID:    sh.ID,
+		ContainerIDs:  []string{conts[0].ID},
+		ActionType:    "MOVE_TO_WAREHOUSE",
+		WarehouseName: "Port Buffer CFS",
+		GateInDate:    "2026-11-05",
+	}); err != nil {
+		t.Fatalf("expected MOVE_TO_WAREHOUSE to succeed before BOE finalization, got %v", err)
+	}
+
+	// DISPATCH_FROM_WAREHOUSE rejected before BOE finalization
+	if err := svc.ProcessContainerMovement(models.ContainerMovementAction{
+		ShipmentID:     sh.ID,
+		ContainerIDs:   []string{conts[0].ID},
+		ActionType:     "DISPATCH_FROM_WAREHOUSE",
+		GateOutDate:    "2026-11-08",
+		DateOfDelivery: "2026-11-08",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error on DISPATCH_FROM_WAREHOUSE, got %v", err)
 	}
 }

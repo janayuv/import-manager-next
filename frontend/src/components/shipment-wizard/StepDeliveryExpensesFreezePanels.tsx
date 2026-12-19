@@ -4,11 +4,13 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Building2,
+  Calendar,
   CheckCircle2,
   ExternalLink,
   Lock,
   Plus,
   Receipt,
+  RotateCcw,
   Save,
   ShieldCheck,
   Truck,
@@ -81,30 +83,81 @@ import {
   type ShipmentWizardState,
 } from '@/services/shipment-wizard-service';
 
-type DeliveryActionMode = 'DIRECT_DELIVER' | 'MOVE_TO_WAREHOUSE' | 'DISPATCH_FROM_WAREHOUSE';
+type DeliveryActionMode =
+  | 'DIRECT_DELIVER'
+  | 'MOVE_TO_WAREHOUSE'
+  | 'DISPATCH_FROM_WAREHOUSE'
+  | 'UPDATE_DELIVERY_DATE';
 
 export interface StepDeliveryWarehousePanelProps {
   state: ShipmentWizardState;
   canWrite: boolean;
   onStateUpdated: (next: ShipmentWizardState) => void;
+  onGoToBoeFinal?: () => void;
 }
 
 /**
- * Milestone 5 panel: Direct Delivery vs Move to Warehouse (with auto-lot for LCL/Air)
- * and Dispatch from Warehouse when containers are IN_WAREHOUSE.
+ * Milestone 5 panel: Direct Delivery vs Move to Warehouse (with auto-lot for LCL/Air),
+ * Dispatch from Warehouse when containers are IN_WAREHOUSE, Update Delivery Date,
+ * and Reset to In-Transit.
  */
 export function StepDeliveryWarehousePanel({
   state,
   canWrite,
   onStateUpdated,
+  onGoToBoeFinal,
 }: StepDeliveryWarehousePanelProps) {
   const inWarehouseContainers = React.useMemo(
     () => state.containers.filter((c) => c.deliveryStatus.toUpperCase() === 'IN_WAREHOUSE'),
     [state.containers],
   );
   const hasInWarehouse = inWarehouseContainers.length > 0;
+  const allContainersDelivered = React.useMemo(
+    () =>
+      state.containers.length > 0 &&
+      state.containers.every((c) => c.deliveryStatus.toUpperCase() === 'DELIVERED'),
+    [state.containers],
+  );
+  const isBoeFinalized = React.useMemo(
+    () =>
+      Boolean(
+        state.shipment.isBoeFinalized ||
+          state.shipment.customsOocDate?.trim() ||
+          state.boe?.boeStage?.toUpperCase() === 'FINAL_COPY' ||
+          state.boe?.finalCopyDate?.trim() ||
+          state.boe?.oocDate?.trim() ||
+          ['reconciled', 'closed', 'finalized'].includes(
+            (state.boe?.calculationStatus ?? '').trim().toLowerCase(),
+          ),
+      ),
+    [state.shipment.isBoeFinalized, state.shipment.customsOocDate, state.boe],
+  );
+  const hasRecordedDelivery = React.useMemo(
+    () =>
+      Boolean(
+        state.shipment.dateOfDelivery?.trim() ||
+          state.shipment.factoryDeliveryDate?.trim() ||
+          ['delivered', 'partially-delivered'].includes(state.shipment.status.toLowerCase()) ||
+          state.containers.some((c) => c.deliveryStatus.toUpperCase() === 'DELIVERED'),
+      ),
+    [state.shipment.dateOfDelivery, state.shipment.factoryDeliveryDate, state.shipment.status, state.containers],
+  );
+  const hasAnyDeliveryOrWarehouseState = React.useMemo(
+    () =>
+      Boolean(
+        hasRecordedDelivery ||
+          state.shipment.status.toLowerCase() === 'in-warehouse' ||
+          state.containers.some((c) => c.deliveryStatus.toUpperCase() !== 'PENDING'),
+      ),
+    [hasRecordedDelivery, state.shipment.status, state.containers],
+  );
 
-  const initialMode: DeliveryActionMode = hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER';
+  const initialMode: DeliveryActionMode =
+    allContainersDelivered || (state.containers.length === 0 && state.shipment.status.toLowerCase() === 'delivered')
+      ? 'UPDATE_DELIVERY_DATE'
+      : hasInWarehouse
+        ? 'DISPATCH_FROM_WAREHOUSE'
+        : 'DIRECT_DELIVER';
   const [mode, setMode] = React.useState<DeliveryActionMode>(initialMode);
   const [selectedIds, setSelectedIds] = React.useState<string[]>(() =>
     initialMode === 'DISPATCH_FROM_WAREHOUSE'
@@ -140,6 +193,8 @@ export function StepDeliveryWarehousePanel({
   );
   const [remarks, setRemarks] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = React.useState(false);
+  const [resetting, setResetting] = React.useState(false);
 
   const prevShipmentIdRef = React.useRef<string>(state.shipment.id);
   const prevDeliveryDateRef = React.useRef<string>(serverDeliveryDate);
@@ -150,7 +205,13 @@ export function StepDeliveryWarehousePanel({
       prevShipmentIdRef.current = state.shipment.id;
       prevDeliveryDateRef.current = serverDeliveryDate;
       prevWarehouseNameRef.current = serverWarehouseName;
-      setMode(hasInWarehouse ? 'DISPATCH_FROM_WAREHOUSE' : 'DIRECT_DELIVER');
+      setMode(
+        allContainersDelivered || (state.containers.length === 0 && state.shipment.status.toLowerCase() === 'delivered')
+          ? 'UPDATE_DELIVERY_DATE'
+          : hasInWarehouse
+            ? 'DISPATCH_FROM_WAREHOUSE'
+            : 'DIRECT_DELIVER',
+      );
       setDateOfDelivery(serverDeliveryDate || todayIso);
       setWarehouseName(serverWarehouseName || 'Main CFS Warehouse');
       setGateInDate(firstWhInit?.gateInDate || todayIso);
@@ -167,9 +228,7 @@ export function StepDeliveryWarehousePanel({
 
     if (prevDeliveryDateRef.current !== serverDeliveryDate) {
       prevDeliveryDateRef.current = serverDeliveryDate;
-      if (serverDeliveryDate) {
-        setDateOfDelivery(serverDeliveryDate);
-      }
+      setDateOfDelivery(serverDeliveryDate || todayIso);
     }
     if (prevWarehouseNameRef.current !== serverWarehouseName) {
       prevWarehouseNameRef.current = serverWarehouseName;
@@ -179,7 +238,10 @@ export function StepDeliveryWarehousePanel({
     }
   }, [
     state.shipment.id,
+    state.shipment.status,
     state.shipment.emptyReturnDate,
+    state.containers.length,
+    allContainersDelivered,
     serverDeliveryDate,
     serverWarehouseName,
     firstWhInit,
@@ -194,9 +256,21 @@ export function StepDeliveryWarehousePanel({
   }, [hasInWarehouse]);
 
   React.useEffect(() => {
+    if (!hasRecordedDelivery) {
+      setMode((prev) =>
+        prev === 'UPDATE_DELIVERY_DATE'
+          ? hasInWarehouse
+            ? 'DISPATCH_FROM_WAREHOUSE'
+            : 'DIRECT_DELIVER'
+          : prev,
+      );
+    }
+  }, [hasRecordedDelivery, hasInWarehouse]);
+
+  React.useEffect(() => {
     if (mode === 'DISPATCH_FROM_WAREHOUSE') {
       setSelectedIds(inWarehouseContainers.map((c) => c.id));
-    } else {
+    } else if (mode !== 'UPDATE_DELIVERY_DATE') {
       setSelectedIds(
         state.containers
           .filter((c) => c.deliveryStatus.toUpperCase() !== 'DELIVERED')
@@ -206,6 +280,11 @@ export function StepDeliveryWarehousePanel({
   }, [mode, state.containers, inWarehouseContainers]);
 
   const isReadOnly = !canWrite || state.shipment.isFrozen;
+  const modeRequiresBoeFinal =
+    mode === 'DIRECT_DELIVER' ||
+    mode === 'DISPATCH_FROM_WAREHOUSE' ||
+    mode === 'UPDATE_DELIVERY_DATE';
+  const deliveryLockedByBoe = modeRequiresBoeFinal && !isBoeFinalized;
 
   const toggleContainer = (id: string) => {
     setSelectedIds((prev) =>
@@ -213,8 +292,53 @@ export function StepDeliveryWarehousePanel({
     );
   };
 
+  const handleConfirmReset = async () => {
+    setResetting(true);
+    try {
+      const updated = await shipmentWizardService.saveStepDeliveryOrWarehouse({
+        shipmentId: state.shipment.id,
+        actionType: 'RESET_DELIVERY',
+      });
+      toast.success('Delivery reset to in-transit');
+      setConfirmResetOpen(false);
+      onStateUpdated(updated);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (deliveryLockedByBoe) {
+      toast.error('Finalize BOE before recording or updating the delivery date.');
+      return;
+    }
+    if (mode === 'UPDATE_DELIVERY_DATE') {
+      if (!dateOfDelivery.trim()) {
+        toast.error('Delivery date is required.');
+        return;
+      }
+      setSaving(true);
+      try {
+        const updated = await shipmentWizardService.saveStepDeliveryOrWarehouse({
+          shipmentId: state.shipment.id,
+          actionType: 'UPDATE_DELIVERY_DATE',
+          dateOfDelivery: dateOfDelivery.trim(),
+          factoryDeliveryDate: dateOfDelivery.trim(),
+          emptyReturnDate: emptyReturnDate.trim() || undefined,
+          remarks: remarks.trim() || undefined,
+        });
+        toast.success('Updated delivery date');
+        onStateUpdated(updated);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (state.containers.length > 0 && selectedIds.length === 0) {
       toast.error('Please select at least one container.');
       return;
@@ -282,10 +406,40 @@ export function StepDeliveryWarehousePanel({
                 Route cargo directly to factory or via warehouse dwell monitoring. Syncs with Warehouse Dwell Monitor.
               </CardDescription>
             </div>
-            <Badge variant="outline">{state.shipment.status}</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasAnyDeliveryOrWarehouseState && !isReadOnly && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving || resetting}
+                  onClick={() => setConfirmResetOpen(true)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset to In-Transit</span>
+                </Button>
+              )}
+              <Badge variant="outline">{state.shipment.status}</Badge>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {!isBoeFinalized && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  <strong>BOE Not Finalized:</strong> Complete Step 4 (BOE Final Copy / OOC) or reconcile BOE Entry before entering or updating a delivery date.
+                </span>
+              </div>
+              {onGoToBoeFinal && (
+                <Button type="button" size="sm" variant="outline" onClick={onGoToBoeFinal}>
+                  Go to BOE Final Copy
+                </Button>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-2" role="group" aria-label="Delivery routing mode">
             <Button
               type="button"
@@ -316,6 +470,17 @@ export function StepDeliveryWarehousePanel({
                 <span>Dispatch from Warehouse</span>
               </Button>
             )}
+            {hasRecordedDelivery && (
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === 'UPDATE_DELIVERY_DATE' ? 'default' : 'outline'}
+                onClick={() => setMode('UPDATE_DELIVERY_DATE')}
+              >
+                <Calendar className="h-3.5 w-3.5" />
+                <span>Update Delivery Date</span>
+              </Button>
+            )}
           </div>
 
           {state.containers.length === 0 && mode === 'MOVE_TO_WAREHOUSE' && (
@@ -324,7 +489,13 @@ export function StepDeliveryWarehousePanel({
             </div>
           )}
 
-          {state.containers.length > 0 && (
+          {mode === 'UPDATE_DELIVERY_DATE' && (
+            <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              Updates the recorded delivery date on the shipment and all delivered containers/lots.
+            </div>
+          )}
+
+          {state.containers.length > 0 && mode !== 'UPDATE_DELIVERY_DATE' && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">
                 Target Containers / Lots ({selectedIds.length} selected)
@@ -342,13 +513,13 @@ export function StepDeliveryWarehousePanel({
                       className={cn(
                         'inline-flex items-center gap-2 rounded border px-2.5 py-1.5 text-xs cursor-pointer',
                         checked ? 'border-primary bg-primary/8' : 'border-border bg-card',
-                        !eligible && 'opacity-50',
+                        (!eligible || deliveryLockedByBoe) && 'opacity-50',
                       )}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={isReadOnly || !eligible}
+                        disabled={isReadOnly || saving || deliveryLockedByBoe || !eligible}
                         onChange={() => toggleContainer(c.id)}
                       />
                       <span className="font-mono font-medium">{c.containerNumber}</span>
@@ -370,10 +541,35 @@ export function StepDeliveryWarehousePanel({
                   id="wiz-del-date"
                   type="date"
                   value={dateOfDelivery}
-                  disabled={isReadOnly || saving}
+                  disabled={isReadOnly || saving || deliveryLockedByBoe}
                   onChange={(e) => setDateOfDelivery(e.target.value)}
                 />
               </div>
+            )}
+
+            {mode === 'UPDATE_DELIVERY_DATE' && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="wiz-upd-del-date">Delivery Date *</Label>
+                  <Input
+                    id="wiz-upd-del-date"
+                    type="date"
+                    value={dateOfDelivery}
+                    disabled={isReadOnly || saving || deliveryLockedByBoe}
+                    onChange={(e) => setDateOfDelivery(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wiz-upd-emptyReturn">Empty Return Date</Label>
+                  <Input
+                    id="wiz-upd-emptyReturn"
+                    type="date"
+                    value={emptyReturnDate}
+                    disabled={isReadOnly || saving || deliveryLockedByBoe}
+                    onChange={(e) => setEmptyReturnDate(e.target.value)}
+                  />
+                </div>
+              </>
             )}
 
             {mode === 'MOVE_TO_WAREHOUSE' && (
@@ -432,7 +628,7 @@ export function StepDeliveryWarehousePanel({
                     id="wiz-wh-gateOut"
                     type="date"
                     value={gateOutDate}
-                    disabled={isReadOnly || saving}
+                    disabled={isReadOnly || saving || deliveryLockedByBoe}
                     onChange={(e) => setGateOutDate(e.target.value)}
                   />
                 </div>
@@ -442,7 +638,7 @@ export function StepDeliveryWarehousePanel({
                     id="wiz-wh-factoryDelivery"
                     type="date"
                     value={dateOfDelivery}
-                    disabled={isReadOnly || saving}
+                    disabled={isReadOnly || saving || deliveryLockedByBoe}
                     onChange={(e) => setDateOfDelivery(e.target.value)}
                   />
                 </div>
@@ -452,40 +648,44 @@ export function StepDeliveryWarehousePanel({
                     id="wiz-wh-emptyReturn"
                     type="date"
                     value={emptyReturnDate}
-                    disabled={isReadOnly || saving}
+                    disabled={isReadOnly || saving || deliveryLockedByBoe}
                     onChange={(e) => setEmptyReturnDate(e.target.value)}
                   />
                 </div>
               </>
             )}
 
-            <div className="space-y-1">
-              <Label htmlFor="wiz-del-transporter">Transporter Name</Label>
-              <Input
-                id="wiz-del-transporter"
-                value={transporterName}
-                disabled={isReadOnly || saving}
-                onChange={(e) => setTransporterName(e.target.value)}
-              />
-            </div>
+            {mode !== 'UPDATE_DELIVERY_DATE' && (
+              <div className="space-y-1">
+                <Label htmlFor="wiz-del-transporter">Transporter Name</Label>
+                <Input
+                  id="wiz-del-transporter"
+                  value={transporterName}
+                  disabled={isReadOnly || saving || deliveryLockedByBoe}
+                  onChange={(e) => setTransporterName(e.target.value)}
+                />
+              </div>
+            )}
 
-            <div className="space-y-1">
-              <Label htmlFor="wiz-del-vehicle">Vehicle Number</Label>
-              <Input
-                id="wiz-del-vehicle"
-                value={vehicleNumber}
-                disabled={isReadOnly || saving}
-                onChange={(e) => setVehicleNumber(e.target.value)}
-              />
-            </div>
+            {mode !== 'UPDATE_DELIVERY_DATE' && (
+              <div className="space-y-1">
+                <Label htmlFor="wiz-del-vehicle">Vehicle Number</Label>
+                <Input
+                  id="wiz-del-vehicle"
+                  value={vehicleNumber}
+                  disabled={isReadOnly || saving || deliveryLockedByBoe}
+                  onChange={(e) => setVehicleNumber(e.target.value)}
+                />
+              </div>
+            )}
 
-            {mode !== 'MOVE_TO_WAREHOUSE' && (
+            {mode !== 'MOVE_TO_WAREHOUSE' && mode !== 'UPDATE_DELIVERY_DATE' && (
               <div className="space-y-1">
                 <Label htmlFor="wiz-del-lr">LR Number</Label>
                 <Input
                   id="wiz-del-lr"
                   value={lrNumber}
-                  disabled={isReadOnly || saving}
+                  disabled={isReadOnly || saving || deliveryLockedByBoe}
                   onChange={(e) => setLrNumber(e.target.value)}
                 />
               </div>
@@ -496,13 +696,13 @@ export function StepDeliveryWarehousePanel({
               <Input
                 id="wiz-del-remarks"
                 value={remarks}
-                disabled={isReadOnly || saving}
+                disabled={isReadOnly || saving || deliveryLockedByBoe}
                 onChange={(e) => setRemarks(e.target.value)}
               />
             </div>
 
             <div className="flex justify-end sm:col-span-2 lg:col-span-3 pt-1">
-              <Button type="submit" size="sm" disabled={isReadOnly || saving}>
+              <Button type="submit" size="sm" disabled={isReadOnly || saving || deliveryLockedByBoe}>
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>
                   {saving
@@ -511,13 +711,50 @@ export function StepDeliveryWarehousePanel({
                       ? 'Confirm Move to Warehouse'
                       : mode === 'DISPATCH_FROM_WAREHOUSE'
                         ? 'Confirm Dispatch from Warehouse'
-                        : 'Confirm Direct Delivery'}
+                        : mode === 'UPDATE_DELIVERY_DATE'
+                          ? 'Save Delivery Date'
+                          : 'Confirm Direct Delivery'}
                 </span>
               </Button>
             </div>
           </form>
         </CardContent>
       </Card>
+
+      <AlertDialogPrimitive.Root open={confirmResetOpen} onOpenChange={setConfirmResetOpen}>
+        <AlertDialogPrimitive.Portal>
+          <AlertDialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          <AlertDialogPrimitive.Content
+            className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-card p-5 sm:p-6 shadow-lg"
+          >
+            <div className="space-y-1.5">
+              <AlertDialogPrimitive.Title className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <RotateCcw className="h-5 w-5 text-amber-600" />
+                Reset Delivery to In-Transit?
+              </AlertDialogPrimitive.Title>
+              <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
+                This will revert shipment <strong className="font-mono">{state.shipment.id}</strong> back to <strong>in-transit</strong>, clear recorded delivery/factory delivery dates, reset container statuses to <strong>PENDING</strong>, and reset Step 5 back to Pending.
+              </AlertDialogPrimitive.Description>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <AlertDialogPrimitive.Cancel asChild>
+                <Button type="button" variant="outline" disabled={resetting}>
+                  Cancel
+                </Button>
+              </AlertDialogPrimitive.Cancel>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={resetting}
+                onClick={() => void handleConfirmReset()}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{resetting ? 'Resetting...' : 'Confirm Reset'}</span>
+              </Button>
+            </div>
+          </AlertDialogPrimitive.Content>
+        </AlertDialogPrimitive.Portal>
+      </AlertDialogPrimitive.Root>
 
       {state.containers.length > 0 && (
         <Card>

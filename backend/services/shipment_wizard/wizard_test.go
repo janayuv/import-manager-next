@@ -1937,3 +1937,180 @@ func TestFreezeReadiness_MissingRequiredExpensesAndDDPExemption(t *testing.T) {
 		t.Fatalf("expected clean freeze on DDP shipment, got %+v", frozenDDP)
 	}
 }
+
+func TestDeliveryBOEGateUpdateAndReset(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, _ := createBaseSupplierAndItem(t, env)
+
+	st, err := env.wiz.SaveStepInvoiceHeader(models.SaveWizardInvoiceHeaderRequest{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-WIZ-GATE-01",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Electronics",
+		InvoiceValue:    4000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		Status:          "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+	st, err = env.wiz.SaveStepBLAWB(models.SaveWizardBLAWBRequest{
+		ShipmentID:  st.Shipment.ID,
+		BLAWBNumber: "BL-GATE-01",
+		BLAWBDate:   "2026-11-02",
+		Containers: []models.ShipmentContainerInput{
+			{ContainerNumber: "CCEU8149478", ContainerSizeType: "40FT", RouteType: "DIRECT"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save bl/awb: %v", err)
+	}
+	if st.Shipment.IsBOEFinalized {
+		t.Fatalf("expected IsBOEFinalized false before BOE Final Copy")
+	}
+
+	// DIRECT_DELIVER rejected before BOE finalization
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     st.Shipment.ID,
+		ActionType:     "DIRECT_DELIVER",
+		DateOfDelivery: "2026-11-20",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error on DIRECT_DELIVER, got %v", err)
+	}
+
+	// UPDATE_DELIVERY_DATE rejected before BOE finalization
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     st.Shipment.ID,
+		ActionType:     "UPDATE_DELIVERY_DATE",
+		DateOfDelivery: "2026-11-22",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error on UPDATE_DELIVERY_DATE, got %v", err)
+	}
+
+	// MOVE_TO_WAREHOUSE succeeds before BOE finalization
+	whState, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:    st.Shipment.ID,
+		ActionType:    "MOVE_TO_WAREHOUSE",
+		WarehouseName: "Port Buffer CFS",
+		GateInDate:    "2026-11-10",
+	})
+	if err != nil {
+		t.Fatalf("expected MOVE_TO_WAREHOUSE to succeed before BOE finalization, got %v", err)
+	}
+	if whState.Shipment.Status != "in-warehouse" {
+		t.Fatalf("expected in-warehouse, got %q", whState.Shipment.Status)
+	}
+
+	// DISPATCH_FROM_WAREHOUSE rejected before BOE finalization
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     st.Shipment.ID,
+		ActionType:     "DISPATCH_FROM_WAREHOUSE",
+		GateOutDate:    "2026-11-12",
+		DateOfDelivery: "2026-11-12",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "boe") {
+		t.Fatalf("expected BOE finalization error on DISPATCH_FROM_WAREHOUSE, got %v", err)
+	}
+
+	// Simulate wrongly recorded delivery without BOE finalized
+	if _, err := env.db.Exec(`
+		UPDATE shipments SET status = 'delivered', date_of_delivery = '2026-12-21', factory_delivery_date = '2026-12-21'
+		WHERE id = ?`, st.Shipment.ID); err != nil {
+		t.Fatalf("seed delivered: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		UPDATE shipment_containers SET delivery_status = 'DELIVERED', date_of_delivery = '2026-12-21'
+		WHERE shipment_id = ?`, st.Shipment.ID); err != nil {
+		t.Fatalf("seed delivered container: %v", err)
+	}
+
+	// RESET_DELIVERY succeeds even when BOE is NOT finalized
+	resetState, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID: st.Shipment.ID,
+		ActionType: "RESET_DELIVERY",
+	})
+	if err != nil {
+		t.Fatalf("RESET_DELIVERY failed: %v", err)
+	}
+	if resetState.Shipment.Status != "in-transit" || resetState.Shipment.DateOfDelivery != "" || resetState.Shipment.FactoryDeliveryDate != "" {
+		t.Fatalf("expected reset shipment in-transit with cleared dates, got %+v", resetState.Shipment)
+	}
+	if len(resetState.Containers) != 1 || resetState.Containers[0].DeliveryStatus != "PENDING" || resetState.Containers[0].DateOfDelivery != "" {
+		t.Fatalf("expected container reset to PENDING, got %+v", resetState.Containers)
+	}
+	if got := findActivity(t, resetState, "CARGO_ROUTING_AND_DELIVERY").Status; got != "PENDING" {
+		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == PENDING after reset, got %s", got)
+	}
+
+	// Link BOE First Copy and finalize via BOE Final Copy
+	if _, err := env.wiz.SaveStepBOEFirstCopy(models.SaveWizardBOEFirstCopyRequest{
+		ShipmentID: st.Shipment.ID,
+		BENumber:   "BE-GATE-01",
+		BEDate:     "2026-11-05",
+	}); err != nil {
+		t.Fatalf("save boe first copy: %v", err)
+	}
+	finalBoeState, err := env.wiz.SaveStepBOEFinalCopy(models.SaveWizardBOEFinalCopyRequest{
+		ShipmentID:    st.Shipment.ID,
+		FinalCopyDate: "2026-11-07",
+		OOCDate:       "2026-11-07",
+	})
+	if err != nil {
+		t.Fatalf("save boe final copy: %v", err)
+	}
+	if !finalBoeState.Shipment.IsBOEFinalized {
+		t.Fatalf("expected IsBOEFinalized true after BOE Final Copy")
+	}
+
+	// Now DIRECT_DELIVER succeeds
+	delivState, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     st.Shipment.ID,
+		ActionType:     "DIRECT_DELIVER",
+		DateOfDelivery: "2026-11-15",
+	})
+	if err != nil {
+		t.Fatalf("DIRECT_DELIVER after BOE final copy failed: %v", err)
+	}
+	if delivState.Shipment.Status != "delivered" || delivState.Shipment.DateOfDelivery != "2026-11-15" {
+		t.Fatalf("expected delivered 2026-11-15, got %+v", delivState.Shipment)
+	}
+
+	// UPDATE_DELIVERY_DATE succeeds and updates both shipment and container dates
+	updState, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:      st.Shipment.ID,
+		ActionType:      "UPDATE_DELIVERY_DATE",
+		DateOfDelivery:  "2026-11-18",
+		EmptyReturnDate: "2026-11-21",
+		Remarks:         "Corrected gate receipt date",
+	})
+	if err != nil {
+		t.Fatalf("UPDATE_DELIVERY_DATE failed: %v", err)
+	}
+	if updState.Shipment.DateOfDelivery != "2026-11-18" || updState.Shipment.FactoryDeliveryDate != "2026-11-18" || updState.Shipment.EmptyReturnDate != "2026-11-21" {
+		t.Fatalf("unexpected updated delivery dates on shipment: %+v", updState.Shipment)
+	}
+	if updState.Containers[0].DateOfDelivery != "2026-11-18" || updState.Containers[0].EmptyReturnDate != "2026-11-21" || updState.Containers[0].Remarks != "Corrected gate receipt date" {
+		t.Fatalf("unexpected updated delivery dates on container: %+v", updState.Containers[0])
+	}
+
+	// Freeze guard rejects UPDATE_DELIVERY_DATE and RESET_DELIVERY
+	if _, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              st.Shipment.ID,
+		ConfirmIncompleteFreeze: true,
+	}); err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID:     st.Shipment.ID,
+		ActionType:     "UPDATE_DELIVERY_DATE",
+		DateOfDelivery: "2026-11-19",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on UPDATE_DELIVERY_DATE, got %v", err)
+	}
+	if _, err := env.wiz.SaveStepDeliveryOrWarehouse(models.SaveWizardDeliveryRequest{
+		ShipmentID: st.Shipment.ID,
+		ActionType: "RESET_DELIVERY",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
+		t.Fatalf("expected frozen error on RESET_DELIVERY, got %v", err)
+	}
+}

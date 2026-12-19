@@ -984,6 +984,7 @@ export function ShipmentWizardPage() {
                       state={wizardState}
                       canWrite={canWrite}
                       onStateUpdated={applyUpdatedWizardState}
+                      onGoToBoeFinal={() => handleSelectStep('boe_final_copy')}
                     />
                   )}
                   {activeMilestoneMeta.key === 'expenses' && (

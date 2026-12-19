@@ -932,6 +932,11 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
   it('Step 5: switches between Direct Delivery, Move to Warehouse, and Dispatch from Warehouse when containers are IN_WAREHOUSE', async () => {
     const step5State = buildWizardStateSHP001({
       currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        isBoeFinalized: true,
+        customsOocDate: '2026-11-20',
+      },
       containers: [
         {
           id: 'CNT-1',
@@ -1028,6 +1033,8 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
       shipment: {
         ...buildWizardStateSHP001().shipment,
         dateOfDelivery: '2026-11-18',
+        isBoeFinalized: true,
+        customsOocDate: '2026-11-17',
       },
       containers: [
         {
@@ -1096,6 +1103,182 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     expect(shipmentWizardService.saveStepDeliveryOrWarehouse).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/^Delivery Date/i)).toHaveValue('2026-12-01');
     toastErrorSpy.mockRestore();
+  });
+
+  it('Step 5: locks delivery date when BOE is not finalized and allows Reset to In-Transit', async () => {
+    const wronglyDeliveredState = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        status: 'delivered',
+        dateOfDelivery: '2026-12-21',
+        factoryDeliveryDate: '2026-12-21',
+        isBoeFinalized: false,
+      },
+      containers: [
+        {
+          id: 'CNT-1',
+          shipmentId: 'SHP-001',
+          containerNumber: 'CCEU8149478',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 0,
+          portDemurrageRatePerDay: 0,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 0,
+          cfsGroundRentRatePerDay: 0,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 0,
+          shippingLineDetentionRatePerDay: 0,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'DELIVERED',
+          dateOfDelivery: '2026-12-21',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    const resetState = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        status: 'in-transit',
+        dateOfDelivery: '',
+        factoryDeliveryDate: '',
+        isBoeFinalized: false,
+      },
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(wronglyDeliveredState);
+    vi.mocked(shipmentWizardService.saveStepDeliveryOrWarehouse).mockResolvedValueOnce(resetState);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    expect(await screen.findByText(/BOE Not Finalized:/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Delivery Date/i)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Save Delivery Date/i })).toBeDisabled();
+
+    // Reset to In-Transit button is enabled even though BOE is not finalized
+    const resetBtn = screen.getByRole('button', { name: /Reset to In-Transit/i });
+    expect(resetBtn).toBeEnabled();
+    fireEvent.click(resetBtn);
+
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Reset/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepDeliveryOrWarehouse).toHaveBeenCalledWith({
+        shipmentId: 'SHP-001',
+        actionType: 'RESET_DELIVERY',
+      });
+    });
+  });
+
+  it('Step 5: supports Update Delivery Date when BOE is finalized and delivery is recorded', async () => {
+    const deliveredState = buildWizardStateSHP001({
+      currentStepKey: 'delivery_warehouse',
+      shipment: {
+        ...buildWizardStateSHP001().shipment,
+        status: 'delivered',
+        dateOfDelivery: '2026-12-10',
+        factoryDeliveryDate: '2026-12-10',
+        isBoeFinalized: true,
+        customsOocDate: '2026-12-08',
+      },
+      boe: {
+        boeId: 'BOE-1',
+        beNumber: 'BE-100',
+        beDate: '2026-12-05',
+        boeStage: 'FINAL_COPY',
+        oocDate: '2026-12-08',
+        totalAssessmentValue: 100000,
+        dutyAmount: 10000,
+        dutyPaid: 10000,
+        hasCalculation: true,
+        exchangeRate: 84,
+        freightCost: 0,
+        exwCost: 0,
+        interest: 0,
+        assessableTotal: 100000,
+        customsDutyTotal: 10000,
+        cashCustomsDutyTotal: 10000,
+      },
+      containers: [
+        {
+          id: 'CNT-1',
+          shipmentId: 'SHP-001',
+          containerNumber: 'CCEU8149478',
+          containerSizeType: '40FT',
+          sealNumber: '',
+          routeType: 'DIRECT',
+          warehouseName: '',
+          gateInDate: '',
+          gateOutDate: '',
+          freeDaysAllowed: 3,
+          storageRatePerDay: 500,
+          portDemurrageFreeDays: 0,
+          portDemurrageRatePerDay: 0,
+          portDemurrageAmount: 0,
+          cfsGroundRentFreeDays: 0,
+          cfsGroundRentRatePerDay: 0,
+          cfsGroundRentAmount: 0,
+          shippingLineDetentionFreeDays: 0,
+          shippingLineDetentionRatePerDay: 0,
+          shippingLineDetentionAmount: 0,
+          warehouseStorageDays: 0,
+          warehouseStorageRatePerDay: 500,
+          warehouseStorageAmount: 0,
+          deliveryStatus: 'DELIVERED',
+          dateOfDelivery: '2026-12-10',
+          transporterName: '',
+          vehicleNumber: '',
+          lrNumber: '',
+          emptyReturnDate: '',
+          remarks: '',
+          dwellDays: 0,
+          billableDays: 0,
+          storageCost: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(deliveredState);
+    vi.mocked(shipmentWizardService.saveStepDeliveryOrWarehouse).mockResolvedValueOnce(deliveredState);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const delDateInput = await screen.findByLabelText(/^Delivery Date/i);
+    await waitFor(() => expect(delDateInput).toBeEnabled());
+    expect(delDateInput).toHaveValue('2026-12-10');
+
+    fireEvent.change(delDateInput, { target: { value: '2026-12-15' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Delivery Date/i }));
+
+    await waitFor(() => {
+      expect(shipmentWizardService.saveStepDeliveryOrWarehouse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          actionType: 'UPDATE_DELIVERY_DATE',
+          dateOfDelivery: '2026-12-15',
+          factoryDeliveryDate: '2026-12-15',
+        }),
+      );
+    });
   });
 
   it('Step 6: displays linked expenses table with formatPaiseINR and adds an expense bill via expenseService.createExpenseInvoice', async () => {
@@ -1674,7 +1857,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
 
     const step5SHP001 = buildWizardStateSHP001({
       currentStepKey: 'delivery_warehouse',
-      shipment: { ...baseState.shipment, dateOfDelivery: '2026-11-18' },
+      shipment: { ...baseState.shipment, dateOfDelivery: '2026-11-18', isBoeFinalized: true },
       containers: [makeContainer('SHP-001', 'CNT-1', 'Old CFS Hub')],
     });
     const pinnedSHP001 = buildWizardStateSHP001({
@@ -1695,6 +1878,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         supplierName: 'Osaka Fasteners KK',
         invoiceNumber: 'INV-2026-003',
         dateOfDelivery: '2026-12-10',
+        isBoeFinalized: true,
       },
       containers: [makeContainer('SHP-003', 'CNT-3', 'Chennai South CFS')],
     });

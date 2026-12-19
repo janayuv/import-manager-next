@@ -21,6 +21,7 @@ import {
   Pencil,
   Plane,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   Shield,
@@ -266,6 +267,22 @@ const DEFAULT_STATUSES = [
   'completed',
 ];
 
+function isShipmentBoeFinalized(sh: Shipment | null | undefined): boolean {
+  return Boolean(sh?.isBoeFinalized || sh?.customsOocDate?.trim());
+}
+
+function hasShipmentDeliveryState(sh: Shipment | null | undefined): boolean {
+  if (!sh) return false;
+  const st = (sh.status || '').toLowerCase();
+  return Boolean(
+    sh.dateOfDelivery?.trim() ||
+      sh.factoryDeliveryDate?.trim() ||
+      st === 'delivered' ||
+      st === 'partially-delivered' ||
+      st === 'in-warehouse',
+  );
+}
+
 const DEFAULT_CURRENCIES: LookupOption[] = [
   { value: 'USD', label: 'US Dollar (USD)' },
   { value: 'EUR', label: 'Euro (EUR)' },
@@ -366,6 +383,7 @@ export function ShipmentsPage() {
   const [deliveryTarget, setDeliveryTarget] = React.useState<Shipment | null>(null);
   const [deliveryDateInput, setDeliveryDateInput] = React.useState('');
   const [deliverySubmitting, setDeliverySubmitting] = React.useState(false);
+  const [deliveryResetting, setDeliveryResetting] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const [optionEditor, setOptionEditor] = React.useState<{ table: string; title: string } | null>(null);
   const [freezeConfirmState, setFreezeConfirmState] = React.useState<{
@@ -388,6 +406,8 @@ export function ShipmentsPage() {
   const categoryValue = form.watch('goodsCategory');
   const modeValue = form.watch('shipmentMode');
   const typeValue = form.watch('shipmentType');
+  const customsOocDateValue = form.watch('customsOocDate');
+  const editBoeFinalized = Boolean(editing?.isBoeFinalized || customsOocDateValue?.trim());
 
   const currencyOptions = React.useMemo(() => {
     const fromApi = opts['currencies'] && opts['currencies'].length > 0 ? opts['currencies'] : DEFAULT_CURRENCIES;
@@ -765,7 +785,12 @@ export function ShipmentsPage() {
     );
     const derivedContainerNumber = containerInputs.map((c) => c.containerNumber).join(', ');
 
-    const payload: ShipmentInput = {
+      const clearingDelivery =
+        values.status !== 'delivered' &&
+        values.status !== 'partially-delivered' &&
+        !values.dateOfDelivery?.trim();
+
+      const payload: ShipmentInput = {
       ...values,
       containerNumber: derivedContainerNumber,
       containers: containerInputs,
@@ -777,7 +802,7 @@ export function ShipmentsPage() {
       actualEta: values.actualEta || '',
       vesselDischargeDate: values.vesselDischargeDate || '',
       customsOocDate: values.customsOocDate || '',
-      factoryDeliveryDate: values.factoryDeliveryDate || values.dateOfDelivery,
+      factoryDeliveryDate: clearingDelivery ? '' : values.factoryDeliveryDate || values.dateOfDelivery,
       emptyReturnDate: values.emptyReturnDate || '',
     };
     if (payload.dateOfDelivery?.trim() && payload.status !== 'cancelled' && payload.status !== 'closed') {
@@ -842,6 +867,26 @@ export function ShipmentsPage() {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setDeliverySubmitting(false);
+    }
+  };
+
+  const handleResetDelivery = async () => {
+    if (!deliveryTarget) return;
+    const resetId = deliveryTarget.id;
+    setDeliveryResetting(true);
+    try {
+      await shipmentService.resetDelivery(resetId);
+      toast.success(`Reset shipment ${resetId} back to in-transit`);
+      setDeliveryTarget(null);
+      await loadShipments();
+      if (detail && detail.shipment.id === resetId) {
+        const refreshed = await shipmentService.getDetail(resetId);
+        setDetail(refreshed);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeliveryResetting(false);
     }
   };
 
@@ -1047,7 +1092,14 @@ export function ShipmentsPage() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  title={sh.status === 'delivered' ? "Update Delivery Date" : "Quick Delivery Date"}
+                  disabled={!isShipmentBoeFinalized(sh) && !hasShipmentDeliveryState(sh)}
+                  title={
+                    !isShipmentBoeFinalized(sh) && !hasShipmentDeliveryState(sh)
+                      ? 'Finalize BOE before updating delivery date'
+                      : sh.status === 'delivered'
+                        ? 'Update Delivery Date'
+                        : 'Quick Delivery Date'
+                  }
                   aria-label={`Record delivery for ${sh.id}`}
                   onClick={() => openDeliveryDialog(sh)}
                 >
@@ -1456,6 +1508,9 @@ export function ShipmentsPage() {
                       form.setValue('status', v, { shouldValidate: true, shouldDirty: true });
                       if (v === 'delivered' && !form.getValues('dateOfDelivery')) {
                         form.setValue('dateOfDelivery', new Date().toISOString().slice(0, 10), { shouldValidate: true, shouldDirty: true });
+                      } else if (v !== 'delivered' && v !== 'partially-delivered') {
+                        form.setValue('dateOfDelivery', '', { shouldValidate: true, shouldDirty: true });
+                        form.setValue('factoryDeliveryDate', '', { shouldValidate: true, shouldDirty: true });
                       }
                     }}
                   >
@@ -1464,7 +1519,11 @@ export function ShipmentsPage() {
                     </SelectTrigger>
                     <SelectContent>
                       {DEFAULT_STATUSES.map((st) => (
-                        <SelectItem key={st} value={st}>
+                        <SelectItem
+                          key={st}
+                          value={st}
+                          disabled={st === 'delivered' && !editBoeFinalized && editing?.status !== 'delivered'}
+                        >
                           {st}
                         </SelectItem>
                       ))}
@@ -1487,15 +1546,23 @@ export function ShipmentsPage() {
                   <Input
                     id="dateOfDelivery"
                     type="date"
+                    disabled={!editBoeFinalized}
                     {...form.register('dateOfDelivery', {
                       onChange: (e) => {
                         const val = e.target.value;
                         if (val && form.getValues('status') !== 'delivered' && form.getValues('status') !== 'cancelled') {
                           form.setValue('status', 'delivered', { shouldValidate: true, shouldDirty: true });
+                        } else if (!val) {
+                          form.setValue('factoryDeliveryDate', '', { shouldValidate: true, shouldDirty: true });
                         }
                       },
                     })}
                   />
+                  {!editBoeFinalized && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      Finalize BOE to enable delivery date
+                    </p>
+                  )}
                 </div>
 
                 <div className="col-span-full rounded-md border border-border/70 bg-muted/20 p-3 space-y-2.5">
@@ -1642,7 +1709,18 @@ export function ShipmentsPage() {
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="factoryDeliveryDate" className="text-xs">Factory Delivery Date</Label>
-                      <Input id="factoryDeliveryDate" type="date" className="h-8 text-xs" {...form.register('factoryDeliveryDate')} />
+                      <Input
+                        id="factoryDeliveryDate"
+                        type="date"
+                        className="h-8 text-xs"
+                        disabled={!editBoeFinalized}
+                        {...form.register('factoryDeliveryDate')}
+                      />
+                      {!editBoeFinalized && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                          Finalize BOE to enable delivery date
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="emptyReturnDate" className="text-xs">Empty Return Date</Label>
@@ -1902,6 +1980,12 @@ export function ShipmentsPage() {
                       size="sm"
                       variant="outline"
                       className="shrink-0"
+                      disabled={!isShipmentBoeFinalized(detail.shipment) && !hasShipmentDeliveryState(detail.shipment)}
+                      title={
+                        !isShipmentBoeFinalized(detail.shipment) && !hasShipmentDeliveryState(detail.shipment)
+                          ? 'Finalize BOE before updating delivery date'
+                          : undefined
+                      }
                       onClick={() => openDeliveryDialog(detail.shipment)}
                     >
                       <PackageCheck className="h-3.5 w-3.5 mr-1 text-emerald-600" />
@@ -2135,12 +2219,19 @@ export function ShipmentsPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-sm">
+            {!isShipmentBoeFinalized(deliveryTarget) && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>BOE must be finalized before setting or updating the delivery date.</span>
+              </div>
+            )}
             <div className="space-y-1">
               <Label htmlFor="quickDeliveryDate">Delivery Date *</Label>
               <Input
                 id="quickDeliveryDate"
                 type="date"
                 value={deliveryDateInput}
+                disabled={!isShipmentBoeFinalized(deliveryTarget) || deliverySubmitting || deliveryResetting}
                 onChange={(e) => setDeliveryDateInput(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
@@ -2148,17 +2239,33 @@ export function ShipmentsPage() {
               </p>
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeliveryTarget(null)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => void handleConfirmDelivery()}
-              disabled={deliverySubmitting || !deliveryDateInput}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white"
-            >
-              {deliverySubmitting ? 'Saving...' : 'Mark as Delivered'}
-            </Button>
+          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+            <div>
+              {hasShipmentDeliveryState(deliveryTarget) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleResetDelivery()}
+                  disabled={deliverySubmitting || deliveryResetting}
+                  className="text-amber-700 border-amber-500/50 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{deliveryResetting ? 'Resetting...' : 'Reset to In-Transit'}</span>
+                </Button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setDeliveryTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={() => void handleConfirmDelivery()}
+                disabled={!isShipmentBoeFinalized(deliveryTarget) || deliverySubmitting || deliveryResetting || !deliveryDateInput}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                {deliverySubmitting ? 'Saving...' : 'Mark as Delivered'}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

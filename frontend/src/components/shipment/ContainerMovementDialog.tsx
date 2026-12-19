@@ -8,6 +8,7 @@ import {
   PackageCheck,
   Plane,
   Plus,
+  RotateCcw,
   Ship,
   Trash2,
   Truck,
@@ -70,6 +71,7 @@ export function ContainerMovementDialog({
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [actionTab, setActionTab] = React.useState<'direct' | 'to-wh' | 'from-wh'>('direct');
   const [submitting, setSubmitting] = React.useState(false);
+  const [resetting, setResetting] = React.useState(false);
   const [freezeAfterDelivery, setFreezeAfterDelivery] = React.useState(false);
   const [isFreezing, setIsFreezing] = React.useState(false);
 
@@ -92,6 +94,19 @@ export function ContainerMovementDialog({
   const isAirShipment = currentShipment?.shipmentMode?.toLowerCase() === 'air';
   const isNonContainerized = isAirShipment || (containers.length === 0 && !loading);
   const isFrozen = Boolean(currentShipment?.isFrozen);
+  const isBoeFinalized = Boolean(
+    currentShipment?.isBoeFinalized || currentShipment?.customsOocDate?.trim(),
+  );
+  const hasDeliveryOrWarehouseState = Boolean(
+    currentShipment?.dateOfDelivery?.trim() ||
+      currentShipment?.factoryDeliveryDate?.trim() ||
+      ['delivered', 'partially-delivered', 'in-warehouse'].includes(
+        (currentShipment?.status || '').toLowerCase(),
+      ) ||
+      containers.some((c) => c.deliveryStatus.toUpperCase() !== 'PENDING'),
+  );
+  const deliveryLockedByBoe =
+    (actionTab === 'direct' || actionTab === 'from-wh') && !isBoeFinalized;
 
   // Move to Warehouse Form State
   const [whName, setWhName] = React.useState('Main CFS Warehouse');
@@ -256,8 +271,36 @@ export function ContainerMovementDialog({
     }
   };
 
+  const handleResetDelivery = async () => {
+    if (!currentShipment?.id) return;
+    if (
+      !window.confirm(
+        `Reset shipment ${currentShipment.id} back to in-transit? This clears recorded delivery dates and resets containers to PENDING.`,
+      )
+    ) {
+      return;
+    }
+    setResetting(true);
+    try {
+      const updated = await shipmentService.resetDelivery(currentShipment.id);
+      setCurrentShipment(updated);
+      setDirectDate(new Date().toISOString().slice(0, 10));
+      toast.success(`Reset shipment ${currentShipment.id} back to in-transit`);
+      await loadContainers();
+      onSuccess?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleExecuteAction = async () => {
     if (!currentShipment?.id) return;
+    if (deliveryLockedByBoe) {
+      toast.error('Finalize BOE before recording or updating the delivery date.');
+      return;
+    }
 
     // Handle Air / Non-containerized direct delivery (when no containers exist)
     if (containers.length === 0 || (isAirShipment && selectedIds.length === 0)) {
@@ -440,6 +483,20 @@ export function ContainerMovementDialog({
                 >
                   <Lock className="h-3.5 w-3.5" />
                   Freeze
+                </Button>
+              )}
+              {!isFrozen && hasDeliveryOrWarehouseState && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs border-amber-500/60 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 gap-1"
+                  disabled={resetting || submitting}
+                  onClick={() => void handleResetDelivery()}
+                  title="Reset delivery status and clear delivery dates back to in-transit"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {resetting ? 'Resetting...' : 'Reset to In-Transit'}
                 </Button>
               )}
               {deliveredCount > 0 && !currentShipment?.isFrozen && (
@@ -868,6 +925,14 @@ export function ContainerMovementDialog({
 
               {/* Mode 1: Direct Delivery */}
               <TabsContent value="direct" className="space-y-3 mt-0">
+                {!isBoeFinalized && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>BOE Not Finalized:</strong> Finalize the BOE (Final Copy / OOC or reconcile BOE Entry) before recording a delivery date. You can still move containers to warehouse.
+                    </span>
+                  </div>
+                )}
                 <div className="p-2.5 rounded bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 text-xs text-emerald-800 dark:text-emerald-300">
                   {isAirShipment ? (
                     <span className="flex items-center gap-1.5 font-medium">
@@ -888,6 +953,7 @@ export function ContainerMovementDialog({
                       type="date"
                       className="h-8 text-xs"
                       value={directDate}
+                      disabled={isFrozen || !isBoeFinalized || submitting}
                       onChange={(e) => setDirectDate(e.target.value)}
                     />
                   </div>
@@ -1011,6 +1077,14 @@ export function ContainerMovementDialog({
 
               {/* Mode 3: Warehouse Dispatch */}
               <TabsContent value="from-wh" className="space-y-3 mt-0">
+                {!isBoeFinalized && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>BOE Not Finalized:</strong> Finalize the BOE (Final Copy / OOC or reconcile BOE Entry) before dispatching cargo from warehouse with a delivery date.
+                    </span>
+                  </div>
+                )}
                 <div className="p-2.5 rounded bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/40 text-xs text-blue-800 dark:text-blue-300">
                   Dispatches container(s) from warehouse to factory. Finalizes warehouse storage dwell days and calculates billable days.
                 </div>
@@ -1022,6 +1096,7 @@ export function ContainerMovementDialog({
                       type="date"
                       className="h-8 text-xs"
                       value={whOutDate}
+                      disabled={isFrozen || !isBoeFinalized || submitting}
                       onChange={(e) => {
                         setWhOutDate(e.target.value);
                         if (!whDeliveryDate) setWhDeliveryDate(e.target.value);
@@ -1035,6 +1110,7 @@ export function ContainerMovementDialog({
                       type="date"
                       className="h-8 text-xs"
                       value={whDeliveryDate}
+                      disabled={isFrozen || !isBoeFinalized || submitting}
                       onChange={(e) => setWhDeliveryDate(e.target.value)}
                     />
                   </div>
@@ -1093,6 +1169,11 @@ export function ContainerMovementDialog({
                 <Lock className="h-3.5 w-3.5" />
                 Shipment is frozen (locked). Click &quot;Unfreeze&quot; above to modify delivery.
               </span>
+            ) : deliveryLockedByBoe ? (
+              <span className="flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
+                <AlertCircle className="h-3.5 w-3.5" />
+                Finalize BOE before recording or updating delivery date
+              </span>
             ) : isNonContainerized ? (
               <span className="flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1115,7 +1196,7 @@ export function ContainerMovementDialog({
             </Button>
             <Button
               size="sm"
-              disabled={isFrozen || submitting || (isNonContainerized ? !directDate : selectedIds.length === 0)}
+              disabled={isFrozen || deliveryLockedByBoe || submitting || resetting || (isNonContainerized ? !directDate : selectedIds.length === 0)}
               onClick={() => void handleExecuteAction()}
             >
               {submitting

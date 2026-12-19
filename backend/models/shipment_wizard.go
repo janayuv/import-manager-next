@@ -317,7 +317,7 @@ type SaveWizardBOEFinalCopyRequest struct {
 // or Dispatch from Warehouse via ContainerRepository.ProcessMovement.
 type SaveWizardDeliveryRequest struct {
 	ShipmentID          string   `json:"shipmentId"`
-	ActionType          string   `json:"actionType"` // DIRECT_DELIVER, MOVE_TO_WAREHOUSE, DISPATCH_FROM_WAREHOUSE
+	ActionType          string   `json:"actionType"` // DIRECT_DELIVER, MOVE_TO_WAREHOUSE, DISPATCH_FROM_WAREHOUSE, UPDATE_DELIVERY_DATE, RESET_DELIVERY
 	ContainerIDs        []string `json:"containerIds,omitempty"`
 	WarehouseName       string   `json:"warehouseName,omitempty"`
 	GateInDate          string   `json:"gateInDate,omitempty"`

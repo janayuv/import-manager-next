@@ -16589,7 +16589,7 @@ export class SaveWizardDeliveryRequest {
     "shipmentId": string;
 
     /**
-     * DIRECT_DELIVER, MOVE_TO_WAREHOUSE, DISPATCH_FROM_WAREHOUSE
+     * DIRECT_DELIVER, MOVE_TO_WAREHOUSE, DISPATCH_FROM_WAREHOUSE, UPDATE_DELIVERY_DATE, RESET_DELIVERY
      */
     "actionType": string;
     "containerIds"?: string[];
@@ -16956,6 +16956,7 @@ export class Shipment {
     "status": string;
     "dateOfDelivery": string;
     "isFrozen": boolean;
+    "isBoeFinalized"?: boolean;
     "createdAt": string;
 
     /** Creates a new Shipment instance. */

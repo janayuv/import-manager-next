@@ -12,6 +12,7 @@ vi.mock('@/services/shipment-invoice-service', () => ({
     update: vi.fn(),
     freeze: vi.fn(),
     unfreeze: vi.fn(),
+    resetDelivery: vi.fn(),
   },
 }));
 
@@ -45,6 +46,7 @@ describe('ContainerMovementDialog (Staged Split Delivery & Warehouse Tracking)',
     status: 'customs-clearance',
     dateOfDelivery: '',
     isFrozen: false,
+    isBoeFinalized: true,
     createdAt: '2026-11-01T10:00:00Z',
   };
 
@@ -394,6 +396,79 @@ describe('ContainerMovementDialog (Staged Split Delivery & Warehouse Tracking)',
       expect(shipmentService.deleteContainer).toHaveBeenCalledWith('C-1');
     });
 
+    confirmSpy.mockRestore();
+  });
+
+  it('locks Direct Delivery and Warehouse Dispatch when BOE is not finalized, while keeping Move to Warehouse enabled', async () => {
+    const unfinalizedShipment: Shipment = {
+      ...mockShipment,
+      isBoeFinalized: false,
+      customsOocDate: '',
+    };
+
+    render(
+      <ContainerMovementDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={unfinalizedShipment}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('MSCU-40-001')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/BOE Not Finalized:/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Factory Delivery Date/i)).toBeDisabled();
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[0]!);
+    expect(screen.getByRole('button', { name: /Confirm Direct Delivery/i })).toBeDisabled();
+
+    // Move to Warehouse stays enabled
+    const moveTab = screen.getByRole('tab', { name: /Move to Warehouse/i });
+    fireEvent.pointerDown(moveTab);
+    fireEvent.click(moveTab);
+    expect(screen.getByRole('button', { name: /Confirm Move to Warehouse/i })).toBeEnabled();
+
+    // Warehouse Dispatch is also locked
+    const dispatchTab = screen.getByRole('tab', { name: /Warehouse Dispatch/i });
+    fireEvent.pointerDown(dispatchTab);
+    fireEvent.click(dispatchTab);
+    expect(screen.getByLabelText(/Factory Gate Delivery Date/i)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Confirm Dispatch & Deliver/i })).toBeDisabled();
+  });
+
+  it('allows resetting delivery to in-transit even when BOE is not finalized', async () => {
+    const wronglyDelivered: Shipment = {
+      ...mockShipment,
+      status: 'delivered',
+      dateOfDelivery: '2026-12-21',
+      isBoeFinalized: false,
+    };
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(shipmentService.resetDelivery).mockResolvedValue({
+      ...wronglyDelivered,
+      status: 'in-transit',
+      dateOfDelivery: '',
+    });
+
+    render(
+      <ContainerMovementDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={wronglyDelivered}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Reset to In-Transit/i })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Reset to In-Transit/i }));
+
+    await waitFor(() => {
+      expect(shipmentService.resetDelivery).toHaveBeenCalledWith('SHP-001');
+    });
     confirmSpy.mockRestore();
   });
 });

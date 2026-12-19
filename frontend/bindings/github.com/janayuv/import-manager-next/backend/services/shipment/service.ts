@@ -173,6 +173,15 @@ export function ProcessContainerMovement(action: models$0.ContainerMovementActio
 }
 
 /**
+ * ResetDelivery reverts a shipment's delivery state back to in-transit, clearing delivery/warehouse fields on containers.
+ */
+export function ResetDelivery(id: string): $CancellablePromise<models$0.Shipment> {
+    return $Call.ByID(2285684221, id).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * SetChecklistProvider wires the optional expense checklist provider checked before freezing.
  */
 export function SetChecklistProvider(provider: $models.ChecklistProvider): $CancellablePromise<void> {

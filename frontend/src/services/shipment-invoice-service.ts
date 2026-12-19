@@ -151,6 +151,9 @@ export const shipmentService = {
   unfreeze(id: string): Promise<Shipment> {
     return ShipmentBindings.Unfreeze(id);
   },
+  resetDelivery(id: string): Promise<Shipment> {
+    return ShipmentBindings.ResetDelivery(id);
+  },
   delete(id: string): Promise<void> {
     return ShipmentBindings.Delete(id);
   },

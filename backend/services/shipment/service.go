@@ -198,6 +198,20 @@ func (s *Service) Update(id string, in models.ShipmentInput) (models.Shipment, e
 	if err := s.normalizeAndValidate(&in); err != nil {
 		return models.Shipment{}, err
 	}
+	effectiveNewDelivery := strings.TrimSpace(in.DateOfDelivery)
+	if effectiveNewDelivery == "" {
+		effectiveNewDelivery = strings.TrimSpace(in.FactoryDeliveryDate)
+	}
+	effectiveOldDelivery := strings.TrimSpace(before.DateOfDelivery)
+	if effectiveOldDelivery == "" {
+		effectiveOldDelivery = strings.TrimSpace(before.FactoryDeliveryDate)
+	}
+	settingOrChangingDelivery := (effectiveNewDelivery != "" && effectiveNewDelivery != effectiveOldDelivery) ||
+		(strings.EqualFold(in.Status, "delivered") && !strings.EqualFold(before.Status, "delivered"))
+	boeFinalized := before.IsBOEFinalized || strings.TrimSpace(in.CustomsOOCDate) != ""
+	if settingOrChangingDelivery && !boeFinalized {
+		return models.Shipment{}, fmt.Errorf("cannot update delivery date before BOE is finalized for shipment %s; finalize BOE first", before.ID)
+	}
 	if dup, err := s.repo.FindDuplicate(in.SupplierID, in.InvoiceNumber, id); err != nil {
 		return models.Shipment{}, err
 	} else if dup != nil {
@@ -209,6 +223,42 @@ func (s *Service) Update(id string, in models.ShipmentInput) (models.Shipment, e
 	}
 	_ = s.audit.RecordTableAudit("shipments", updated.ID, "UPDATE", sess.UserID, before, updated, nil)
 	return updated, nil
+}
+
+// ResetDelivery reverts a shipment's delivery state back to in-transit, clearing delivery/warehouse fields on containers.
+func (s *Service) ResetDelivery(id string) (models.Shipment, error) {
+	sess, err := s.sec.RequirePermission(security.PermDataWrite)
+	if err != nil {
+		return models.Shipment{}, err
+	}
+	before, err := s.repo.GetByID(id)
+	if err != nil {
+		return models.Shipment{}, err
+	}
+	if before.IsFrozen {
+		return models.Shipment{}, fmt.Errorf("shipment %s is frozen and cannot be modified", before.ID)
+	}
+	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+	nowLocal := time.Now().Format("2006-01-02 15:04:05")
+	if err := transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		return s.repo.ResetDeliveryTx(tx, before.ID, "in-transit", nowUTC, nowLocal)
+	}); err != nil {
+		return models.Shipment{}, err
+	}
+	after, err := s.repo.GetByID(before.ID)
+	if err != nil {
+		return models.Shipment{}, err
+	}
+	if s.audit != nil {
+		_ = s.audit.RecordTableAudit("shipments", after.ID, "UPDATE", sess.UserID, before, after, map[string]any{"action": "reset_delivery"})
+		_ = s.audit.RecordUserActivity(sess.UserID, "shipment.reset_delivery", "shipment", after.ID, "SUCCESS", "INFO", map[string]any{
+			"shipmentId":     after.ID,
+			"previousStatus": before.Status,
+			"previousDate":   before.DateOfDelivery,
+			"status":         after.Status,
+		})
+	}
+	return after, nil
 }
 
 // Freeze places a terminal commercial lock on a shipment when no confirmation warnings exist.
@@ -773,7 +823,7 @@ func (s *Service) normalizeAndValidate(in *models.ShipmentInput) error {
 		return fmt.Errorf("invalid shipment status %q", in.Status)
 	}
 
-	for _, ptr := range []*string{&in.BLAWBDate, &in.ETD, &in.ETA, &in.DateOfDelivery} {
+	for _, ptr := range []*string{&in.BLAWBDate, &in.ETD, &in.ETA, &in.DateOfDelivery, &in.FactoryDeliveryDate} {
 		norm, dErr := validation.NormalizeDate(*ptr)
 		if dErr != nil {
 			return dErr
@@ -891,10 +941,23 @@ func (s *Service) ProcessContainerMovement(action models.ContainerMovementAction
 	if len(action.ContainerIDs) == 0 {
 		return errors.New("no containers selected")
 	}
-	if action.ShipmentID != "" {
-		sh, err := s.repo.GetByID(action.ShipmentID)
-		if err == nil && sh.IsFrozen {
+	shipID := strings.TrimSpace(action.ShipmentID)
+	if shipID == "" {
+		if c, cErr := s.containerRepo.GetByID(action.ContainerIDs[0]); cErr == nil {
+			shipID = strings.TrimSpace(c.ShipmentID)
+		}
+	}
+	if shipID != "" {
+		sh, sErr := s.repo.GetByID(shipID)
+		if sErr != nil {
+			return sErr
+		}
+		if sh.IsFrozen {
 			return fmt.Errorf("shipment %s is frozen and cannot be modified", sh.ID)
+		}
+		actType := strings.ToUpper(strings.TrimSpace(action.ActionType))
+		if (actType == "DIRECT_DELIVER" || actType == "DISPATCH_FROM_WAREHOUSE") && !sh.IsBOEFinalized {
+			return fmt.Errorf("cannot record delivery date before BOE is finalized for shipment %s; finalize BOE first", sh.ID)
 		}
 	}
 

@@ -46,6 +46,7 @@ vi.mock('@/services/shipment-invoice-service', async (importOriginal) => {
       freeze: vi.fn(),
       freezeWithConfirmation: vi.fn(),
       unfreeze: vi.fn(),
+      resetDelivery: vi.fn(),
       delete: vi.fn(),
       checkReadyForDelivery: vi.fn(),
       downloadTemplateCsv: vi.fn(),
@@ -2022,6 +2023,79 @@ describe('Stage 5 Shipments & Invoice Wizard UI', () => {
         true,
         'Finance approved provisional lock',
       );
+    });
+  });
+
+  it('disables Quick Delivery when BOE is not finalized and allows Reset to In-Transit on wrongly delivered shipments', async () => {
+    const inTransitNoBoe = {
+      id: 'SHP-NOBOE',
+      supplierId: 'Sup-001',
+      supplierName: 'Acme Corp',
+      invoiceNumber: 'CI-600',
+      invoiceDate: '2026-11-01',
+      goodsCategory: 'Electronics',
+      invoiceValue: 1000,
+      invoiceCurrency: 'USD',
+      incoterm: 'CIF',
+      shipmentMode: 'Sea',
+      shipmentType: 'FCL',
+      blAwbNumber: 'BL-600',
+      blAwbDate: '2026-11-02',
+      vesselName: 'Horizon',
+      containerNumber: 'CONT-600',
+      grossWeightKg: 500,
+      etd: '',
+      eta: '',
+      status: 'in-transit',
+      dateOfDelivery: '',
+      isFrozen: false,
+      isBoeFinalized: false,
+      createdAt: '',
+    };
+    const wronglyDelivered = {
+      ...inTransitNoBoe,
+      id: 'SHP-WRONG',
+      invoiceNumber: 'CI-601',
+      status: 'delivered',
+      dateOfDelivery: '2026-12-21',
+    };
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [inTransitNoBoe, wronglyDelivered],
+      totalCount: 2,
+      page: 1,
+      pageSize: 10,
+    });
+    vi.mocked(shipmentService.resetDelivery).mockResolvedValue({
+      ...wronglyDelivered,
+      status: 'in-transit',
+      dateOfDelivery: '',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const disabledBtn = await screen.findByRole('button', { name: 'Record delivery for SHP-NOBOE' });
+    expect(disabledBtn).toBeDisabled();
+
+    const wrongBtn = screen.getByRole('button', { name: 'Record delivery for SHP-WRONG' });
+    expect(wrongBtn).toBeEnabled();
+    fireEvent.click(wrongBtn);
+
+    expect(await screen.findByText(/BOE must be finalized before setting or updating the delivery date/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Delivery Date/i)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Mark as Delivered/i })).toBeDisabled();
+
+    const resetBtn = screen.getByRole('button', { name: /Reset to In-Transit/i });
+    expect(resetBtn).toBeEnabled();
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      expect(shipmentService.resetDelivery).toHaveBeenCalledWith('SHP-WRONG');
     });
   });
 });

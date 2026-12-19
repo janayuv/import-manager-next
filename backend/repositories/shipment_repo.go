@@ -15,6 +15,33 @@ import (
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
 
+const shipmentBOEFinalizedExpr = `CASE
+	WHEN TRIM(COALESCE(s.customs_ooc_date,'')) != '' THEN 1
+	WHEN EXISTS (
+		SELECT 1 FROM boe_details bd
+		WHERE bd.deleted_at IS NULL
+		  AND (
+		      bd.id = s.boe_id
+		      OR EXISTS (
+		          SELECT 1 FROM boe_calculations bc
+		          WHERE bc.shipment_id = s.id AND bc.boe_id = bd.id AND bc.deleted_at IS NULL
+		      )
+		  )
+		  AND (
+		      UPPER(TRIM(COALESCE(bd.boe_stage,''))) = 'FINAL_COPY'
+		      OR TRIM(COALESCE(bd.final_copy_date,'')) != ''
+		      OR TRIM(COALESCE(bd.ooc_date,'')) != ''
+		  )
+	) THEN 1
+	WHEN EXISTS (
+		SELECT 1 FROM boe_calculations bc
+		WHERE bc.shipment_id = s.id
+		  AND bc.deleted_at IS NULL
+		  AND LOWER(TRIM(COALESCE(bc.status,''))) IN ('reconciled', 'closed', 'finalized')
+	) THEN 1
+	ELSE 0
+END`
+
 // ShipmentRepository manages persistence for shipments, linked inspection views, and import logs.
 type ShipmentRepository struct {
 	db *sql.DB
@@ -105,7 +132,7 @@ func (r *ShipmentRepository) List(req models.ShipmentPageRequest) (models.Shipme
 		       COALESCE(s.do_status,'PENDING'), COALESCE(s.freight_liner_charge_status,'PENDING'),
 		       COALESCE(s.freight_liner_paid_date,''), COALESCE(s.freight_liner_notes,''),
 		       COALESCE(s.status,'docs-rcvd'), COALESCE(s.date_of_delivery,''),
-		       s.is_frozen, COALESCE(s.created_at,'')
+		       s.is_frozen, `+shipmentBOEFinalizedExpr+`, COALESCE(s.created_at,'')
 		FROM shipments s
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
 		WHERE %s
@@ -153,7 +180,7 @@ func (r *ShipmentRepository) GetByID(id string) (models.Shipment, error) {
 		       COALESCE(s.do_status,'PENDING'), COALESCE(s.freight_liner_charge_status,'PENDING'),
 		       COALESCE(s.freight_liner_paid_date,''), COALESCE(s.freight_liner_notes,''),
 		       COALESCE(s.status,'docs-rcvd'), COALESCE(s.date_of_delivery,''),
-		       s.is_frozen, COALESCE(s.created_at,'')
+		       s.is_frozen, `+shipmentBOEFinalizedExpr+`, COALESCE(s.created_at,'')
 		FROM shipments s
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
 		WHERE s.id = ? AND s.deleted_at IS NULL`, strings.TrimSpace(id))
@@ -750,6 +777,59 @@ func (r *ShipmentRepository) SetFrozenTx(tx *sql.Tx, id string, frozen bool) err
 	return nil
 }
 
+// ResetDeliveryTx resets a shipment's delivery state back to in-transit (or targetStatus),
+// clearing delivery/warehouse fields on its containers and resetting the Step 5 wizard activity.
+func (r *ShipmentRepository) ResetDeliveryTx(tx *sql.Tx, shipmentID, targetStatus, nowUTC, nowLocal string) error {
+	cleanID := strings.TrimSpace(shipmentID)
+	status := strings.TrimSpace(targetStatus)
+	if status == "" {
+		status = "in-transit"
+	}
+	res, err := tx.Exec(`
+		UPDATE shipments
+		SET status = ?, date_of_delivery = NULL, factory_delivery_date = NULL, empty_return_date = NULL, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL`,
+		status, nowUTC, cleanID,
+	)
+	if err != nil {
+		return fmt.Errorf("reset shipment delivery %s: %w", cleanID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("shipment %q not found", cleanID)
+	}
+	if _, err := tx.Exec(`
+		UPDATE shipment_containers
+		SET route_type = 'DIRECT', delivery_status = 'PENDING',
+		    date_of_delivery = NULL, warehouse_name = NULL,
+		    gate_in_date = NULL, gate_out_date = NULL,
+		    transporter_name = NULL, vehicle_number = NULL, lr_number = NULL,
+		    empty_return_date = NULL, updated_at = ?
+		WHERE shipment_id = ? AND deleted_at IS NULL`,
+		nowLocal, cleanID,
+	); err != nil {
+		return fmt.Errorf("reset containers for shipment %s: %w", cleanID, err)
+	}
+	if _, err := tx.Exec(`
+		UPDATE shipment_clearance_activities
+		SET is_status_pinned = 0, status = 'PENDING', blocker_reason = NULL,
+		    completed_at = NULL, completed_by = NULL, updated_at = ?
+		WHERE shipment_id = ? AND activity_code = 'CARGO_ROUTING_AND_DELIVERY' AND deleted_at IS NULL`,
+		nowUTC, cleanID,
+	); err != nil {
+		return fmt.Errorf("reset delivery activity for shipment %s: %w", cleanID, err)
+	}
+	if _, err := tx.Exec(`
+		UPDATE shipment_clearance_workflows
+		SET last_synced_at = ?, updated_at = ?
+		WHERE shipment_id = ? AND deleted_at IS NULL`,
+		nowUTC, nowUTC, cleanID,
+	); err != nil {
+		return fmt.Errorf("touch workflow sync for shipment %s: %w", cleanID, err)
+	}
+	return nil
+}
+
 // SoftDelete marks a shipment row as deleted.
 func (r *ShipmentRepository) SoftDelete(id, userID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -988,7 +1068,7 @@ func scanShipmentRow(row rowScanner, sh *models.Shipment) error {
 		&sh.DONumber, &sh.DOReleaseDate,
 		&sh.DOStatus, &sh.FreightLinerChargeStatus,
 		&sh.FreightLinerPaidDate, &sh.FreightLinerNotes,
-		&sh.Status, &sh.DateOfDelivery, &sh.IsFrozen, &sh.CreatedAt,
+		&sh.Status, &sh.DateOfDelivery, &sh.IsFrozen, &sh.IsBOEFinalized, &sh.CreatedAt,
 	)
 }
 
