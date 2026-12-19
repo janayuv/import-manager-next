@@ -12,6 +12,7 @@ import (
 
 	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/database/integrity"
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/logging"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/repositories"
@@ -261,7 +262,81 @@ func (s *Service) FreezeWithConfirmation(id string, confirmIncomplete bool, reas
 		}
 	}
 
-	updated, err := s.repo.SetFrozen(before.ID, true)
+	hasOverride := len(missingRequired) > 0 || len(criteriaWarnings) > 0 || (confirmIncomplete && strings.TrimSpace(reason) != "")
+	overrideReason := ""
+	if hasOverride {
+		overrideReason = strings.TrimSpace(reason)
+		var expenseNotes []string
+		if len(missingRequired) > 0 {
+			expenseNotes = append(expenseNotes, "Missing required expenses: "+strings.Join(missingRequired, ", "))
+		}
+		if len(criteriaWarnings) > 0 {
+			expenseNotes = append(expenseNotes, "Expense criteria warnings: "+strings.Join(criteriaWarnings, "; "))
+		}
+		if len(expenseNotes) > 0 {
+			suffix := strings.Join(expenseNotes, "; ")
+			if overrideReason != "" {
+				overrideReason = overrideReason + " | " + suffix
+			} else {
+				overrideReason = suffix
+			}
+		}
+	}
+
+	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if uErr := s.repo.SetFrozenTx(tx, before.ID, true); uErr != nil {
+			return uErr
+		}
+		if hasOverride {
+			var wfID, prevStatus string
+			var prevOverride int
+			wfErr := tx.QueryRow(`
+				SELECT id, COALESCE(overall_status, ''), COALESCE(freeze_override_confirmed, 0)
+				FROM shipment_clearance_workflows
+				WHERE shipment_id = ? AND deleted_at IS NULL
+				LIMIT 1`, before.ID,
+			).Scan(&wfID, &prevStatus, &prevOverride)
+			if wfErr != nil && !errors.Is(wfErr, sql.ErrNoRows) {
+				return fmt.Errorf("lookup workflow for shipment %s: %w", before.ID, wfErr)
+			}
+			if wfErr == nil {
+				var reasonArg any
+				if overrideReason != "" {
+					reasonArg = overrideReason
+				}
+				now := time.Now().UTC().Format("2006-01-02 15:04:05")
+				res, wErr := tx.Exec(`
+					UPDATE shipment_clearance_workflows
+					SET overall_status = ?, freeze_override_confirmed = 1, freeze_override_reason = ?,
+					    last_synced_at = ?, updated_by = ?, updated_at = ?
+					WHERE id = ? AND deleted_at IS NULL`,
+					models.WizardOverallFrozen, reasonArg, now, sess.UserID, now, wfID,
+				)
+				if wErr != nil {
+					return fmt.Errorf("update workflow freeze state for shipment %s: %w", before.ID, wErr)
+				}
+				if n, _ := res.RowsAffected(); n > 0 && s.audit != nil {
+					if aErr := s.audit.RecordTableAuditTx(
+						tx,
+						"shipment_clearance_workflows",
+						wfID,
+						"UPDATE",
+						sess.UserID,
+						map[string]any{"overallStatus": prevStatus, "freezeOverrideConfirmed": prevOverride != 0},
+						map[string]any{"overallStatus": models.WizardOverallFrozen, "freezeOverrideConfirmed": true, "freezeOverrideReason": overrideReason},
+						nil,
+					); aErr != nil {
+						return aErr
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.Shipment{}, err
+	}
+	updated, err := s.repo.GetByID(before.ID)
 	if err != nil {
 		return models.Shipment{}, err
 	}

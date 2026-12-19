@@ -50,6 +50,76 @@ ALTER TABLE service_providers
     ADD COLUMN gst_treatment TEXT NOT NULL DEFAULT 'AUTO'
     CHECK (gst_treatment IN ('AUTO','UNREGISTERED','EXEMPT','OVERSEAS','RCM'));
 
+INSERT INTO audit_logs (table_name, "tableName", row_id, action, user_id, before_json, after_json, metadata, created_at)
+SELECT
+    'service_providers',
+    'service_providers',
+    id,
+    'UPDATE',
+    'migration:0035',
+    json_object('state', COALESCE(state, ''), 'gstin', UPPER(TRIM(gstin))),
+    json_object('state', derived_state, 'gstin', UPPER(TRIM(gstin))),
+    json_object('source', 'migration:0035', 'reason', 'gstin_state_backfill'),
+    CURRENT_TIMESTAMP
+FROM (
+    SELECT
+        id,
+        state,
+        gstin,
+        CASE substr(UPPER(TRIM(gstin)), 1, 2)
+            WHEN '01' THEN 'Jammu & Kashmir'
+            WHEN '02' THEN 'Himachal Pradesh'
+            WHEN '03' THEN 'Punjab'
+            WHEN '04' THEN 'Chandigarh'
+            WHEN '05' THEN 'Uttarakhand'
+            WHEN '06' THEN 'Haryana'
+            WHEN '07' THEN 'Delhi'
+            WHEN '08' THEN 'Rajasthan'
+            WHEN '09' THEN 'Uttar Pradesh'
+            WHEN '10' THEN 'Bihar'
+            WHEN '11' THEN 'Sikkim'
+            WHEN '12' THEN 'Arunachal Pradesh'
+            WHEN '13' THEN 'Nagaland'
+            WHEN '14' THEN 'Manipur'
+            WHEN '15' THEN 'Mizoram'
+            WHEN '16' THEN 'Tripura'
+            WHEN '17' THEN 'Meghalaya'
+            WHEN '18' THEN 'Assam'
+            WHEN '19' THEN 'West Bengal'
+            WHEN '20' THEN 'Jharkhand'
+            WHEN '21' THEN 'Odisha'
+            WHEN '22' THEN 'Chhattisgarh'
+            WHEN '23' THEN 'Madhya Pradesh'
+            WHEN '24' THEN 'Gujarat'
+            WHEN '25' THEN 'Daman & Diu'
+            WHEN '26' THEN 'Dadra & Nagar Haveli and Daman & Diu'
+            WHEN '27' THEN 'Maharashtra'
+            WHEN '28' THEN 'Andhra Pradesh'
+            WHEN '29' THEN 'Karnataka'
+            WHEN '30' THEN 'Goa'
+            WHEN '31' THEN 'Lakshadweep'
+            WHEN '32' THEN 'Kerala'
+            WHEN '33' THEN 'Tamil Nadu'
+            WHEN '34' THEN 'Puducherry'
+            WHEN '35' THEN 'Andaman & Nicobar Islands'
+            WHEN '36' THEN 'Telangana'
+            WHEN '37' THEN 'Andhra Pradesh'
+            WHEN '38' THEN 'Ladakh'
+            WHEN '97' THEN 'Other Territory'
+            WHEN '99' THEN 'Centre Jurisdiction'
+            ELSE state
+        END AS derived_state
+    FROM service_providers
+    WHERE length(TRIM(COALESCE(gstin, ''))) = 15
+      AND substr(UPPER(TRIM(gstin)), 1, 2) IN (
+        '01','02','03','04','05','06','07','08','09','10',
+        '11','12','13','14','15','16','17','18','19','20',
+        '21','22','23','24','25','26','27','28','29','30',
+        '31','32','33','34','35','36','37','38','97','99'
+      )
+)
+WHERE COALESCE(state, '') <> derived_state;
+
 UPDATE service_providers
 SET state = CASE substr(UPPER(TRIM(gstin)), 1, 2)
     WHEN '01' THEN 'Jammu & Kashmir'

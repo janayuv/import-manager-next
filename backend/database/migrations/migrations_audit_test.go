@@ -3,6 +3,7 @@ package migrations_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "github.com/mutecomm/go-sqlcipher/v4"
@@ -592,6 +593,36 @@ func TestMigration0035_ExpenseConditionsAndProviderStateBackfill(t *testing.T) {
 	checkProvider("SP-35-DL", "Delhi", "AUTO")
 	checkProvider("SP-35-TN", "Tamil Nadu", "AUTO")
 	checkProvider("SP-35-NO-GST", "Karnataka", "AUTO")
+
+	// Assert previous free-text states were captured in audit_logs before backfill.
+	checkAudit := func(rowID, wantBeforeState, wantAfterState string) {
+		t.Helper()
+		var tableNameCamel, action, userID, beforeJSON, afterJSON, createdAt string
+		if err := db.QueryRowContext(ctx, `
+			SELECT COALESCE("tableName", ''), action, COALESCE(user_id, ''),
+			       COALESCE(before_json, ''), COALESCE(after_json, ''), COALESCE(created_at, '')
+			FROM audit_logs
+			WHERE table_name = 'service_providers' AND row_id = ? AND user_id = 'migration:0035'
+			ORDER BY id DESC LIMIT 1`, rowID,
+		).Scan(&tableNameCamel, &action, &userID, &beforeJSON, &afterJSON, &createdAt); err != nil {
+			t.Fatalf("query audit_logs for %s: %v", rowID, err)
+		}
+		if tableNameCamel != "service_providers" || action != "UPDATE" || userID != "migration:0035" || createdAt == "" {
+			t.Fatalf("unexpected audit_logs metadata for %s: tableName=%q action=%q user_id=%q created_at=%q", rowID, tableNameCamel, action, userID, createdAt)
+		}
+		if !strings.Contains(beforeJSON, wantBeforeState) {
+			t.Fatalf("expected audit_logs.before_json for %s to contain %q, got %s", rowID, wantBeforeState, beforeJSON)
+		}
+		if !strings.Contains(afterJSON, wantAfterState) {
+			t.Fatalf("expected audit_logs.after_json for %s to contain %q, got %s", rowID, wantAfterState, afterJSON)
+		}
+	}
+	checkAudit("SP-35-DL", "South West Delhi", "Delhi")
+	checkAudit("SP-35-TN", "Tamilnadu", "Tamil Nadu")
+	var noGSTAuditCnt int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE table_name = 'service_providers' AND row_id = 'SP-35-NO-GST' AND user_id = 'migration:0035'`).Scan(&noGSTAuditCnt); err != nil || noGSTAuditCnt != 0 {
+		t.Fatalf("expected 0 migration:0035 audit rows for SP-35-NO-GST, got %d (err=%v)", noGSTAuditCnt, err)
+	}
 
 	// Assert CHECK constraints and partial unique indexes on new tables/columns.
 	if _, err := db.ExecContext(ctx, `UPDATE service_providers SET gst_treatment = 'INVALID' WHERE id = 'SP-35-DL'`); err == nil {

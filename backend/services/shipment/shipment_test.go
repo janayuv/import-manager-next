@@ -814,6 +814,14 @@ func TestShipmentFreezeWithConfirmationAndChecklistProvider(t *testing.T) {
 		t.Fatalf("expected MissingRequiredExpenses=[Warehouse Charges-LCL], got %+v", confErr.MissingRequiredExpenses)
 	}
 
+	// Seed an existing clearance workflow row so FreezeWithConfirmation updates and audits it.
+	if _, err := db.Exec(`
+		INSERT INTO shipment_clearance_workflows (id, shipment_id, current_step_key, overall_status)
+		VALUES ('SCW-CONF-1', ?, 'freeze', 'IN_PROGRESS')`, sh.ID,
+	); err != nil {
+		t.Fatalf("insert shipment_clearance_workflows: %v", err)
+	}
+
 	// 2. FreezeWithConfirmation(id, true, "approved") succeeds and audits the override
 	frozen, err := svc.FreezeWithConfirmation(sh.ID, true, "approved")
 	if err != nil {
@@ -821,6 +829,43 @@ func TestShipmentFreezeWithConfirmationAndChecklistProvider(t *testing.T) {
 	}
 	if !frozen.IsFrozen {
 		t.Fatalf("expected shipment to be frozen")
+	}
+
+	wantReason := "approved | Missing required expenses: Warehouse Charges-LCL"
+	var wfStatus, wfReason string
+	var wfOverrideConfirmed int
+	if err := db.QueryRow(`
+		SELECT overall_status, freeze_override_confirmed, COALESCE(freeze_override_reason, '')
+		FROM shipment_clearance_workflows
+		WHERE id = 'SCW-CONF-1'`,
+	).Scan(&wfStatus, &wfOverrideConfirmed, &wfReason); err != nil {
+		t.Fatalf("query shipment_clearance_workflows: %v", err)
+	}
+	if wfStatus != models.WizardOverallFrozen || wfOverrideConfirmed != 1 || wfReason != wantReason {
+		t.Fatalf("unexpected workflow freeze state: status=%q confirmed=%d reason=%q (want %q)", wfStatus, wfOverrideConfirmed, wfReason, wantReason)
+	}
+
+	var wfBeforeJSON, wfAfterJSON string
+	if err := db.QueryRow(`
+		SELECT COALESCE(before_json, ''), COALESCE(after_json, '')
+		FROM audit_logs
+		WHERE table_name = 'shipment_clearance_workflows' AND row_id = 'SCW-CONF-1' AND action = 'UPDATE'
+		ORDER BY id DESC LIMIT 1`,
+	).Scan(&wfBeforeJSON, &wfAfterJSON); err != nil {
+		t.Fatalf("query audit_logs for workflow: %v", err)
+	}
+	var wfBefore, wfAfter map[string]any
+	if err := json.Unmarshal([]byte(wfBeforeJSON), &wfBefore); err != nil {
+		t.Fatalf("unmarshal workflow before_json: %v", err)
+	}
+	if err := json.Unmarshal([]byte(wfAfterJSON), &wfAfter); err != nil {
+		t.Fatalf("unmarshal workflow after_json: %v", err)
+	}
+	if wfBefore["overallStatus"] != "IN_PROGRESS" || wfBefore["freezeOverrideConfirmed"] != false {
+		t.Fatalf("unexpected workflow audit before_json: %+v", wfBefore)
+	}
+	if wfAfter["overallStatus"] != models.WizardOverallFrozen || wfAfter["freezeOverrideConfirmed"] != true || wfAfter["freezeOverrideReason"] != wantReason {
+		t.Fatalf("unexpected workflow audit after_json: %+v", wfAfter)
 	}
 
 	var detailsJSON string
