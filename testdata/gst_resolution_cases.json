@@ -1,0 +1,360 @@
+{
+  "gstinValidationCases": [
+    {
+      "name": "valid Delhi GSTIN (CU Global)",
+      "gstin": "07AAJCC7180M1Z5",
+      "valid": true,
+      "expectedState": "Delhi"
+    },
+    {
+      "name": "valid Tamil Nadu GSTIN (MANTHRA SHIPPING)",
+      "gstin": "33ANGPK4730Q1ZP",
+      "valid": true,
+      "expectedState": "Tamil Nadu"
+    },
+    {
+      "name": "invalid check digit on Tamil Nadu GSTIN",
+      "gstin": "33ANGPK4730Q1Z0",
+      "valid": false,
+      "expectedState": "Tamil Nadu"
+    },
+    {
+      "name": "malformed GSTIN string",
+      "gstin": "INVALID-GSTIN",
+      "valid": false,
+      "expectedState": ""
+    },
+    {
+      "name": "invalid state code 00 with matching format",
+      "gstin": "00AAJCC7180M1Z5",
+      "valid": false,
+      "expectedState": ""
+    }
+  ],
+  "taxResolutionCases": [
+    {
+      "name": "33 vs 33 MANTHRA SHIPPING intra-state clearing head",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "33ANGPK4730Q1ZP",
+        "state": "Tamil Nadu",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "intra",
+        "cgstBp": 900,
+        "sgstBp": 900,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "33 vs 07 CU Global inter-state clearing head",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "07AAJCC7180M1Z5",
+        "state": "Delhi",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "inter",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 1800,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "33 vs 07 CU Global inter-state freight head",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "07AAJCC7180M1Z5",
+        "state": "Delhi",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-FRT",
+        "name": "Freight & Transport - Import SEA",
+        "defaultCgstRateBp": 0,
+        "defaultSgstRateBp": 0,
+        "defaultIgstRateBp": 1800,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "inter",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 1800,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "33 vs 33 intra-state IGST-default freight head splits to CGST+SGST",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "33ANGPK4730Q1ZP",
+        "state": "Tamil Nadu",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-FRT",
+        "name": "Freight & Transport - Import SEA",
+        "defaultCgstRateBp": 0,
+        "defaultSgstRateBp": 0,
+        "defaultIgstRateBp": 1800,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "intra",
+        "cgstBp": 900,
+        "sgstBp": 900,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "blank GSTINs with Tamilnadu vs Tamil Nadu space/case-insensitive fallback -> intra",
+      "company": {
+        "gstin": "",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "",
+        "state": "Tamilnadu",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "intra",
+        "cgstBp": 900,
+        "sgstBp": 900,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "combined 900/900/1800 expense type with intra-state -> 900/900/0",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "33ANGPK4730Q1ZP",
+        "state": "Tamil Nadu",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-BOTH",
+        "name": "Combined Legacy Head",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 1800,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "intra",
+        "cgstBp": 900,
+        "sgstBp": 900,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "combined 900/900/1800 expense type with inter-state -> 0/0/1800",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "07AAJCC7180M1Z5",
+        "state": "Delhi",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-BOTH",
+        "name": "Combined Legacy Head",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 1800,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "inter",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 1800,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "OVERSEAS treatment -> 0/0/0",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "",
+        "state": "",
+        "gstTreatment": "OVERSEAS"
+      },
+      "expenseType": {
+        "id": "ET-FRT",
+        "name": "Freight & Transport - Import SEA",
+        "defaultCgstRateBp": 0,
+        "defaultSgstRateBp": 0,
+        "defaultIgstRateBp": 1800,
+        "defaultTdsRateBp": 0
+      },
+      "expected": {
+        "supplyType": "overseas",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 0,
+        "tdsBp": 0
+      }
+    },
+    {
+      "name": "RCM treatment -> 0/0/0",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "33ANGPK4730Q1ZP",
+        "state": "Tamil Nadu",
+        "gstTreatment": "RCM"
+      },
+      "expenseType": {
+        "id": "ET-GTA",
+        "name": "Transport Charges",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "rcm",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "UNREGISTERED treatment -> 0/0/0",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "",
+        "state": "Tamil Nadu",
+        "gstTreatment": "UNREGISTERED"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "exempt",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "EXEMPT treatment -> 0/0/0",
+      "company": {
+        "gstin": "33AAACI1234F1Z9",
+        "state": "Tamil Nadu"
+      },
+      "provider": {
+        "gstin": "33ANGPK4730Q1ZP",
+        "state": "Tamil Nadu",
+        "gstTreatment": "EXEMPT"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "exempt",
+        "cgstBp": 0,
+        "sgstBp": 0,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    },
+    {
+      "name": "missing company and provider GSTIN/state -> unknown preserves defaults",
+      "company": {
+        "gstin": "",
+        "state": ""
+      },
+      "provider": {
+        "gstin": "",
+        "state": "",
+        "gstTreatment": "AUTO"
+      },
+      "expenseType": {
+        "id": "ET-CLR",
+        "name": "Clearing & Forwarding",
+        "defaultCgstRateBp": 900,
+        "defaultSgstRateBp": 900,
+        "defaultIgstRateBp": 0,
+        "defaultTdsRateBp": 200
+      },
+      "expected": {
+        "supplyType": "unknown",
+        "cgstBp": 900,
+        "sgstBp": 900,
+        "igstBp": 0,
+        "tdsBp": 200
+      }
+    }
+  ]
+}

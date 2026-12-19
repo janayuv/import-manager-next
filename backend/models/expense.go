@@ -6,6 +6,7 @@ type ServiceProvider struct {
 	Name          string `json:"name"`
 	GSTIN         string `json:"gstin"`
 	State         string `json:"state"`
+	GSTTreatment  string `json:"gstTreatment"`
 	ContactPerson string `json:"contactPerson"`
 	ContactEmail  string `json:"contactEmail"`
 	ContactPhone  string `json:"contactPhone"`
@@ -17,9 +18,32 @@ type ServiceProviderInput struct {
 	Name          string `json:"name"`
 	GSTIN         string `json:"gstin"`
 	State         string `json:"state"`
+	GSTTreatment  string `json:"gstTreatment"`
 	ContactPerson string `json:"contactPerson"`
 	ContactEmail  string `json:"contactEmail"`
 	ContactPhone  string `json:"contactPhone"`
+}
+
+// ResolvedTaxRates holds GST/TDS basis-point rates and supply type resolved for one expense type.
+type ResolvedTaxRates struct {
+	ExpenseTypeID string `json:"expenseTypeId"`
+	CGSTRateBP    int64  `json:"cgstRateBp"`
+	SGSTRateBP    int64  `json:"sgstRateBp"`
+	IGSTRateBP    int64  `json:"igstRateBp"`
+	TDSRateBP     int64  `json:"tdsRateBp"`
+	SupplyType    string `json:"supplyType"`
+}
+
+// ExpenseTaxResolution holds company + provider GST context and resolved per-expense-type rates.
+type ExpenseTaxResolution struct {
+	ServiceProviderID string                      `json:"serviceProviderId"`
+	GSTTreatment      string                      `json:"gstTreatment"`
+	SupplyType        string                      `json:"supplyType"`
+	CompanyGSTIN      string                      `json:"companyGstin"`
+	CompanyState      string                      `json:"companyState"`
+	ProviderGSTIN     string                      `json:"providerGstin"`
+	ProviderState     string                      `json:"providerState"`
+	Rates             map[string]ResolvedTaxRates `json:"rates"`
 }
 
 // ExpenseType mirrors a row in expense_types with integer basis point defaults.

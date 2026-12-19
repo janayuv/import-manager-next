@@ -19,9 +19,85 @@ export function roundNearestRupee(paise: number): number {
   return sign * Math.floor((val + 50) / 100) * 100;
 }
 
+export type SupplyType = 'intra' | 'inter' | 'unknown' | 'exempt' | 'overseas' | 'rcm';
+
+export const GST_STATE_CODES: Record<string, string> = {
+  '01': 'Jammu & Kashmir',
+  '02': 'Himachal Pradesh',
+  '03': 'Punjab',
+  '04': 'Chandigarh',
+  '05': 'Uttarakhand',
+  '06': 'Haryana',
+  '07': 'Delhi',
+  '08': 'Rajasthan',
+  '09': 'Uttar Pradesh',
+  '10': 'Bihar',
+  '11': 'Sikkim',
+  '12': 'Arunachal Pradesh',
+  '13': 'Nagaland',
+  '14': 'Manipur',
+  '15': 'Mizoram',
+  '16': 'Tripura',
+  '17': 'Meghalaya',
+  '18': 'Assam',
+  '19': 'West Bengal',
+  '20': 'Jharkhand',
+  '21': 'Odisha',
+  '22': 'Chhattisgarh',
+  '23': 'Madhya Pradesh',
+  '24': 'Gujarat',
+  '25': 'Daman & Diu',
+  '26': 'Dadra & Nagar Haveli and Daman & Diu',
+  '27': 'Maharashtra',
+  '28': 'Andhra Pradesh',
+  '29': 'Karnataka',
+  '30': 'Goa',
+  '31': 'Lakshadweep',
+  '32': 'Kerala',
+  '33': 'Tamil Nadu',
+  '34': 'Puducherry',
+  '35': 'Andaman & Nicobar Islands',
+  '36': 'Telangana',
+  '37': 'Andhra Pradesh',
+  '38': 'Ladakh',
+  '97': 'Other Territory',
+  '99': 'Centre Jurisdiction',
+};
+
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const GSTIN_CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
 export function extractStateCodeFromGstin(gstin?: string): string {
   const clean = (gstin || '').trim().toUpperCase();
-  return /^[0-9]{2}/.test(clean) ? clean.slice(0, 2) : '';
+  if (clean.length < 2) return '';
+  const code = clean.slice(0, 2);
+  return GST_STATE_CODES[code] ? code : '';
+}
+
+export function stateFromGstin(gstin?: string): string {
+  const code = extractStateCodeFromGstin(gstin);
+  return code ? (GST_STATE_CODES[code] ?? '') : '';
+}
+
+export function validateGstinCheckDigit(gstin: string): boolean {
+  const clean = (gstin || '').trim().toUpperCase();
+  if (!GSTIN_REGEX.test(clean)) return false;
+  if (!GST_STATE_CODES[clean.slice(0, 2)]) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const code = GSTIN_CHARSET.indexOf(clean[i]!);
+    if (code < 0) return false;
+    const factor = i % 2 === 0 ? 1 : 2;
+    const prod = code * factor;
+    sum += Math.floor(prod / 36) + (prod % 36);
+  }
+  const expected = GSTIN_CHARSET[(36 - (sum % 36)) % 36];
+  return clean[14] === expected;
+}
+
+export function normalizeStateName(state?: string): string {
+  return (state || '').replace(/\s+/g, '').toLowerCase();
 }
 
 export function detectSupplyType(
@@ -35,35 +111,78 @@ export function detectSupplyType(
   if (compCode && provCode) {
     return compCode === provCode ? 'intra' : 'inter';
   }
-  const compState = (companyState || '').trim().toLowerCase();
-  const provState = (providerState || '').trim().toLowerCase();
+  const compResolvedState = (companyState || '').trim() || stateFromGstin(companyGstin);
+  const provResolvedState = (providerState || '').trim() || stateFromGstin(providerGstin);
+  const compState = normalizeStateName(compResolvedState);
+  const provState = normalizeStateName(provResolvedState);
   if (compState && provState) {
     return compState === provState ? 'intra' : 'inter';
   }
   return 'unknown';
 }
 
+export function resolveSupplyType(
+  companyGstin?: string,
+  companyState?: string,
+  providerGstin?: string,
+  providerState?: string,
+  gstTreatment?: string,
+): SupplyType {
+  const treatment = (gstTreatment || '').trim().toUpperCase();
+  if (treatment === 'UNREGISTERED' || treatment === 'EXEMPT') return 'exempt';
+  if (treatment === 'OVERSEAS') return 'overseas';
+  if (treatment === 'RCM') return 'rcm';
+  return detectSupplyType(companyGstin, companyState, providerGstin, providerState);
+}
+
 export function adaptExpenseTypeRatesForSupply(
   et: ExpenseType,
-  supplyType: 'intra' | 'inter' | 'unknown',
+  supplyType: SupplyType,
 ): { cgstBp: number; sgstBp: number; igstBp: number; tdsBp: number } {
-  let cgstBp = et.defaultCgstRateBp || 0;
-  let sgstBp = et.defaultSgstRateBp || 0;
-  let igstBp = et.defaultIgstRateBp || 0;
+  const cgstDefault = et.defaultCgstRateBp || 0;
+  const sgstDefault = et.defaultSgstRateBp || 0;
+  const igstDefault = et.defaultIgstRateBp || 0;
   const tdsBp = et.defaultTdsRateBp || 0;
 
-  if (supplyType === 'inter' && (cgstBp > 0 || sgstBp > 0) && igstBp === 0) {
-    igstBp = cgstBp + sgstBp;
-    cgstBp = 0;
-    sgstBp = 0;
-  } else if (supplyType === 'intra' && igstBp > 0 && cgstBp === 0 && sgstBp === 0) {
-    const half = Math.floor(igstBp / 2);
-    cgstBp = half;
-    sgstBp = igstBp - half;
-    igstBp = 0;
+  if (supplyType === 'exempt' || supplyType === 'overseas' || supplyType === 'rcm') {
+    return { cgstBp: 0, sgstBp: 0, igstBp: 0, tdsBp };
   }
 
-  return { cgstBp, sgstBp, igstBp, tdsBp };
+  const total = Math.max(cgstDefault + sgstDefault, igstDefault);
+  if (supplyType === 'inter') {
+    return { cgstBp: 0, sgstBp: 0, igstBp: total, tdsBp };
+  }
+  if (supplyType === 'intra') {
+    if (cgstDefault > 0 && cgstDefault === sgstDefault && igstDefault === 0) {
+      return { cgstBp: cgstDefault, sgstBp: sgstDefault, igstBp: 0, tdsBp };
+    }
+    const half = Math.floor(total / 2);
+    return { cgstBp: half, sgstBp: total - half, igstBp: 0, tdsBp };
+  }
+
+  return { cgstBp: cgstDefault, sgstBp: sgstDefault, igstBp: igstDefault, tdsBp };
+}
+
+export function resolveProviderTaxRates(
+  et: ExpenseType,
+  provider?: { gstin?: string; state?: string; gstTreatment?: string } | null,
+  company?: { gstin?: string; state?: string } | null,
+): {
+  cgstBp: number;
+  sgstBp: number;
+  igstBp: number;
+  tdsBp: number;
+  supplyType: SupplyType;
+} {
+  const supplyType = resolveSupplyType(
+    company?.gstin,
+    company?.state,
+    provider?.gstin,
+    provider?.state,
+    provider?.gstTreatment,
+  );
+  const adapted = adaptExpenseTypeRatesForSupply(et, supplyType);
+  return { ...adapted, supplyType };
 }
 
 export function validateLineTaxRules(line: ExpenseLineInput): string | null {

@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import gstFixture from '../../../testdata/gst_resolution_cases.json';
 import {
   adaptExpenseTypeRatesForSupply,
   calcLinePaiseLocal,
   calculateInvoiceLocal,
   detectSupplyType,
   parsePastedExpenseLines,
+  resolveProviderTaxRates,
   roundNearestRupee,
+  stateFromGstin,
+  validateGstinCheckDigit,
   validateLineTaxRules,
 } from '@/lib/expense-calculator';
 import type { ExpenseType } from '@/services/expense-service';
@@ -140,5 +144,38 @@ describe('expense-calculator', () => {
     });
     expect(line.totalPaise).toBe(5180000);
     expect(line.netPaise).toBe(5080000);
+  });
+
+  it('validates GSTIN check digits and state prefixes from shared fixture', () => {
+    for (const tc of gstFixture.gstinValidationCases) {
+      expect(validateGstinCheckDigit(tc.gstin), tc.name).toBe(tc.valid);
+      expect(stateFromGstin(tc.gstin), tc.name).toBe(tc.expectedState);
+    }
+  });
+
+  it('resolves provider tax rates and supply types from shared fixture', () => {
+    for (const tc of gstFixture.taxResolutionCases) {
+      const et: ExpenseType = {
+        ...tc.expenseType,
+        isActive: true,
+        createdAt: '',
+      };
+      const got = resolveProviderTaxRates(
+        et,
+        {
+          id: 'SP-FIX',
+          name: 'Fixture Provider',
+          gstin: tc.provider.gstin,
+          state: tc.provider.state,
+          gstTreatment: tc.provider.gstTreatment,
+          contactPerson: '',
+          contactEmail: '',
+          contactPhone: '',
+          createdAt: '',
+        } as Parameters<typeof resolveProviderTaxRates>[1],
+        tc.company,
+      );
+      expect(got, tc.name).toEqual(tc.expected);
+    }
   });
 });

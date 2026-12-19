@@ -182,7 +182,7 @@ func TestExpensesIdempotencyOptimisticLockReportsAndLandedCost(t *testing.T) {
 	// 2. Service Provider & Expense Types
 	sp, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "DHL Express India",
-		GSTIN: "29AAACD1234F1Z5",
+		GSTIN: "29AAACD1234F1Z3",
 		State: "Karnataka",
 	})
 	if err != nil {
@@ -401,7 +401,7 @@ func TestManualGSTCalculationAndPersistence(t *testing.T) {
 
 	sp, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Express Clearing Ltd",
-		GSTIN: "33AABCE1234F1Z5",
+		GSTIN: "33AABCE1234F1ZC",
 		State: "Tamil Nadu",
 	})
 	if err != nil {
@@ -524,7 +524,7 @@ func TestRecreateSoftDeletedExpenseInvoiceAndRoundOff(t *testing.T) {
 
 	sp, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "MANTHRA SHIPPING",
-		GSTIN: "33AABCM3770F1Z1",
+		GSTIN: "33AABCM3770F1ZR",
 		State: "Tamil Nadu",
 	})
 	if err != nil {
@@ -836,7 +836,7 @@ func TestClearingAgentReimbursementAndReports(t *testing.T) {
 	// 1. Create Service Provider (Shipping Line)
 	liner, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Maersk Line India",
-		GSTIN: "27AABCM1234F1Z1",
+		GSTIN: "27AABCM1234F1ZX",
 		State: "Maharashtra",
 	})
 	if err != nil {
@@ -846,7 +846,7 @@ func TestClearingAgentReimbursementAndReports(t *testing.T) {
 	// 2. Create Service Provider (Clearing Agent / CHA)
 	cha, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Express Clearing & Forwarding Ltd",
-		GSTIN: "27AABCE9876F1Z2",
+		GSTIN: "27AABCE9876F1Z9",
 		State: "Maharashtra",
 	})
 	if err != nil {
@@ -1030,7 +1030,7 @@ func TestExpenseSecurityAndIntegrityHardening(t *testing.T) {
 
 	sp, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Valid Logistics",
-		GSTIN: "27AAACL1234F1Z5",
+		GSTIN: "27AAACL1234F1ZZ",
 		State: "Maharashtra",
 	})
 	if err != nil {
@@ -1210,7 +1210,7 @@ func TestCreateExpenseInvoicesBatchAtomicAndSharedCHA(t *testing.T) {
 	}
 	cfs, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Chennai CFS",
-		GSTIN: "33AAACC1234F1Z5",
+		GSTIN: "33AAACC1234F1ZF",
 		State: "Tamil Nadu",
 	})
 	if err != nil {
@@ -1218,7 +1218,7 @@ func TestCreateExpenseInvoicesBatchAtomicAndSharedCHA(t *testing.T) {
 	}
 	cha, err := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Apex CHA Services",
-		GSTIN: "33AAACA1234F1Z5",
+		GSTIN: "33AAACA1234F1ZH",
 		State: "Tamil Nadu",
 	})
 	if err != nil {
