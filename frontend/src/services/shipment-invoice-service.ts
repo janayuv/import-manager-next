@@ -56,6 +56,69 @@ const ShipmentBindings = wrapServiceBindings(RawShipmentBindings);
 const InvoiceBindings = wrapServiceBindings(RawInvoiceBindings);
 const WizardBindings = wrapServiceBindings(RawWizardBindings);
 
+export interface FreezeConfirmationErrorPayload {
+  code: 'CONFIRMATION_REQUIRED';
+  message: string;
+  shipmentId: string;
+  missingRequiredExpenses: string[];
+  criteriaWarnings: string[];
+}
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+/**
+ * Extracts structured confirmation details when `shipment.Service.Freeze` or
+ * `FreezeWithConfirmation` fails with `*shipment.ErrConfirmationRequired`.
+ */
+export function parseFreezeConfirmationError(err: unknown): FreezeConfirmationErrorPayload | null {
+  if (!err || typeof err !== 'object') {
+    return null;
+  }
+
+  let candidate: unknown = (err as { cause?: unknown }).cause;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      candidate = null;
+    }
+  }
+
+  if (!candidate || typeof candidate !== 'object') {
+    const direct = err as Record<string, unknown>;
+    if (direct.code === 'CONFIRMATION_REQUIRED') {
+      candidate = direct;
+    } else {
+      return null;
+    }
+  }
+
+  const record = candidate as Record<string, unknown>;
+  if (record.code !== 'CONFIRMATION_REQUIRED') {
+    return null;
+  }
+
+  const message =
+    typeof record.message === 'string' && record.message.length > 0
+      ? record.message
+      : err instanceof Error
+        ? err.message
+        : '';
+
+  return {
+    code: 'CONFIRMATION_REQUIRED',
+    message,
+    shipmentId: typeof record.shipmentId === 'string' ? record.shipmentId : '',
+    missingRequiredExpenses: toStringArray(record.missingRequiredExpenses),
+    criteriaWarnings: toStringArray(record.criteriaWarnings),
+  };
+}
+
 export const shipmentService = {
   list(req: ShipmentPageRequest): Promise<ShipmentPage> {
     return ShipmentBindings.List(req);
@@ -77,6 +140,13 @@ export const shipmentService = {
   },
   freeze(id: string): Promise<Shipment> {
     return ShipmentBindings.Freeze(id);
+  },
+  freezeWithConfirmation(
+    id: string,
+    confirmIncomplete: boolean,
+    reason: string,
+  ): Promise<Shipment> {
+    return ShipmentBindings.FreezeWithConfirmation(id, confirmIncomplete, reason);
   },
   unfreeze(id: string): Promise<Shipment> {
     return ShipmentBindings.Unfreeze(id);

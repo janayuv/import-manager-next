@@ -41,6 +41,7 @@ export function ManageServiceProvidersDialog({
   const [name, setName] = React.useState('');
   const [gstin, setGstin] = React.useState('');
   const [state, setState] = React.useState('');
+  const [gstTreatment, setGstTreatment] = React.useState('AUTO');
   const [contactPerson, setContactPerson] = React.useState('');
   const [contactEmail, setContactEmail] = React.useState('');
   const [contactPhone, setContactPhone] = React.useState('');
@@ -52,6 +53,7 @@ export function ManageServiceProvidersDialog({
     setName('');
     setGstin('');
     setState('');
+    setGstTreatment('AUTO');
     setContactPerson('');
     setContactEmail('');
     setContactPhone('');
@@ -69,6 +71,7 @@ export function ManageServiceProvidersDialog({
     setName(p.name);
     setGstin(p.gstin || '');
     setState(p.state || '');
+    setGstTreatment(p.gstTreatment || 'AUTO');
     setContactPerson(p.contactPerson || '');
     setContactEmail(p.contactEmail || '');
     setContactPhone(p.contactPhone || '');
@@ -90,6 +93,7 @@ export function ManageServiceProvidersDialog({
       name: trimmedName,
       gstin: gstin.trim().toUpperCase(),
       state: state.trim(),
+      gstTreatment,
       contactPerson: contactPerson.trim(),
       contactEmail: contactEmail.trim(),
       contactPhone: contactPhone.trim(),

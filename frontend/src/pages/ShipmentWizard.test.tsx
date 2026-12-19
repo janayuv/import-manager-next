@@ -355,6 +355,8 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       blockedItems: [],
       excludedInformational: ['SUPPLIER_PAYMENT'],
       supplierPaymentStatus: 'PENDING',
+      missingRequiredExpenses: [],
+      expenseCriteriaWarnings: [],
     },
     ...overrides,
   };
@@ -1073,6 +1075,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         name: 'Prime CHA Services',
         gstin: '',
         state: '',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1172,6 +1175,8 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         ],
         excludedInformational: ['SUPPLIER_PAYMENT'],
         supplierPaymentStatus: 'PENDING',
+        missingRequiredExpenses: [],
+        expenseCriteriaWarnings: [],
       },
     });
     const frozenState = buildWizardStateSHP001({

@@ -198,6 +198,7 @@ export function ExpensesPage() {
     name: '',
     gstin: '',
     state: '',
+    gstTreatment: 'AUTO',
     contactPerson: '',
     contactEmail: '',
     contactPhone: '',

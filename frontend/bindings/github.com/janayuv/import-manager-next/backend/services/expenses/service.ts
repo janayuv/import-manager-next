@@ -19,12 +19,30 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 import * as models$0 from "../../models/models.js";
 
 /**
+ * BuildChecklists evaluates expense checklists for a slice of shipments in a constant 3 SQL queries (per chunk of 500 IDs).
+ */
+export function BuildChecklists(shipments: models$0.Shipment[]): $CancellablePromise<{ [_ in string]?: models$0.ShipmentExpenseChecklist }> {
+    return $Call.ByID(2348365616, shipments).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * CreateExpenseConditionRule creates and audits a new expense condition rule.
+ */
+export function CreateExpenseConditionRule($in: models$0.ExpenseConditionRuleInput): $CancellablePromise<models$0.ExpenseConditionRule> {
+    return $Call.ByID(3020279220, $in).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
+/**
  * CreateExpenseInvoice atomically stores a multi-line expense invoice with idempotency protection
  * and exact integer paise math.
  */
 export function CreateExpenseInvoice(req: models$0.ExpenseInvoiceRequest): $CancellablePromise<models$0.ExpenseInvoice> {
     return $Call.ByID(830940052, req).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType3($result);
     });
 }
 
@@ -34,24 +52,31 @@ export function CreateExpenseInvoice(req: models$0.ExpenseInvoiceRequest): $Canc
  */
 export function CreateExpenseInvoicesBatch(reqs: models$0.ExpenseInvoiceRequest[]): $CancellablePromise<models$0.ExpenseInvoice[]> {
     return $Call.ByID(1857156539, reqs).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType4($result);
     });
 }
 
 export function CreateExpenseType($in: models$0.ExpenseTypeInput): $CancellablePromise<models$0.ExpenseType> {
     return $Call.ByID(4205490281, $in).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType5($result);
     });
 }
 
 export function CreateServiceProvider($in: models$0.ServiceProviderInput): $CancellablePromise<models$0.ServiceProvider> {
     return $Call.ByID(3714030323, $in).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType6($result);
     });
 }
 
 export function DeleteAttachment(id: string): $CancellablePromise<void> {
     return $Call.ByID(2686290077, id);
+}
+
+/**
+ * DeleteExpenseConditionRule soft-deletes an expense condition rule.
+ */
+export function DeleteExpenseConditionRule(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2271656935, id);
 }
 
 /**
@@ -81,6 +106,15 @@ export function DownloadBulkTemplateCSV(): $CancellablePromise<string> {
  */
 export function GetExpenseInvoice(id: string): $CancellablePromise<models$0.ExpenseInvoice> {
     return $Call.ByID(654379518, id).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * GetShipmentExpenseChecklist computes the expected-vs-recorded/waived checklist for a single shipment.
+ */
+export function GetShipmentExpenseChecklist(shipmentID: string): $CancellablePromise<models$0.ShipmentExpenseChecklist> {
+    return $Call.ByID(3287666915, shipmentID).then(($result: any) => {
         return $$createType0($result);
     });
 }
@@ -92,7 +126,7 @@ export function GetExpenseInvoice(id: string): $CancellablePromise<models$0.Expe
  */
 export function ImportBulkCSV(shipmentID: string, content: string): $CancellablePromise<models$0.CSVImportResult> {
     return $Call.ByID(3442021006, shipmentID, content).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType7($result);
     });
 }
 
@@ -101,7 +135,7 @@ export function ImportBulkCSV(shipmentID: string, content: string): $Cancellable
  */
 export function ListAllocationHistory(filter: models$0.AllocationLedgerFilter): $CancellablePromise<models$0.ExpenseAllocationRecord[]> {
     return $Call.ByID(875098951, filter).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType9($result);
     });
 }
 
@@ -110,13 +144,31 @@ export function ListAllocationHistory(filter: models$0.AllocationLedgerFilter): 
  */
 export function ListAllocationRuns(shipmentID: string): $CancellablePromise<models$0.AllocationRunSummary[]> {
     return $Call.ByID(2412182723, shipmentID).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType11($result);
     });
 }
 
 export function ListAttachments(expenseID: string): $CancellablePromise<models$0.ExpenseAttachment[]> {
     return $Call.ByID(1036720111, expenseID).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType13($result);
+    });
+}
+
+/**
+ * ListExpenseCheckExemptIncoterms returns the configured no-expense incoterms in sorted uppercase order.
+ */
+export function ListExpenseCheckExemptIncoterms(): $CancellablePromise<string[]> {
+    return $Call.ByID(3418962840).then(($result: any) => {
+        return $$createType14($result);
+    });
+}
+
+/**
+ * ListExpenseConditionRules returns all non-deleted expense condition rules ordered by category, sortOrder, and type name.
+ */
+export function ListExpenseConditionRules(): $CancellablePromise<models$0.ExpenseConditionRule[]> {
+    return $Call.ByID(3921612573).then(($result: any) => {
+        return $$createType15($result);
     });
 }
 
@@ -125,19 +177,19 @@ export function ListAttachments(expenseID: string): $CancellablePromise<models$0
  */
 export function ListExpenseInvoices(shipmentID: string, search: string): $CancellablePromise<models$0.ExpenseInvoice[]> {
     return $Call.ByID(1183794221, shipmentID, search).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType4($result);
     });
 }
 
 export function ListExpenseTypes(activeOnly: boolean): $CancellablePromise<models$0.ExpenseType[]> {
     return $Call.ByID(1952789366, activeOnly).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType16($result);
     });
 }
 
 export function ListServiceProviders(search: string): $CancellablePromise<models$0.ServiceProvider[]> {
     return $Call.ByID(3271429608, search).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType17($result);
     });
 }
 
@@ -146,7 +198,7 @@ export function ListServiceProviders(search: string): $CancellablePromise<models
  */
 export function MergeDuplicateLinesAction(lines: models$0.ExpenseLineInput[]): $CancellablePromise<models$0.ExpenseLineInput[]> {
     return $Call.ByID(3141137979, lines).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType19($result);
     });
 }
 
@@ -155,7 +207,25 @@ export function MergeDuplicateLinesAction(lines: models$0.ExpenseLineInput[]): $
  */
 export function PreviewCalculation(lines: models$0.ExpenseLineInput[]): $CancellablePromise<models$0.ExpenseInvoiceCalculation> {
     return $Call.ByID(1078626566, lines).then(($result: any) => {
-        return $$createType15($result);
+        return $$createType20($result);
+    });
+}
+
+/**
+ * PreviewExpenseConditions evaluates active rules and exempt incoterms for a hypothetical cargo category and incoterm.
+ */
+export function PreviewExpenseConditions(cargoCategory: string, incoterm: string): $CancellablePromise<models$0.ShipmentExpenseChecklist> {
+    return $Call.ByID(1805345337, cargoCategory, incoterm).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * PreviewStandardExpenseConditionRules returns which standard rules would be created, skipped, or lack matching expense types.
+ */
+export function PreviewStandardExpenseConditionRules(): $CancellablePromise<models$0.StandardRulesPreview> {
+    return $Call.ByID(671822772).then(($result: any) => {
+        return $$createType21($result);
     });
 }
 
@@ -168,10 +238,55 @@ export function RecordExpenseAllocation(shipmentID: string, reason: string): $Ca
 }
 
 /**
+ * ResolveExpenseTaxDefaults is the canonical GST resolver RPC for the UI and expense entry flows.
+ */
+export function ResolveExpenseTaxDefaults(serviceProviderID: string, expenseTypeIDs: string[]): $CancellablePromise<models$0.ExpenseTaxResolution> {
+    return $Call.ByID(2789744530, serviceProviderID, expenseTypeIDs).then(($result: any) => {
+        return $$createType22($result);
+    });
+}
+
+/**
+ * SeedStandardExpenseConditionRules inserts missing standard rules linked to existing expense_types without creating new expense types.
+ */
+export function SeedStandardExpenseConditionRules(): $CancellablePromise<models$0.StandardRulesSeedResult> {
+    return $Call.ByID(4036729761).then(($result: any) => {
+        return $$createType23($result);
+    });
+}
+
+/**
  * SetDB rebinds the service to an active database handle.
  */
 export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
     return $Call.ByID(1657685959, db);
+}
+
+/**
+ * SetExpenseCheckExemptIncoterms replaces the configured no-expense incoterms list atomically.
+ */
+export function SetExpenseCheckExemptIncoterms(incoterms: string[]): $CancellablePromise<string[]> {
+    return $Call.ByID(466408018, incoterms).then(($result: any) => {
+        return $$createType14($result);
+    });
+}
+
+/**
+ * UnwaiveShipmentExpense removes an active expense waiver for a mutable shipment.
+ */
+export function UnwaiveShipmentExpense(shipmentID: string, expenseTypeID: string): $CancellablePromise<models$0.ShipmentExpenseChecklist> {
+    return $Call.ByID(1741150876, shipmentID, expenseTypeID).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * UpdateExpenseConditionRule updates and audits an existing expense condition rule.
+ */
+export function UpdateExpenseConditionRule(id: string, $in: models$0.ExpenseConditionRuleInput): $CancellablePromise<models$0.ExpenseConditionRule> {
+    return $Call.ByID(1277129185, id, $in).then(($result: any) => {
+        return $$createType2($result);
+    });
 }
 
 /**
@@ -180,42 +295,59 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
  */
 export function UpdateExpenseInvoice(req: models$0.ExpenseInvoiceRequest): $CancellablePromise<models$0.ExpenseInvoice> {
     return $Call.ByID(4251647945, req).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType3($result);
     });
 }
 
 export function UpdateExpenseType(id: string, $in: models$0.ExpenseTypeInput): $CancellablePromise<models$0.ExpenseType> {
     return $Call.ByID(3705428586, id, $in).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType5($result);
     });
 }
 
 export function UpdateServiceProvider(id: string, $in: models$0.ServiceProviderInput): $CancellablePromise<models$0.ServiceProvider> {
     return $Call.ByID(1721861328, id, $in).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType6($result);
     });
 }
 
 export function UploadAttachment(expenseID: string, fileName: string, fileType: string, base64Data: string): $CancellablePromise<models$0.ExpenseAttachment> {
     return $Call.ByID(3791724115, expenseID, fileName, fileType, base64Data).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType12($result);
+    });
+}
+
+/**
+ * WaiveShipmentExpense marks a shipment's expected expense type as waived with a mandatory reason.
+ */
+export function WaiveShipmentExpense(shipmentID: string, expenseTypeID: string, reason: string): $CancellablePromise<models$0.ShipmentExpenseChecklist> {
+    return $Call.ByID(4016740187, shipmentID, expenseTypeID, reason).then(($result: any) => {
+        return $$createType0($result);
     });
 }
 
 // Private type creation functions
-const $$createType0 = models$0.ExpenseInvoice.createFrom;
-const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = models$0.ExpenseType.createFrom;
-const $$createType3 = models$0.ServiceProvider.createFrom;
-const $$createType4 = models$0.CSVImportResult.createFrom;
-const $$createType5 = models$0.ExpenseAllocationRecord.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = models$0.AllocationRunSummary.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = models$0.ExpenseAttachment.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = $Create.Array($$createType2);
-const $$createType12 = $Create.Array($$createType3);
-const $$createType13 = models$0.ExpenseLineInput.createFrom;
-const $$createType14 = $Create.Array($$createType13);
-const $$createType15 = models$0.ExpenseInvoiceCalculation.createFrom;
+const $$createType0 = models$0.ShipmentExpenseChecklist.createFrom;
+const $$createType1 = $Create.Map($Create.Any, $$createType0);
+const $$createType2 = models$0.ExpenseConditionRule.createFrom;
+const $$createType3 = models$0.ExpenseInvoice.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = models$0.ExpenseType.createFrom;
+const $$createType6 = models$0.ServiceProvider.createFrom;
+const $$createType7 = models$0.CSVImportResult.createFrom;
+const $$createType8 = models$0.ExpenseAllocationRecord.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = models$0.AllocationRunSummary.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = models$0.ExpenseAttachment.createFrom;
+const $$createType13 = $Create.Array($$createType12);
+const $$createType14 = $Create.Array($Create.Any);
+const $$createType15 = $Create.Array($$createType2);
+const $$createType16 = $Create.Array($$createType5);
+const $$createType17 = $Create.Array($$createType6);
+const $$createType18 = models$0.ExpenseLineInput.createFrom;
+const $$createType19 = $Create.Array($$createType18);
+const $$createType20 = models$0.ExpenseInvoiceCalculation.createFrom;
+const $$createType21 = models$0.StandardRulesPreview.createFrom;
+const $$createType22 = models$0.ExpenseTaxResolution.createFrom;
+const $$createType23 = models$0.StandardRulesSeedResult.createFrom;

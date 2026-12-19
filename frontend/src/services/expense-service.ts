@@ -8,6 +8,8 @@ import type {
   CSVImportResult,
   ExpenseAttachment,
   ExpenseAllocationRecord,
+  ExpenseConditionRule,
+  ExpenseConditionRuleInput,
   ExpenseInvoice,
   ExpenseInvoiceCalculation,
   ExpenseInvoiceRequest,
@@ -15,6 +17,7 @@ import type {
   ExpenseLineInput,
   ExpenseReportFilter,
   ExpenseReportResult,
+  ExpenseTaxResolution,
   ExpenseType,
   ExpenseTypeInput,
   LandedCostFilter,
@@ -28,8 +31,14 @@ import type {
   PartPeriodSummary,
   PartShipmentRow,
   PartTrendPoint,
+  ResolvedTaxRates,
   ServiceProvider,
   ServiceProviderInput,
+  ShipmentExpenseChecklist,
+  ShipmentExpenseChecklistItem,
+  StandardRulePreviewItem,
+  StandardRulesPreview,
+  StandardRulesSeedResult,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -38,6 +47,8 @@ export type {
   CSVImportResult,
   ExpenseAttachment,
   ExpenseAllocationRecord,
+  ExpenseConditionRule,
+  ExpenseConditionRuleInput,
   ExpenseInvoice,
   ExpenseInvoiceCalculation,
   ExpenseInvoiceRequest,
@@ -45,6 +56,7 @@ export type {
   ExpenseLineInput,
   ExpenseReportFilter,
   ExpenseReportResult,
+  ExpenseTaxResolution,
   ExpenseType,
   ExpenseTypeInput,
   LandedCostFilter,
@@ -58,8 +70,14 @@ export type {
   PartPeriodSummary,
   PartShipmentRow,
   PartTrendPoint,
+  ResolvedTaxRates,
   ServiceProvider,
   ServiceProviderInput,
+  ShipmentExpenseChecklist,
+  ShipmentExpenseChecklistItem,
+  StandardRulePreviewItem,
+  StandardRulesPreview,
+  StandardRulesSeedResult,
 };
 
 const ExpensesBindings = wrapServiceBindings(RawExpensesBindings);
@@ -154,6 +172,55 @@ export const expenseService = {
   },
   listAllocationHistory(filter: AllocationLedgerFilter = {}): Promise<ExpenseAllocationRecord[]> {
     return ExpensesBindings.ListAllocationHistory(filter).then((r) => r ?? []);
+  },
+
+  listExpenseConditionRules(): Promise<ExpenseConditionRule[]> {
+    return ExpensesBindings.ListExpenseConditionRules().then((r) => r ?? []);
+  },
+  createExpenseConditionRule(input: ExpenseConditionRuleInput): Promise<ExpenseConditionRule> {
+    return ExpensesBindings.CreateExpenseConditionRule(input);
+  },
+  updateExpenseConditionRule(id: string, input: ExpenseConditionRuleInput): Promise<ExpenseConditionRule> {
+    return ExpensesBindings.UpdateExpenseConditionRule(id, input);
+  },
+  deleteExpenseConditionRule(id: string): Promise<void> {
+    return ExpensesBindings.DeleteExpenseConditionRule(id);
+  },
+
+  listExpenseCheckExemptIncoterms(): Promise<string[]> {
+    return ExpensesBindings.ListExpenseCheckExemptIncoterms().then((r) => r ?? []);
+  },
+  setExpenseCheckExemptIncoterms(incoterms: string[]): Promise<string[]> {
+    return ExpensesBindings.SetExpenseCheckExemptIncoterms(incoterms).then((r) => r ?? []);
+  },
+
+  previewStandardExpenseConditionRules(): Promise<StandardRulesPreview> {
+    return ExpensesBindings.PreviewStandardExpenseConditionRules();
+  },
+  seedStandardExpenseConditionRules(): Promise<StandardRulesSeedResult> {
+    return ExpensesBindings.SeedStandardExpenseConditionRules();
+  },
+  previewExpenseConditions(cargoCategory: string, incoterm: string): Promise<ShipmentExpenseChecklist> {
+    return ExpensesBindings.PreviewExpenseConditions(cargoCategory, incoterm);
+  },
+  getShipmentExpenseChecklist(shipmentId: string): Promise<ShipmentExpenseChecklist> {
+    return ExpensesBindings.GetShipmentExpenseChecklist(shipmentId);
+  },
+  waiveShipmentExpense(
+    shipmentId: string,
+    expenseTypeId: string,
+    reason: string,
+  ): Promise<ShipmentExpenseChecklist> {
+    return ExpensesBindings.WaiveShipmentExpense(shipmentId, expenseTypeId, reason);
+  },
+  unwaiveShipmentExpense(shipmentId: string, expenseTypeId: string): Promise<ShipmentExpenseChecklist> {
+    return ExpensesBindings.UnwaiveShipmentExpense(shipmentId, expenseTypeId);
+  },
+  resolveExpenseTaxDefaults(
+    serviceProviderId: string,
+    expenseTypeIds: string[],
+  ): Promise<ExpenseTaxResolution> {
+    return ExpensesBindings.ResolveExpenseTaxDefaults(serviceProviderId, expenseTypeIds);
   },
 };
 

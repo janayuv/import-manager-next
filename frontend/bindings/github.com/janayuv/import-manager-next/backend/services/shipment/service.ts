@@ -17,6 +17,10 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 // @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * CheckDuplicate checks whether an active shipment already uses the supplierId and invoiceNumber.
  */
@@ -80,10 +84,20 @@ export function ExportTransitShipmentsCSV(filter: models$0.TransitShipmentFilter
 }
 
 /**
- * Freeze places a terminal commercial lock on a shipment.
+ * Freeze places a terminal commercial lock on a shipment when no confirmation warnings exist.
  */
 export function Freeze(id: string): $CancellablePromise<models$0.Shipment> {
     return $Call.ByID(4224212065, id).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * FreezeWithConfirmation places a terminal commercial lock on a shipment, returning *ErrConfirmationRequired
+ * when missing required expenses or incomplete criteria exist unless confirmIncomplete is true.
+ */
+export function FreezeWithConfirmation(id: string, confirmIncomplete: boolean, reason: string): $CancellablePromise<models$0.Shipment> {
+    return $Call.ByID(2190459460, id, confirmIncomplete, reason).then(($result: any) => {
         return $$createType0($result);
     });
 }
@@ -156,6 +170,13 @@ export function ListContainers(shipmentID: string): $CancellablePromise<models$0
  */
 export function ProcessContainerMovement(action: models$0.ContainerMovementAction): $CancellablePromise<void> {
     return $Call.ByID(1940042355, action);
+}
+
+/**
+ * SetChecklistProvider wires the optional expense checklist provider checked before freezing.
+ */
+export function SetChecklistProvider(provider: $models.ChecklistProvider): $CancellablePromise<void> {
+    return $Call.ByID(1541969827, provider);
 }
 
 /**
