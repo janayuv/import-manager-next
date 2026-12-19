@@ -1,5 +1,10 @@
+import * as React from 'react';
 import { History, Pencil, Plus, RefreshCw, Settings2, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  ServiceProviderGstFields,
+  validateServiceProviderTaxFields,
+} from '@/components/master/ManageServiceProvidersDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -101,6 +106,14 @@ export function ExpenseCatalogAndLedgerTabs({
   setEtForm,
   handleSaveType,
 }: ExpenseCatalogAndLedgerTabsProps) {
+  const [spShowValidation, setSpShowValidation] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!spOpen) {
+      setSpShowValidation(false);
+    }
+  }, [spOpen]);
+
   return (
     <>
       <TabsContent value="providers">
@@ -152,7 +165,16 @@ export function ExpenseCatalogAndLedgerTabs({
               <TableBody>
                 {providers.map((p) => (
                   <TableRow key={p.id}>
-                    <TableCell className="font-medium">{p.name}</TableCell>
+                    <TableCell className="font-medium">
+                      <div className="flex items-center gap-2">
+                        <span>{p.name}</span>
+                        {p.gstTreatment && p.gstTreatment !== 'AUTO' && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                            {p.gstTreatment}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell className="font-mono text-xs">{p.gstin || '—'}</TableCell>
                     <TableCell>{p.state || '—'}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">
@@ -441,7 +463,7 @@ export function ExpenseCatalogAndLedgerTabs({
 
       {/* Service Provider Dialog */}
       <Dialog open={spOpen} onOpenChange={setSpOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editingSp ? 'Edit Service Provider' : 'Add Service Provider'}</DialogTitle>
           </DialogHeader>
@@ -454,24 +476,22 @@ export function ExpenseCatalogAndLedgerTabs({
                 onChange={(e) => setSpForm({ ...spForm, name: e.target.value })}
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label htmlFor="spGstin">GSTIN</Label>
-                <Input
-                  id="spGstin"
-                  value={spForm.gstin}
-                  onChange={(e) => setSpForm({ ...spForm, gstin: e.target.value })}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="spState">State</Label>
-                <Input
-                  id="spState"
-                  value={spForm.state}
-                  onChange={(e) => setSpForm({ ...spForm, state: e.target.value })}
-                />
-              </div>
-            </div>
+            <ServiceProviderGstFields
+              idPrefix="sp"
+              gstTreatment={spForm.gstTreatment || 'AUTO'}
+              gstin={spForm.gstin || ''}
+              state={spForm.state || ''}
+              showBlankRequiredError={spShowValidation}
+              onChangeTreatment={(t) => setSpForm({ ...spForm, gstTreatment: t })}
+              onChangeGstin={(nextGstin, nextDerived) =>
+                setSpForm({
+                  ...spForm,
+                  gstin: nextGstin,
+                  state: nextGstin.trim() ? nextDerived : spForm.state,
+                })
+              }
+              onChangeState={(s) => setSpForm({ ...spForm, state: s })}
+            />
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label htmlFor="spEmail">Contact Email</Label>
@@ -493,7 +513,26 @@ export function ExpenseCatalogAndLedgerTabs({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setSpOpen(false)}>Cancel</Button>
-            <Button onClick={() => void handleSaveProvider()}>Save Provider</Button>
+            <Button
+              onClick={() => {
+                if (!spForm.name.trim()) {
+                  toast.error('Service provider name is required');
+                  return;
+                }
+                const { gstinError } = validateServiceProviderTaxFields(
+                  spForm.gstin || '',
+                  spForm.gstTreatment || 'AUTO',
+                );
+                if (gstinError) {
+                  setSpShowValidation(true);
+                  toast.error(gstinError);
+                  return;
+                }
+                void handleSaveProvider();
+              }}
+            >
+              Save Provider
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

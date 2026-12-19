@@ -17,10 +17,12 @@ import {
 import { toast } from 'sonner';
 import {
   analyzeDraftLines,
+  detectSupplyTypeTaxMismatches,
   draftLinesToInputs,
   ExpenseLinesGrid,
   makeEmptyDraftLine,
   makeLineKey,
+  reResolveAutoLines,
   type DraftLine,
 } from '@/components/expenses/ExpenseLinesGrid';
 import { Badge } from '@/components/ui/badge';
@@ -53,7 +55,12 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { calculateInvoiceLocal, MAX_ROUND_OFF_PAISE } from '@/lib/expense-calculator';
+import { useCompany } from '@/contexts/CompanyContext';
+import {
+  calculateInvoiceLocal,
+  MAX_ROUND_OFF_PAISE,
+  resolveSupplyType,
+} from '@/lib/expense-calculator';
 import { cn } from '@/lib/utils';
 import {
   expenseService,
@@ -567,10 +574,12 @@ export function StepExpensesPanel({
   canWrite,
   onRefreshState,
 }: StepExpensesPanelProps) {
+  const { currentCompany } = useCompany();
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [providers, setProviders] = React.useState<ServiceProvider[]>([]);
   const [types, setTypes] = React.useState<ExpenseType[]>([]);
   const [loadingMaster, setLoadingMaster] = React.useState(false);
+  const [companyGstinBannerDismissed, setCompanyGstinBannerDismissed] = React.useState(false);
 
   const [serviceProviderId, setServiceProviderId] = React.useState('');
   const [invoiceNo, setInvoiceNo] = React.useState('');
@@ -585,6 +594,28 @@ export function StepExpensesPanel({
   const [saving, setSaving] = React.useState(false);
 
   const isReadOnly = !canWrite || state.shipment.isFrozen;
+  const hasCompanyTaxIdentity = Boolean(
+    currentCompany?.gstin?.trim() || currentCompany?.state?.trim(),
+  );
+  const selectedProvider = React.useMemo(
+    () => providers.find((p) => p.id === serviceProviderId) ?? null,
+    [providers, serviceProviderId],
+  );
+  const supplyType = React.useMemo(
+    () =>
+      resolveSupplyType(
+        currentCompany?.gstin,
+        currentCompany?.state,
+        selectedProvider?.gstin,
+        selectedProvider?.state,
+        selectedProvider?.gstTreatment,
+      ),
+    [currentCompany?.gstin, currentCompany?.state, selectedProvider],
+  );
+
+  React.useEffect(() => {
+    setCompanyGstinBannerDismissed(false);
+  }, [currentCompany?.id]);
 
   const openAddDialog = async () => {
     setDialogOpen(true);
@@ -606,13 +637,32 @@ export function StepExpensesPanel({
       const typeList = ets ?? [];
       setProviders(provList);
       setTypes(typeList);
-      setServiceProviderId(provList[0]?.id ?? '');
-      setLines([makeEmptyDraftLine(typeList[0], false, 'unknown')]);
+      const defaultProv = provList[0] ?? null;
+      const initialSupply = resolveSupplyType(
+        currentCompany?.gstin,
+        currentCompany?.state,
+        defaultProv?.gstin,
+        defaultProv?.state,
+        defaultProv?.gstTreatment,
+      );
+      setServiceProviderId(defaultProv?.id ?? '');
+      setLines([
+        makeEmptyDraftLine(typeList[0], false, initialSupply, defaultProv, currentCompany),
+      ]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingMaster(false);
     }
+  };
+
+  const handleProviderChange = (nextProvId: string) => {
+    setServiceProviderId(nextProvId);
+    if (isPaidByClearingAgent && clearingAgentId === nextProvId) {
+      setClearingAgentId('');
+    }
+    const nextProv = providers.find((p) => p.id === nextProvId) ?? null;
+    setLines((prev) => reResolveAutoLines(prev, types, nextProv, currentCompany));
   };
 
   const analysis = React.useMemo(() => analyzeDraftLines(lines), [lines]);
@@ -627,7 +677,13 @@ export function StepExpensesPanel({
     const nextType = types.find((t) => !usedIds.has(t.id)) ?? types[0];
     setLines((prev) => [
       ...prev,
-      makeEmptyDraftLine(nextType, prev.some((l) => l.isManualGst), 'unknown'),
+      makeEmptyDraftLine(
+        nextType,
+        prev.some((l) => l.isManualGst),
+        supplyType,
+        selectedProvider,
+        currentCompany,
+      ),
     ]);
   };
 
@@ -672,6 +728,14 @@ export function StepExpensesPanel({
       return;
     }
 
+    const lineInputs = draftLinesToInputs(lines);
+    const mismatches = detectSupplyTypeTaxMismatches(lineInputs, supplyType);
+    if (mismatches.length > 0) {
+      toast.warning(
+        `Tax head mismatch: ${mismatches[0]} (saving anyway — verify SEZ / place of supply)`,
+      );
+    }
+
     setSaving(true);
     try {
       const idemKey =
@@ -694,7 +758,7 @@ export function StepExpensesPanel({
         version: 1,
         mergeDuplicates: false,
         roundOffPaise,
-        lines: draftLinesToInputs(lines),
+        lines: lineInputs,
       });
       toast.success(`Added expense bill ${invoiceNo.trim()}`);
       setDialogOpen(false);
@@ -801,13 +865,30 @@ export function StepExpensesPanel({
               </div>
             ) : (
               <>
+                {!hasCompanyTaxIdentity && !companyGstinBannerDismissed && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-amber-400/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    <span>
+                      Set company GSTIN in Company Profile to auto-select CGST/SGST vs IGST
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => setCompanyGstinBannerDismissed(true)}
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="space-y-1">
                     <Label htmlFor="wiz-exp-provider">Service Provider *</Label>
                     <NativeSelect
                       id="wiz-exp-provider"
                       value={serviceProviderId}
-                      onChange={(e) => setServiceProviderId(e.target.value)}
+                      onChange={(e) => handleProviderChange(e.target.value)}
                     >
                       <option value="">Select provider...</option>
                       {providers.map((p) => (
@@ -882,7 +963,9 @@ export function StepExpensesPanel({
                 <ExpenseLinesGrid
                   lines={lines}
                   types={types}
-                  supplyType="unknown"
+                  supplyType={supplyType}
+                  provider={selectedProvider}
+                  company={currentCompany}
                   onChangeLines={setLines}
                   onAddLine={handleAddLine}
                   onDuplicateLine={handleDuplicateLine}

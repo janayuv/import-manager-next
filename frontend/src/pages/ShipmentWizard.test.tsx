@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { ShipmentWizardPage } from '@/pages/ShipmentWizardPage';
 import { securityService } from '@/services/security-service';
 import { expenseService } from '@/services/expense-service';
@@ -14,6 +15,14 @@ import {
 } from '@/services/shipment-wizard-service';
 
 vi.mock('../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment_wizard/service.js', () => ({}));
+
+vi.mock('@/contexts/CompanyContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return {
+    ...actual,
+    useCompany: vi.fn(),
+  };
+});
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -398,6 +407,46 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
     vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(buildWizardStateSHP001());
     vi.mocked(shipmentWizardService.setActiveStep).mockResolvedValue();
     vi.mocked(shipmentWizardService.setActivityStatus).mockResolvedValue(buildWizardStateSHP001());
+    vi.mocked(useCompany).mockReturnValue({
+      loading: false,
+      isSwitching: false,
+      currentCompany: {
+        id: 'comp_default',
+        name: 'Primary Company',
+        shortCode: 'PRIMARY',
+        iecCode: '',
+        gstin: '',
+        pan: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: '',
+        state: '',
+        postalCode: '',
+        country: 'India',
+        phone: '',
+        email: '',
+        website: '',
+        beneficiaryName: '',
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
+        swiftCode: '',
+        bankBranch: '',
+        bankAddress: '',
+        logoData: '',
+        baseCurrency: 'INR',
+        financialYearFrom: '04-01',
+        financialYearTo: '03-31',
+        isDefault: true,
+        isActive: true,
+      },
+      companies: [],
+      switchCompany: vi.fn(),
+      createCompany: vi.fn(),
+      updateCompany: vi.fn(),
+      deleteCompany: vi.fn(),
+      refreshCompanies: vi.fn(),
+    });
   });
 
   it('renders resumable shipment queue with progress badges, search, all filter tabs, and + New Shipment', async () => {
@@ -1125,6 +1174,121 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
             expect.objectContaining({
               expenseTypeId: 'ET-1',
               amountPaise: 500000,
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
+  it('Step 6: + Add Expense Bill with company GSTIN 33... and provider GSTIN 07... populates IGST (not unknown CGST+SGST)', async () => {
+    vi.mocked(useCompany).mockReturnValue({
+      loading: false,
+      isSwitching: false,
+      currentCompany: {
+        id: 'comp_tn',
+        name: 'Inzi Controls India',
+        shortCode: 'INZI',
+        iecCode: '',
+        gstin: '33AAACI1234F1Z9',
+        pan: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        postalCode: '',
+        country: 'India',
+        phone: '',
+        email: '',
+        website: '',
+        beneficiaryName: '',
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
+        swiftCode: '',
+        bankBranch: '',
+        bankAddress: '',
+        logoData: '',
+        baseCurrency: 'INR',
+        financialYearFrom: '04-01',
+        financialYearTo: '03-31',
+        isDefault: true,
+        isActive: true,
+      },
+      companies: [],
+      switchCompany: vi.fn(),
+      createCompany: vi.fn(),
+      updateCompany: vi.fn(),
+      deleteCompany: vi.fn(),
+      refreshCompanies: vi.fn(),
+    });
+
+    const step6State = buildWizardStateSHP001({
+      currentStepKey: 'expenses',
+      expenses: [],
+      totalExpensesPaise: 0,
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(step6State);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-DL',
+        name: 'CU Global Logistics',
+        gstin: '07AAJCC7180M1Z5',
+        state: 'Delhi',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-1',
+        name: 'Clearing & Forwarding',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.createExpenseInvoice).mockResolvedValue({
+      id: 'EXP-IGST-1',
+    } as never);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /\+ Add Expense Bill/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Expense Bill/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Expense Invoice No/i)).toBeInTheDocument();
+    });
+
+    expect(screen.getByLabelText(/CGST % line 1/i)).toHaveValue(0);
+    expect(screen.getByLabelText(/SGST % line 1/i)).toHaveValue(0);
+    expect(screen.getByLabelText(/IGST % line 1/i)).toHaveValue(18);
+
+    fireEvent.change(screen.getByLabelText(/Expense Invoice No/i), { target: { value: 'BILL-IGST-01' } });
+    fireEvent.change(screen.getByLabelText(/Basic \(INR\)/i), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense Bill/i }));
+
+    await waitFor(() => {
+      expect(expenseService.createExpenseInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          serviceProviderId: 'SP-DL',
+          invoiceNo: 'BILL-IGST-01',
+          lines: expect.arrayContaining([
+            expect.objectContaining({
+              expenseTypeId: 'ET-1',
+              amountPaise: 500000,
+              cgstRateBp: 0,
+              sgstRateBp: 0,
+              igstRateBp: 1800,
             }),
           ]),
         }),

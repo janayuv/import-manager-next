@@ -616,6 +616,9 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
     fireEvent.change(screen.getByPlaceholderText(/DHL Global Forwarding/i), {
       target: { value: 'FedEx Trade Networks' },
     });
+    fireEvent.change(screen.getByPlaceholderText(/15-digit GSTIN/i), {
+      target: { value: '07AAJCC7180M1Z5' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /Add Provider/i }));
     await waitFor(() => expect(expenseService.createServiceProvider).toHaveBeenCalled());
 

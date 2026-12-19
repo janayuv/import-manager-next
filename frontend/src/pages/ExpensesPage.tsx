@@ -45,15 +45,21 @@ import {
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ManageExpenseTypesDialog } from '@/components/master/ManageExpenseTypesDialog';
-import { ManageServiceProvidersDialog } from '@/components/master/ManageServiceProvidersDialog';
+import {
+  ManageServiceProvidersDialog,
+  validateServiceProviderTaxFields,
+} from '@/components/master/ManageServiceProvidersDialog';
 import { ExpenseCatalogAndLedgerTabs } from '@/components/expenses/ExpenseCatalogAndLedgerTabs';
 import { ExpenseBulkImportDialog, ExpensePasteLinesDialog } from '@/components/expenses/ExpenseBulkAndPasteDialogs';
 import {
   analyzeDraftLines,
+  detectSupplyTypeTaxMismatches,
   draftLinesToInputs,
   ExpenseLinesGrid,
+  getSupplyTypeBadgeInfo,
   makeEmptyDraftLine,
   makeLineKey,
+  reResolveAutoLines,
   type DraftLine,
 } from '@/components/expenses/ExpenseLinesGrid';
 import { useAuth, useOptionalAuth } from '@/contexts/AuthContext';
@@ -66,11 +72,11 @@ import {
   getUserScopedStorageKey,
 } from '@/lib/session-cleanup';
 import {
-  adaptExpenseTypeRatesForSupply,
   calculateInvoiceLocal,
-  detectSupplyType,
   MAX_ROUND_OFF_PAISE,
   parsePastedExpenseLines,
+  resolveProviderTaxRates,
+  resolveSupplyType,
 } from '@/lib/expense-calculator';
 import {
   expenseService,
@@ -310,15 +316,31 @@ export function ExpensesPage() {
     [providers, serviceProviderId],
   );
 
+  const [companyGstinBannerDismissed, setCompanyGstinBannerDismissed] = React.useState(false);
+  const hasCompanyTaxIdentity = Boolean(
+    currentCompany?.gstin?.trim() || currentCompany?.state?.trim(),
+  );
+
+  React.useEffect(() => {
+    setCompanyGstinBannerDismissed(false);
+  }, [currentCompany?.id]);
+
   const supplyType = React.useMemo(
     () =>
-      detectSupplyType(
+      resolveSupplyType(
         currentCompany?.gstin,
         currentCompany?.state,
         selectedProvider?.gstin,
         selectedProvider?.state,
+        selectedProvider?.gstTreatment,
       ),
-    [currentCompany?.gstin, currentCompany?.state, selectedProvider?.gstin, selectedProvider?.state],
+    [
+      currentCompany?.gstin,
+      currentCompany?.state,
+      selectedProvider?.gstin,
+      selectedProvider?.state,
+      selectedProvider?.gstTreatment,
+    ],
   );
 
   const scheduleBackendPreview = React.useCallback((lines: DraftLine[]) => {
@@ -879,7 +901,7 @@ export function ExpensesPage() {
       }
       return prev && shipments.some((s) => s.id === prev && !s.isFrozen) ? prev : (activeSh?.id ?? '');
     });
-    const defaultProv = providers[0];
+    const defaultProv = providers[0] ?? null;
     setServiceProviderId(defaultProv?.id ?? '');
     setInvoiceNo('');
     setInvoiceDate(new Date().toISOString().slice(0, 10));
@@ -891,13 +913,14 @@ export function ExpensesPage() {
     setRoundOffInr('0');
     setIdempotencyKey(makeIdempotencyKey());
     const pool = activeTypes.length > 0 ? activeTypes : types;
-    const defaultSupply = detectSupplyType(
+    const defaultSupply = resolveSupplyType(
       currentCompany?.gstin,
       currentCompany?.state,
       defaultProv?.gstin,
       defaultProv?.state,
+      defaultProv?.gstTreatment,
     );
-    const initial = [emptyLine(pool[0], false, defaultSupply)];
+    const initial = [emptyLine(pool[0], false, defaultSupply, defaultProv, currentCompany)];
     setEntryMode('single');
     setBatchBills([]);
     setSharedClearingAgentId('');
@@ -972,11 +995,12 @@ export function ExpensesPage() {
   const getProviderSupplyType = React.useCallback(
     (provId: string) => {
       const prov = providers.find((p) => p.id === provId);
-      return detectSupplyType(
+      return resolveSupplyType(
         currentCompany?.gstin,
         currentCompany?.state,
         prov?.gstin,
         prov?.state,
+        prov?.gstTreatment,
       );
     },
     [providers, currentCompany?.gstin, currentCompany?.state],
@@ -985,7 +1009,7 @@ export function ExpensesPage() {
   const makeBlankBatchBill = React.useCallback(
     (existingBills: BatchBill[]): BatchBill => {
       const usedProviders = new Set(existingBills.map((b) => b.serviceProviderId).filter(Boolean));
-      const nextProv = providers.find((p) => !usedProviders.has(p.id)) ?? providers[0];
+      const nextProv = providers.find((p) => !usedProviders.has(p.id)) ?? providers[0] ?? null;
       const provId = nextProv?.id ?? '';
       const provSupply = getProviderSupplyType(provId);
       const pool = activeTypes.length > 0 ? activeTypes : types;
@@ -1001,11 +1025,11 @@ export function ExpensesPage() {
         remarks: '',
         roundOffInr: '0',
         idempotencyKey: makeIdempotencyKey(),
-        lines: [emptyLine(pool[0], false, provSupply)],
+        lines: [emptyLine(pool[0], false, provSupply, nextProv, currentCompany)],
         collapsed: false,
       };
     },
-    [providers, activeTypes, types, getProviderSupplyType],
+    [providers, activeTypes, types, getProviderSupplyType, currentCompany],
   );
 
   const switchToBatchMode = (appendSecondBill = false) => {
@@ -1029,7 +1053,10 @@ export function ExpensesPage() {
       remarks,
       roundOffInr,
       idempotencyKey: idempotencyKey || makeIdempotencyKey(),
-      lines: draftLines.length > 0 ? draftLines : [emptyLine(activeTypes[0] ?? types[0], false, supplyType)],
+      lines:
+        draftLines.length > 0
+          ? draftLines
+          : [emptyLine(activeTypes[0] ?? types[0], false, supplyType, selectedProvider, currentCompany)],
       collapsed: false,
     };
 
@@ -1069,33 +1096,17 @@ export function ExpensesPage() {
   };
 
   const handleBatchProviderChange = (billKey: string, nextProvId: string) => {
-    const nextSupply = getProviderSupplyType(nextProvId);
+    const nextProv = providers.find((p) => p.id === nextProvId) ?? null;
     setBatchBills((prev) =>
       prev.map((b) => {
         if (b.key !== billKey) return b;
         const nextClearingId =
           b.isPaidByClearingAgent && b.clearingAgentId === nextProvId ? '' : b.clearingAgentId;
-        const nextLines =
-          nextSupply === 'unknown'
-            ? b.lines
-            : b.lines.map((l) => {
-                if (l.isManualGst || !l.expenseTypeId) return l;
-                const et = types.find((t) => t.id === l.expenseTypeId);
-                if (!et) return l;
-                const adapted = adaptExpenseTypeRatesForSupply(et, nextSupply);
-                return {
-                  ...l,
-                  cgstPct: (adapted.cgstBp / 100).toFixed(2),
-                  sgstPct: (adapted.sgstBp / 100).toFixed(2),
-                  igstPct: (adapted.igstBp / 100).toFixed(2),
-                  tdsPct: (adapted.tdsBp / 100).toFixed(2),
-                };
-              });
         return {
           ...b,
           serviceProviderId: nextProvId,
           clearingAgentId: nextClearingId,
-          lines: nextLines,
+          lines: reResolveAutoLines(b.lines, types, nextProv, currentCompany),
         };
       }),
     );
@@ -1220,6 +1231,14 @@ export function ExpensesPage() {
       toast.error('Please resolve highlighted bill errors before saving.');
       return;
     }
+    const batchMismatches = batchBills.flatMap((b) =>
+      detectSupplyTypeTaxMismatches(toLineInputs(b.lines), getProviderSupplyType(b.serviceProviderId)),
+    );
+    if (batchMismatches.length > 0) {
+      toast.warning(
+        `Tax head mismatch: ${batchMismatches[0]} (saving anyway — verify SEZ / place of supply)`,
+      );
+    }
     setSavingInv(true);
     try {
       const reqs = batchBills.map((b) => {
@@ -1261,27 +1280,8 @@ export function ExpensesPage() {
       setClearingAgentId('');
     }
     if (editingInv) return;
-    const nextProv = providers.find((p) => p.id === nextProvId);
-    const nextSupply = detectSupplyType(
-      currentCompany?.gstin,
-      currentCompany?.state,
-      nextProv?.gstin,
-      nextProv?.state,
-    );
-    if (nextSupply === 'unknown') return;
-    const nextLines = draftLines.map((l) => {
-      if (l.isManualGst || !l.expenseTypeId) return l;
-      const et = types.find((t) => t.id === l.expenseTypeId);
-      if (!et) return l;
-      const adapted = adaptExpenseTypeRatesForSupply(et, nextSupply);
-      return {
-        ...l,
-        cgstPct: (adapted.cgstBp / 100).toFixed(2),
-        sgstPct: (adapted.sgstBp / 100).toFixed(2),
-        igstPct: (adapted.igstBp / 100).toFixed(2),
-        tdsPct: (adapted.tdsBp / 100).toFixed(2),
-      };
-    });
+    const nextProv = providers.find((p) => p.id === nextProvId) ?? null;
+    const nextLines = reResolveAutoLines(draftLines, types, nextProv, currentCompany);
     setDraftLines(nextLines);
     scheduleBackendPreview(nextLines);
   };
@@ -1299,6 +1299,8 @@ export function ExpensesPage() {
         nextEt,
         prev.some((l) => l.isManualGst),
         supplyType,
+        selectedProvider,
+        currentCompany,
       );
       if (focusNew) {
         pendingFocusKeyRef.current = created.key;
@@ -1313,7 +1315,7 @@ export function ExpensesPage() {
     const src = draftLines[idx];
     if (!src) return;
     const nextEt = pickNextUnusedType(draftLines);
-    const adapted = nextEt ? adaptExpenseTypeRatesForSupply(nextEt, supplyType) : null;
+    const adapted = nextEt ? resolveProviderTaxRates(nextEt, selectedProvider, currentCompany) : null;
     const copy: DraftLine = {
       ...src,
       key: makeLineKey(),
@@ -1363,20 +1365,24 @@ export function ExpensesPage() {
     const activeSupply = targetBill
       ? getProviderSupplyType(targetBill.serviceProviderId)
       : supplyType;
+    const pasteSupply: 'intra' | 'inter' | 'unknown' =
+      activeSupply === 'intra' || activeSupply === 'inter' ? activeSupply : 'unknown';
 
-    const { rows, errors } = parsePastedExpenseLines(pasteText, pool, activeSupply);
+    const { rows, errors } = parsePastedExpenseLines(pasteText, pool, pasteSupply);
     if (rows.length === 0) {
       toast.error(errors[0] || 'No valid expense lines found in pasted text');
       return;
     }
+    const zeroRated =
+      activeSupply === 'exempt' || activeSupply === 'overseas' || activeSupply === 'rcm';
     const newLines: DraftLine[] = rows.map((r) => ({
       key: makeLineKey(),
       expenseTypeId: r.expenseType.id,
       amountInr: r.amountInr,
       isManualGst: false,
-      cgstPct: r.cgstPct ?? '0.00',
-      sgstPct: r.sgstPct ?? '0.00',
-      igstPct: r.igstPct ?? '0.00',
+      cgstPct: zeroRated ? '0.00' : (r.cgstPct ?? '0.00'),
+      sgstPct: zeroRated ? '0.00' : (r.sgstPct ?? '0.00'),
+      igstPct: zeroRated ? '0.00' : (r.igstPct ?? '0.00'),
       manualCgstInr: '0',
       manualSgstInr: '0',
       manualIgstInr: '0',
@@ -1521,6 +1527,13 @@ export function ExpensesPage() {
       toast.error(`Round-off adjustment must be within ±₹${MAX_ROUND_OFF_PAISE / 100}.`);
       return;
     }
+    const lineInputs = toLineInputs(draftLines);
+    const mismatches = detectSupplyTypeTaxMismatches(lineInputs, supplyType);
+    if (mismatches.length > 0) {
+      toast.warning(
+        `Tax head mismatch: ${mismatches[0]} (saving anyway — verify SEZ / place of supply)`,
+      );
+    }
     setSavingInv(true);
     try {
       const roundOffVal = Math.round(Number.parseFloat(roundOffInr) || 0);
@@ -1540,7 +1553,7 @@ export function ExpensesPage() {
         version: editingInv?.version ?? 1,
         mergeDuplicates: false,
         roundOffPaise: roundOffVal * 100,
-        lines: toLineInputs(draftLines),
+        lines: lineInputs,
       };
       if (editingInv) {
         await expenseService.updateExpenseInvoice(req);
@@ -1557,7 +1570,7 @@ export function ExpensesPage() {
         setRoundOffInr('0');
         setIdempotencyKey(makeIdempotencyKey());
         const pool = activeTypes.length > 0 ? activeTypes : types;
-        setDraftLines([emptyLine(pool[0], false, supplyType)]);
+        setDraftLines([emptyLine(pool[0], false, supplyType, selectedProvider, currentCompany)]);
         setBackendPreview(null);
         await loadAll();
       } else {
@@ -1616,12 +1629,31 @@ export function ExpensesPage() {
   };
 
   const handleSaveProvider = async () => {
+    const trimmedName = spForm.name.trim();
+    if (!trimmedName) {
+      toast.error('Service provider name is required');
+      return;
+    }
+    const treatment = (spForm.gstTreatment || 'AUTO').trim().toUpperCase();
+    const cleanGstin = (spForm.gstin || '').trim().toUpperCase();
+    const { gstinError, derivedState } = validateServiceProviderTaxFields(cleanGstin, treatment);
+    if (gstinError) {
+      toast.error(gstinError);
+      return;
+    }
+    const payload: ServiceProviderInput = {
+      ...spForm,
+      name: trimmedName,
+      gstin: cleanGstin,
+      state: cleanGstin ? derivedState : (spForm.state || '').trim(),
+      gstTreatment: treatment,
+    };
     try {
       if (editingSp) {
-        await expenseService.updateServiceProvider(editingSp.id, spForm);
+        await expenseService.updateServiceProvider(editingSp.id, payload);
         toast.success('Service provider updated');
       } else {
-        await expenseService.createServiceProvider(spForm);
+        await expenseService.createServiceProvider(payload);
         toast.success('Service provider added');
       }
       setSpOpen(false);
@@ -1689,18 +1721,15 @@ export function ExpensesPage() {
                       ? 'Multi-Provider Shipment Expense Batch'
                       : 'New Multi-Line Expense Invoice'}
                   </h1>
-                  {entryMode === 'single' && supplyType !== 'unknown' && (
-                    <Badge
-                      variant="outline"
-                      className={
-                        supplyType === 'inter'
-                          ? 'border-blue-400/50 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[11px]'
-                          : 'border-emerald-400/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px]'
-                      }
-                    >
-                      {supplyType === 'inter' ? 'Inter-State · IGST' : 'Intra-State · CGST + SGST'}
-                    </Badge>
-                  )}
+                  {entryMode === 'single' &&
+                    (supplyType !== 'unknown' || Boolean(selectedProvider)) && (() => {
+                      const badge = getSupplyTypeBadgeInfo(supplyType, selectedProvider?.gstTreatment);
+                      return (
+                        <Badge variant="outline" className={`text-[11px] ${badge.className}`}>
+                          {badge.label}
+                        </Badge>
+                      );
+                    })()}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {entryMode === 'batch'
@@ -1782,6 +1811,23 @@ export function ExpensesPage() {
               )}
             </div>
           </div>
+
+          {!hasCompanyTaxIdentity && !companyGstinBannerDismissed && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-amber-400/50 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <span>
+                Set company GSTIN in Company Profile to auto-select CGST/SGST vs IGST
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-xs"
+                onClick={() => setCompanyGstinBannerDismissed(true)}
+              >
+                Dismiss
+              </Button>
+            </div>
+          )}
 
           {recoverableDraft && !editingInv && entryMode === 'single' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/40 bg-primary/5 px-4 py-2.5 text-xs">
@@ -2002,11 +2048,14 @@ export function ExpensesPage() {
                               #{bill.invoiceNo.trim()}
                             </span>
                           )}
-                          {billSupply !== 'unknown' && (
-                            <Badge variant="outline" className="text-[10px]">
-                              {billSupply === 'inter' ? 'IGST' : 'CGST+SGST'}
-                            </Badge>
-                          )}
+                          {(billSupply !== 'unknown' || Boolean(billProv)) && (() => {
+                            const badge = getSupplyTypeBadgeInfo(billSupply, billProv?.gstTreatment);
+                            return (
+                              <Badge variant="outline" className={`text-[10px] ${badge.className}`}>
+                                {badge.label}
+                              </Badge>
+                            );
+                          })()}
                           {bill.isPaidByClearingAgent && (
                             <Badge
                               variant="outline"
@@ -2246,6 +2295,8 @@ export function ExpensesPage() {
                           lines={bill.lines}
                           types={types}
                           supplyType={billSupply}
+                          provider={billProv ?? null}
+                          company={currentCompany}
                           billLabelPrefix={`Bill ${billIdx + 1} `}
                           lineAmountRefs={lineAmountRefs}
                           onChangeLines={(nextLines) => updateBatchBill(bill.key, { lines: nextLines })}
@@ -2255,6 +2306,8 @@ export function ExpensesPage() {
                               nextEt,
                               bill.lines.some((l) => l.isManualGst),
                               billSupply,
+                              billProv ?? null,
+                              currentCompany,
                             );
                             pendingFocusKeyRef.current = created.key;
                             updateBatchBill(bill.key, { lines: [...bill.lines, created] });
@@ -2263,7 +2316,9 @@ export function ExpensesPage() {
                             const src = bill.lines[lineIdx];
                             if (!src) return;
                             const nextEt = pickNextUnusedType(bill.lines);
-                            const adapted = nextEt ? adaptExpenseTypeRatesForSupply(nextEt, billSupply) : null;
+                            const adapted = nextEt
+                              ? resolveProviderTaxRates(nextEt, billProv ?? null, currentCompany)
+                              : null;
                             const copy: DraftLine = {
                               ...src,
                               key: makeLineKey(),
@@ -2558,6 +2613,8 @@ export function ExpensesPage() {
                     lines={draftLines}
                     types={types}
                     supplyType={supplyType}
+                    provider={selectedProvider}
+                    company={currentCompany}
                     lineAmountRefs={lineAmountRefs}
                     onChangeLines={(next) => {
                       setDraftLines(next);
@@ -3594,7 +3651,7 @@ export function ExpensesPage() {
         onUpdated={loadAll}
         onSelect={(et) => {
           if (targetLineIdx !== null && draftLines[targetLineIdx]) {
-            const adapted = adaptExpenseTypeRatesForSupply(et, supplyType);
+            const adapted = resolveProviderTaxRates(et, selectedProvider, currentCompany);
             updateLine(targetLineIdx, {
               expenseTypeId: et.id,
               cgstPct: (adapted.cgstBp / 100).toFixed(2),
