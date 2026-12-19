@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.18.1] - 2026-12-20
+
+### Fixed & Added
+- **Delivery Reset to In-Transit, Update Delivery Date & BOE Finalization Gate**:
+  - Added atomic **Reset to In-Transit** (`ResetDelivery` / `RESET_DELIVERY`) across Step 5 (`StepDeliveryWarehousePanel`), `ShipmentsPage` Quick Delivery, and `ContainerMovementDialog`, available even before BOE finalization to revert wrongly recorded deliveries back to `in-transit` and containers to `PENDING`, plus fixed stale `factoryDeliveryDate` preservation on shipment edit.
+  - Added an explicit **Update Delivery Date** (`UPDATE_DELIVERY_DATE`) mode in Step 5 for delivered shipments.
+  - Enforced **BOE Finalized** gating (`IsBOEFinalized`) in both UI and backend (`shipment.Service` and `shipment_wizard.Service`) before recording or updating delivery dates, while keeping `MOVE_TO_WAREHOUSE` and `RESET_DELIVERY` available prior to BOE finalization.
+
 ## [2.18.0] - 2026-12-19
 
 ### Added
