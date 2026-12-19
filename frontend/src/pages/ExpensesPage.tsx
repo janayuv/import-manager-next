@@ -60,6 +60,7 @@ import {
   makeEmptyDraftLine,
   makeLineKey,
   reResolveAutoLines,
+  shouldShowSupplyBadge,
   type DraftLine,
 } from '@/components/expenses/ExpenseLinesGrid';
 import { useAuth, useOptionalAuth } from '@/contexts/AuthContext';
@@ -1722,7 +1723,7 @@ export function ExpensesPage() {
                       : 'New Multi-Line Expense Invoice'}
                   </h1>
                   {entryMode === 'single' &&
-                    (supplyType !== 'unknown' || Boolean(selectedProvider)) && (() => {
+                    shouldShowSupplyBadge(supplyType, selectedProvider) && (() => {
                       const badge = getSupplyTypeBadgeInfo(supplyType, selectedProvider?.gstTreatment);
                       return (
                         <Badge variant="outline" className={`text-[11px] ${badge.className}`}>
@@ -2048,7 +2049,7 @@ export function ExpensesPage() {
                               #{bill.invoiceNo.trim()}
                             </span>
                           )}
-                          {(billSupply !== 'unknown' || Boolean(billProv)) && (() => {
+                          {shouldShowSupplyBadge(billSupply, billProv) && (() => {
                             const badge = getSupplyTypeBadgeInfo(billSupply, billProv?.gstTreatment);
                             return (
                               <Badge variant="outline" className={`text-[10px] ${badge.className}`}>

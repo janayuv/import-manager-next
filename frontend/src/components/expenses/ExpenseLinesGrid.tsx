@@ -53,6 +53,16 @@ export interface DraftLine {
   remarks: string;
 }
 
+export function shouldShowSupplyBadge(
+  supplyType: SupplyType,
+  provider?: Pick<ServiceProvider, 'gstin' | 'state'> | null,
+): boolean {
+  return (
+    supplyType !== 'unknown' ||
+    Boolean(provider && !provider.gstin?.trim() && !provider.state?.trim())
+  );
+}
+
 export function getSupplyTypeBadgeInfo(
   supplyType: SupplyType,
   gstTreatment?: string,
@@ -293,9 +303,7 @@ export function ExpenseLinesGrid({
     () => getSupplyTypeBadgeInfo(effectiveSupplyType, provider?.gstTreatment),
     [effectiveSupplyType, provider?.gstTreatment],
   );
-  const showSupplyBadge =
-    effectiveSupplyType !== 'unknown' ||
-    Boolean(provider && !provider.gstin?.trim() && !provider.state?.trim());
+  const showSupplyBadge = shouldShowSupplyBadge(effectiveSupplyType, provider);
 
   const analysis = React.useMemo(() => analyzeDraftLines(lines), [lines]);
   const anyManualGst = lines.some((l) => l.isManualGst);

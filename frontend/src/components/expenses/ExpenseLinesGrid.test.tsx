@@ -396,6 +396,13 @@ describe('ExpenseLinesGrid GSTIN & Tax Head Auto-Resolution', () => {
         screen.getByText(/Set company GSTIN in Company Profile to auto-select CGST\/SGST vs IGST/i),
       ).toBeInTheDocument(),
     );
+    // Provider SP-TN has a valid GSTIN, so "Provider GSTIN missing" must NOT appear when only company GSTIN is missing
+    expect(screen.queryByText(/Provider GSTIN missing — check tax heads/i)).not.toBeInTheDocument();
+
+    // Switching to SP-MISSING (blank GSTIN & state) must show "Provider GSTIN missing — check tax heads"
+    fireEvent.click(screen.getByRole('combobox', { name: /^Service Provider$/i }));
+    fireEvent.click(await screen.findByText('Missing GSTIN Vendor'));
+    expect(screen.getAllByText(/Provider GSTIN missing — check tax heads/i).length).toBeGreaterThanOrEqual(1);
     unmount();
 
     // Now mount with TN company GSTIN 33...
