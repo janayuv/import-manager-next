@@ -2,6 +2,12 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.18.0] - 2026-12-19
+
+### Added
+- **Expense Conditions, Expected-Expense Checklists & GSTIN Tax Auto-Resolution (`0035_expense_conditions_and_provider_gst.sql`)**:
+  - Merged `feat/expense-conditions` including schema migration `v35`, conditional expense rules (`ExpenseConditionsTab`), shipment expected-expense checklists & auto-populated suggested bills (`ShipmentExpenseChecklistCard`), and unified GSTIN-based CGST/SGST/IGST resolution across backend and frontend.
+
 ## [2.17.1] - 2026-12-19
 
 ### Changed
