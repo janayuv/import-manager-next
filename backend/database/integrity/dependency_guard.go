@@ -34,6 +34,7 @@ var ParentChildRegistry = map[string][]ChildRelation{
 		{ChildTable: "expense_invoices", FKColumn: "shipment_id"},
 		{ChildTable: "expenses", FKColumn: "shipment_id"},
 		{ChildTable: "tally_voucher_logs", FKColumn: "shipment_id"},
+		{ChildTable: "shipment_expense_waivers", FKColumn: "shipment_id"},
 	},
 	"invoices": {
 		{ChildTable: "invoice_line_items", FKColumn: "invoice_id"},
@@ -51,10 +52,13 @@ var ParentChildRegistry = map[string][]ChildRelation{
 		{ChildTable: "expense_invoices", FKColumn: "service_provider_id"},
 		{ChildTable: "expenses", FKColumn: "service_provider_id"},
 		{ChildTable: "tally_service_provider_mappings", FKColumn: "service_provider_id"},
+		{ChildTable: "expense_condition_rules", FKColumn: "default_service_provider_id"},
 	},
 	"expense_types": {
 		{ChildTable: "expenses", FKColumn: "expense_type_id"},
 		{ChildTable: "tally_expense_type_mappings", FKColumn: "expense_type_id"},
+		{ChildTable: "expense_condition_rules", FKColumn: "expense_type_id"},
+		{ChildTable: "shipment_expense_waivers", FKColumn: "expense_type_id"},
 	},
 	"expense_invoices": {
 		{ChildTable: "expenses", FKColumn: "expense_invoice_id"},
