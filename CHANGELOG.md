@@ -2,6 +2,16 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.17.1] - 2026-12-19
+
+### Changed
+- **Searchable Shipment Selectors (`ExpensesPage`, `BOEEntryPage`)**:
+  - Replaced plain `<Select>` shipment filters in **Import Expenses Ledger** (Expense Invoices & Itemized Expense Details tabs) and the `Shipment *` selector in **BOE Duty Calculation Engine** with `SearchableCombobox` for searching by invoice number, supplier name, incoterm, and BL/AWB.
+- **Compact Icon-Only Queue Actions (`TallyPushPage`, `TallyExpensesPage`)**:
+  - Converted **Mark Done** and **Preview & Push** buttons in **Tally Voucher Push** and **Expense Vouchers** queue tables to compact icon-only buttons with tooltips and accessible labels so all table columns remain visible.
+- **Expense Line Calculator & Clearance Panels**:
+  - Added inline `AmountCalculatorPopover` support to `ExpenseLinesGrid` and updated `StepDeliveryExpensesFreezePanels` and `expense-calculator` utilities.
+
 ## [2.17.0] - 2026-12-18
 
 ### Added
