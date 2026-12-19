@@ -304,3 +304,95 @@ export function parsePastedExpenseLines(
 
   return { rows, errors };
 }
+
+/**
+ * Safely evaluates a basic arithmetic expression (+, -, *, /, parentheses)
+ * without using eval/Function. Returns null on invalid syntax, division by zero,
+ * non-finite values, or negative results.
+ */
+export function evaluateMathExpression(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^=+/, '').replace(/,/g, '').replace(/\s+/g, '');
+  if (!cleaned) return null;
+
+  let pos = 0;
+
+  function parseExpression(): number | null {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < cleaned.length && (cleaned[pos] === '+' || cleaned[pos] === '-')) {
+      const op = cleaned[pos++];
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number | null {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < cleaned.length && (cleaned[pos] === '*' || cleaned[pos] === '/')) {
+      const op = cleaned[pos++];
+      const right = parseFactor();
+      if (right === null) return null;
+      if (op === '/') {
+        if (right === 0) return null;
+        left = left / right;
+      } else {
+        left = left * right;
+      }
+    }
+    return left;
+  }
+
+  function parseFactor(): number | null {
+    if (pos >= cleaned.length) return null;
+    if (cleaned[pos] === '+') {
+      pos++;
+      return parseFactor();
+    }
+    if (cleaned[pos] === '-') {
+      pos++;
+      const val = parseFactor();
+      return val === null ? null : -val;
+    }
+    if (cleaned[pos] === '(') {
+      pos++;
+      const inner = parseExpression();
+      if (inner === null || cleaned[pos] !== ')') return null;
+      pos++;
+      return inner;
+    }
+
+    const start = pos;
+    let hasDot = false;
+    let hasDigit = false;
+    while (pos < cleaned.length) {
+      const ch = cleaned[pos]!;
+      if (ch >= '0' && ch <= '9') {
+        hasDigit = true;
+        pos++;
+      } else if (ch === '.' && !hasDot) {
+        hasDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (!hasDigit) return null;
+    const num = Number(cleaned.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  }
+
+  const result = parseExpression();
+  if (result === null || pos !== cleaned.length || !Number.isFinite(result) || result < 0) {
+    return null;
+  }
+  return Math.round(result * 100) / 100;
+}
+
+export function formatCalcAmountInr(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 100) / 100;
+  return String(rounded);
+}

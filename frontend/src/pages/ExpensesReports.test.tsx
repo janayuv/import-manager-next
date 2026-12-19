@@ -1335,4 +1335,116 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
       );
     });
   });
+
+  it('filters expense invoices via searchable shipment combobox', async () => {
+    const allInvoices = [
+      {
+        id: 'EINV-A',
+        shipmentId: 'SH-A',
+        shipmentInvoiceNo: 'INV-ALPHA-1',
+        serviceProviderId: 'SP-1',
+        serviceProviderName: 'DHL Express',
+        invoiceNo: 'EXP-ALPHA',
+        invoiceDate: '2026-04-15',
+        currency: 'INR',
+        isPaidByClearingAgent: false,
+        clearingAgentId: '',
+        clearingAgentName: '',
+        chaReimburseInvoiceNo: '',
+        chaReimburseInvoiceDate: '',
+        baseAmountPaise: 100000,
+        totalCgstPaise: 0,
+        totalSgstPaise: 0,
+        totalIgstPaise: 18000,
+        totalTdsPaise: 0,
+        totalAmountPaise: 118000,
+        roundOffPaise: 0,
+        netAmountPaise: 118000,
+        remarks: '',
+        idempotencyKey: 'ka',
+        version: 1,
+        createdAt: '',
+        updatedAt: '',
+        lines: [],
+      },
+      {
+        id: 'EINV-B',
+        shipmentId: 'SH-B',
+        shipmentInvoiceNo: 'INV-BETA-2',
+        serviceProviderId: 'SP-1',
+        serviceProviderName: 'DHL Express',
+        invoiceNo: 'EXP-BETA',
+        invoiceDate: '2026-04-16',
+        currency: 'INR',
+        isPaidByClearingAgent: false,
+        clearingAgentId: '',
+        clearingAgentName: '',
+        chaReimburseInvoiceNo: '',
+        chaReimburseInvoiceDate: '',
+        baseAmountPaise: 200000,
+        totalCgstPaise: 0,
+        totalSgstPaise: 0,
+        totalIgstPaise: 36000,
+        totalTdsPaise: 0,
+        totalAmountPaise: 236000,
+        roundOffPaise: 0,
+        netAmountPaise: 236000,
+        remarks: '',
+        idempotencyKey: 'kb',
+        version: 1,
+        createdAt: '',
+        updatedAt: '',
+        lines: [],
+      },
+    ];
+    vi.mocked(expenseService.listExpenseInvoices).mockImplementation(async (shipFilter) =>
+      shipFilter ? allInvoices.filter((inv) => inv.shipmentId === shipFilter) : allInvoices,
+    );
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-A',
+          supplierId: 'SUP-A',
+          supplierName: 'Alpha Controls',
+          invoiceNumber: 'INV-ALPHA-1',
+          invoiceDate: '2026-04-10',
+          isFrozen: false,
+        } as any,
+        {
+          id: 'SH-B',
+          supplierId: 'SUP-B',
+          supplierName: 'Beta Motors',
+          invoiceNumber: 'INV-BETA-2',
+          invoiceDate: '2026-04-11',
+          isFrozen: false,
+        } as any,
+      ],
+      totalCount: 2,
+      page: 1,
+      pageSize: 500,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('EXP-ALPHA')).toBeInTheDocument();
+    expect(screen.getByText('EXP-BETA')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by shipment' }));
+    const searchInput = await screen.findByLabelText('Search shipment invoice or supplier...');
+    fireEvent.change(searchInput, { target: { value: 'Beta Motors' } });
+
+    expect(screen.queryByText(/INV-ALPHA-1 — Alpha Controls/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/INV-BETA-2 — Beta Motors/i));
+
+    await waitFor(() => {
+      expect(screen.queryByText('EXP-ALPHA')).not.toBeInTheDocument();
+      expect(screen.getByText('EXP-BETA')).toBeInTheDocument();
+    });
+  });
 });

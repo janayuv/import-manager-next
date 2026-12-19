@@ -24,8 +24,11 @@ import {
 import {
   adaptExpenseTypeRatesForSupply,
   calculateInvoiceLocal,
+  evaluateMathExpression,
+  formatCalcAmountInr,
   validateLineTaxRules,
 } from '@/lib/expense-calculator';
+import { AmountCalculatorPopover } from '@/components/expenses/AmountCalculatorPopover';
 import {
   formatPaiseINR,
   type ExpenseLineInput,
@@ -315,7 +318,7 @@ export function ExpenseLinesGrid({
           <TableRow className="text-xs hover:bg-transparent">
             <TableHead className="w-10 min-w-[40px] text-center px-2">#</TableHead>
             <TableHead className="min-w-[240px] px-2">Expense Type</TableHead>
-            <TableHead className="w-32 min-w-[132px] px-2 text-right">Basic (INR)</TableHead>
+            <TableHead className="w-36 min-w-[152px] px-2 text-right">Basic (INR)</TableHead>
             <TableHead className="w-26 min-w-[104px] px-2 text-center">
               {anyManualGst ? 'CGST (₹)' : 'CGST%'}
             </TableHead>
@@ -444,22 +447,65 @@ export function ExpenseLinesGrid({
                     )}
                   </TableCell>
 
-                  <TableCell className="px-2 py-2 align-top">
-                    <Input
-                      ref={(el) => {
-                        if (lineAmountRefs) {
-                          lineAmountRefs.current[line.key] = el;
-                        }
-                      }}
-                      className="h-8 text-xs font-mono tabular-nums text-right px-2"
-                      type="number"
-                      min="0"
-                      step="1"
-                      aria-label={`${billLabelPrefix}Basic (INR)`}
-                      value={line.amountInr}
-                      onFocus={(e) => e.target.select()}
-                      onChange={(e) => updateLine(idx, { amountInr: e.target.value })}
-                    />
+                  <TableCell className="px-2 py-2 align-top space-y-0.5">
+                    <div className="flex items-center gap-1">
+                      <Input
+                        ref={(el) => {
+                          if (lineAmountRefs) {
+                            lineAmountRefs.current[line.key] = el;
+                          }
+                        }}
+                        className="h-8 text-xs font-mono tabular-nums text-right px-2"
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={`${billLabelPrefix}Basic (INR)`}
+                        title="Enter amount or math expression (e.g. 150+1750+350)"
+                        value={line.amountInr}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => updateLine(idx, { amountInr: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === '=') {
+                            const hasExpr = /[+\-*/=,]/.test(line.amountInr);
+                            if (hasExpr || e.key === 'Enter') {
+                              e.preventDefault();
+                            }
+                            const val = evaluateMathExpression(line.amountInr);
+                            if (val !== null) {
+                              updateLine(idx, { amountInr: formatCalcAmountInr(val) });
+                            }
+                          }
+                        }}
+                        onBlur={() => {
+                          if (/[+\-*/=,]/.test(line.amountInr)) {
+                            const val = evaluateMathExpression(line.amountInr);
+                            if (val !== null) {
+                              updateLine(idx, { amountInr: formatCalcAmountInr(val) });
+                            }
+                          }
+                        }}
+                      />
+                      <AmountCalculatorPopover
+                        currentAmountInr={line.amountInr}
+                        ariaLabel={`${billLabelPrefix}Split charge calculator line ${idx + 1}`}
+                        onApply={(amountInr, expressionNote) => {
+                          const patch: Partial<DraftLine> = { amountInr };
+                          if (expressionNote) {
+                            patch.remarks = line.remarks.trim()
+                              ? `${line.remarks.trim()} (${expressionNote})`
+                              : expressionNote;
+                          }
+                          updateLine(idx, patch);
+                        }}
+                      />
+                    </div>
+                    {/[+\-*/]/.test(line.amountInr.replace(/^-/, '')) && (() => {
+                      const previewVal = evaluateMathExpression(line.amountInr);
+                      return previewVal !== null ? (
+                        <div className="text-[10px] font-mono text-primary text-right pr-8">
+                          = {formatCalcAmountInr(previewVal)}
+                        </div>
+                      ) : null;
+                    })()}
                   </TableCell>
 
                   {!line.isManualGst ? (

@@ -927,13 +927,13 @@ export function StepExpensesPanel({
                   </div>
                   <div className="flex gap-4">
                     <span>
-                      Gross: <strong className="font-mono">INR {formatPaiseINR(calc.totalAmountPaise)}</strong>
+                      Gross:{' '}
+                      <strong className="font-mono text-primary">
+                        INR {formatPaiseINR(calc.totalAmountPaise)}
+                      </strong>
                     </span>
                     <span>
-                      Net Payable:{' '}
-                      <strong className="font-mono text-primary">
-                        INR {formatPaiseINR(calc.netAmountPaise)}
-                      </strong>
+                      Net Payable: <strong className="font-mono">INR {formatPaiseINR(calc.netAmountPaise)}</strong>
                     </span>
                   </div>
                 </div>

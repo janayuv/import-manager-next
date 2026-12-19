@@ -1331,9 +1331,15 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
     fireEvent.click(screen.getByRole('switch', { name: /Delivered only/i }));
     expect(await screen.findByText('INV-UNDEL-MARK')).toBeInTheDocument();
 
-    // Click Mark Done on SHP-UNDEL-MARK row and pick Both Done
+    // Queue row renders icon-only Mark Done and Preview & Push buttons; click Mark Done on SHP-UNDEL-MARK row and pick Both Done
     const queueRow = screen.getByText('INV-UNDEL-MARK').closest('tr')!;
-    fireEvent.click(within(queueRow).getByRole('button', { name: /Mark Done/i }));
+    const markDoneBtn = within(queueRow).getByRole('button', { name: /Mark Done/i });
+    const previewPushBtn = within(queueRow).getByRole('button', { name: /Preview & Push/i });
+    expect(markDoneBtn.textContent?.trim()).toBe('');
+    expect(markDoneBtn).toHaveAttribute('title', 'Mark Done');
+    expect(previewPushBtn.textContent?.trim()).toBe('');
+    expect(previewPushBtn).toHaveAttribute('title', 'Preview & Push');
+    fireEvent.click(markDoneBtn);
     fireEvent.click(await screen.findByRole('button', { name: /Both Done/i }));
 
     const markDialog = await screen.findByRole('dialog');

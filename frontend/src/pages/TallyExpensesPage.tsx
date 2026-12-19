@@ -3,7 +3,6 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   Eye,
   GitCompareArrows,
   Link2,
@@ -1048,13 +1047,13 @@ export function TallyExpensesPage() {
                                     <Button
                                       type="button"
                                       variant="outline"
-                                      size="sm"
+                                      size="icon"
                                       disabled={!canPush || allLocked}
-                                      className="gap-1"
+                                      aria-label="Mark Done"
+                                      title="Mark Done"
+                                      className="h-8 w-8"
                                     >
-                                      <CheckCircle2 className="h-3.5 w-3.5" />
-                                      Mark Done
-                                      <ChevronDown className="h-3 w-3 opacity-60" />
+                                      <CheckCircle2 className="h-4 w-4" />
                                     </Button>
                                   </PopoverTrigger>
                                   <PopoverContent align="end" className="w-44 p-1">
@@ -1108,12 +1107,13 @@ export function TallyExpensesPage() {
                                 <Button
                                   type="button"
                                   variant="outline"
-                                  size="sm"
+                                  size="icon"
                                   onClick={() => handleOpenPreview(row.expenseInvoiceId)}
-                                  className="gap-1.5"
+                                  aria-label="Preview & Push"
+                                  title="Preview & Push"
+                                  className="h-8 w-8"
                                 >
-                                  <Eye className="h-3.5 w-3.5" />
-                                  Preview &amp; Push
+                                  <Eye className="h-4 w-4" />
                                 </Button>
                               </div>
                             </TableCell>

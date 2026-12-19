@@ -4,6 +4,8 @@ import {
   calcLinePaiseLocal,
   calculateInvoiceLocal,
   detectSupplyType,
+  evaluateMathExpression,
+  formatCalcAmountInr,
   parsePastedExpenseLines,
   roundNearestRupee,
   validateLineTaxRules,
@@ -140,5 +142,24 @@ describe('expense-calculator', () => {
     });
     expect(line.totalPaise).toBe(5180000);
     expect(line.netPaise).toBe(5080000);
+  });
+
+  it('evaluates arithmetic expressions safely for split invoice charges', () => {
+    expect(evaluateMathExpression('150+1750+350+1500')).toBe(3750);
+    expect(evaluateMathExpression('= 1,750 + 150.50')).toBe(1900.5);
+    expect(evaluateMathExpression('100 + 20 * 3')).toBe(160);
+    expect(evaluateMathExpression('(100 + 20) * 3')).toBe(360);
+    expect(evaluateMathExpression('100 / 4')).toBe(25);
+    expect(evaluateMathExpression('100 / 0')).toBeNull();
+    expect(evaluateMathExpression('150+')).toBeNull();
+    expect(evaluateMathExpression('abc')).toBeNull();
+    expect(evaluateMathExpression('')).toBeNull();
+    expect(evaluateMathExpression('100 - 250')).toBeNull();
+  });
+
+  it('formats calculated INR amounts cleanly without trailing .00', () => {
+    expect(formatCalcAmountInr(3750)).toBe('3750');
+    expect(formatCalcAmountInr(1900.5)).toBe('1900.5');
+    expect(formatCalcAmountInr(1900.556)).toBe('1900.56');
   });
 });

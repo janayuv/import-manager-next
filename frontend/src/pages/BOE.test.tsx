@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
@@ -1854,5 +1854,136 @@ describe('Stage 6: BOE Registry & Duty Calculation Engine', () => {
     expect(savedPayload?.interest).toBe(5022);
     expect(savedPayload?.shipmentMode).toBe('Air');
     expect(savedPayload?.airFreightBasis).toBe('actual_capped');
+  });
+
+  it('allows searching and selecting a shipment in BOEEntryPage shipment combobox', async () => {
+    vi.mocked(boeSummaryService.list).mockResolvedValue([]);
+    vi.mocked(boeService.list).mockResolvedValue([]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'sh-1',
+          supplierId: 'sup-1',
+          supplierName: 'INZI Controls Co Limited',
+          invoiceNumber: 'ICKK-1001',
+          invoiceDate: '2026-11-01',
+          goodsCategory: 'Parts',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Sea',
+          shipmentType: 'Dutiable',
+          blAwbNumber: 'BL-1',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 10,
+          etd: '',
+          eta: '',
+          status: 'In Transit',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+        {
+          id: 'sh-2',
+          supplierId: 'sup-2',
+          supplierName: 'Korea Wecosta Co Ltd',
+          invoiceNumber: 'KWC-2002',
+          invoiceDate: '2026-11-02',
+          goodsCategory: 'Parts',
+          invoiceValue: 2000,
+          invoiceCurrency: 'USD',
+          incoterm: 'EXW',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: 'AWB-2',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 5,
+          etd: '',
+          eta: '',
+          status: 'In Transit',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 2,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(boeEntryService.loadShipmentContext).mockImplementation(async (shipmentId) => ({
+      shipment: {
+        id: shipmentId,
+        invoiceNumber: shipmentId === 'sh-2' ? 'KWC-2002' : 'ICKK-1001',
+        invoiceCurrency: 'USD',
+        incoterm: shipmentId === 'sh-2' ? 'EXW' : 'CIF',
+      } as never,
+      params: {
+        shipmentId,
+        boeId: '',
+        supplierName: shipmentId === 'sh-2' ? 'Korea Wecosta Co Ltd' : 'INZI Controls Co Limited',
+        invoiceNumber: shipmentId === 'sh-2' ? 'KWC-2002' : 'ICKK-1001',
+        incoterm: shipmentId === 'sh-2' ? 'EXW' : 'CIF',
+        invoiceCurrency: 'USD',
+        status: 'Awaiting BOE Data',
+        exchangeRate: 84,
+        freightBasis: 'included',
+        airFreightBasis: 'actual_uncapped',
+        freightCost: 0,
+        exwCost: 0,
+        insuranceBasis: 'included',
+        insuranceRate: 0,
+        insuranceActual: 0,
+        interest: 0,
+        tradeAgreement: '',
+        lineItems: [],
+      } as unknown as BOECalcParams,
+      result: {
+        items: [],
+        totalInvoiceValue: 1000,
+        totalValueInr: 84000,
+        totalFreight: 0,
+        totalExw: 0,
+        totalInsurance: 0,
+        totalAssessableValue: 84000,
+        bcdTotal: 0,
+        swsTotal: 0,
+        igstTotal: 0,
+        interest: 0,
+        customsDutyTotal: 0,
+        hasBlockingBcdOverride: false,
+        cifZeroLocked: false,
+        payloadBytes: 128,
+        payloadWarning: false,
+      } as unknown as BOECalculationResult,
+      hasSaved: false,
+    }));
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <BOEEntryPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const shipmentCombobox = await screen.findByRole('combobox', { name: 'Shipment' });
+    await waitFor(() => expect(shipmentCombobox).toHaveTextContent(/ICKK-1001/i));
+
+    fireEvent.click(shipmentCombobox);
+    const popover = await screen.findByRole('dialog', { name: 'Shipment' });
+    const searchInput = within(popover).getByLabelText('Search shipment invoice, supplier, incoterm...');
+    fireEvent.change(searchInput, { target: { value: 'Wecosta' } });
+
+    expect(within(popover).queryByText(/ICKK-1001 — INZI Controls/i)).not.toBeInTheDocument();
+    fireEvent.click(within(popover).getByText(/KWC-2002 — Korea Wecosta/i));
+
+    await waitFor(() => {
+      expect(boeEntryService.loadShipmentContext).toHaveBeenCalledWith('sh-2');
+      expect(shipmentCombobox).toHaveTextContent(/KWC-2002/i);
+    });
   });
 });

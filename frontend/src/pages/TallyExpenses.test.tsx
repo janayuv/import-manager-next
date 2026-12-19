@@ -515,9 +515,15 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
     renderTallyExpenses();
     expect(await screen.findByText('KINVLCL262715765')).toBeInTheDocument();
 
-    // Direct row popover offers Bill Done only
+    // Direct row renders icon-only Mark Done and Preview & Push buttons, and popover offers Bill Done only
     const directRow = screen.getByText('2026-27/TI00671').closest('tr')!;
-    fireEvent.click(within(directRow).getByRole('button', { name: /Mark Done/i }));
+    const markDoneBtn = within(directRow).getByRole('button', { name: /Mark Done/i });
+    const previewPushBtn = within(directRow).getByRole('button', { name: /Preview & Push/i });
+    expect(markDoneBtn.textContent?.trim()).toBe('');
+    expect(markDoneBtn).toHaveAttribute('title', 'Mark Done');
+    expect(previewPushBtn.textContent?.trim()).toBe('');
+    expect(previewPushBtn).toHaveAttribute('title', 'Preview & Push');
+    fireEvent.click(markDoneBtn);
     expect(await screen.findByRole('button', { name: /Bill Done/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /CHA Done/i })).not.toBeInTheDocument();
     fireEvent.click(within(directRow).getByRole('button', { name: /Mark Done/i }));

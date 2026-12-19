@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableCombobox, type ComboboxOption } from '@/components/ui/searchable-combobox';
 import {
   Select,
   SelectContent,
@@ -244,6 +245,19 @@ export function BOEEntryPage() {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }, [includeSaved]);
+
+  const shipmentOptions = React.useMemo<ComboboxOption[]>(
+    () =>
+      shipments.map((sh) => ({
+        value: sh.id,
+        label: `${sh.invoiceNumber} — ${sh.supplierName} (${sh.incoterm})${savedShipmentIds.has(sh.id) ? ' [Saved]' : ''}`,
+        sublabel: [sh.invoiceDate, sh.blAwbNumber ? `BL/AWB: ${sh.blAwbNumber}` : '', sh.status]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+        keywords: `${sh.invoiceNumber} ${sh.supplierName} ${sh.incoterm} ${sh.blAwbNumber || ''}`,
+      })),
+    [shipments, savedShipmentIds],
+  );
 
   const displayBoes = React.useMemo(() => {
     if (params?.boeId && !boes.some((b) => b.id === params.boeId)) {
@@ -568,23 +582,17 @@ export function BOEEntryPage() {
                   <span>Include Saved / Reconciled</span>
                 </label>
               </div>
-              <Select value={selectedShipmentId} onValueChange={setSelectedShipmentId}>
-                <SelectTrigger id="boe-entry-shipment">
-                  <SelectValue placeholder={shipments.length === 0 ? 'No pending shipments' : 'Choose shipment'} />
-                </SelectTrigger>
-                <SelectContent>
-                  {shipments.length === 0 ? (
-                    <div className="p-2 text-xs text-muted-foreground">No pending shipments to calculate</div>
-                  ) : (
-                    shipments.map((sh) => (
-                      <SelectItem key={sh.id} value={sh.id}>
-                        {sh.invoiceNumber} — {sh.supplierName} ({sh.incoterm})
-                        {savedShipmentIds.has(sh.id) ? ' [Saved]' : ''}
-                      </SelectItem>
-                    ))
-                  )}
-                </SelectContent>
-              </Select>
+              <SearchableCombobox
+                triggerId="boe-entry-shipment"
+                ariaLabel="Shipment"
+                value={selectedShipmentId}
+                onValueChange={setSelectedShipmentId}
+                options={shipmentOptions}
+                placeholder={shipments.length === 0 ? 'No pending shipments' : 'Choose shipment'}
+                searchPlaceholder="Search shipment invoice, supplier, incoterm..."
+                emptyText={shipments.length === 0 ? 'No pending shipments to calculate' : 'No matching shipments.'}
+                disabled={shipments.length === 0}
+              />
             </div>
 
             <LinkedBoeSelector

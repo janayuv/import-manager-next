@@ -149,6 +149,19 @@ export function ExpensesPage() {
   const [providers, setProviders] = React.useState<ServiceProvider[]>([]);
   const [types, setTypes] = React.useState<ExpenseType[]>([]);
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
+
+  const shipmentFilterOptions = React.useMemo(
+    () => [
+      { value: 'all', label: 'All Shipments', keywords: 'all shipments' },
+      ...shipments.map((s) => ({
+        value: s.id,
+        label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
+        sublabel: `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`.trim() || undefined,
+        keywords: `${s.invoiceNumber} ${s.supplierName || ''} ${s.blAwbNumber || ''}`,
+      })),
+    ],
+    [shipments, dateFormat],
+  );
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const [shipmentFilter, setShipmentFilter] = React.useState(shipmentIdParam);
@@ -391,6 +404,7 @@ export function ExpensesPage() {
     let basePaise = 0;
     let gstPaise = 0;
     let tdsPaise = 0;
+    let grossPaise = 0;
     let netPaise = 0;
     let directNetPaise = 0;
     let directCount = 0;
@@ -417,6 +431,7 @@ export function ExpensesPage() {
       basePaise += calc.baseAmountPaise;
       gstPaise += calc.totalCgstPaise + calc.totalSgstPaise + calc.totalIgstPaise;
       tdsPaise += calc.totalTdsPaise;
+      grossPaise += calc.totalAmountPaise;
       netPaise += calc.netAmountPaise;
 
       if (bill.isPaidByClearingAgent) {
@@ -453,6 +468,7 @@ export function ExpensesPage() {
       basePaise,
       gstPaise,
       tdsPaise,
+      grossPaise,
       netPaise,
       directNetPaise,
       directCount,
@@ -2019,7 +2035,7 @@ export function ExpensesPage() {
 
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-sm font-bold text-primary">
-                            Net: INR {formatPaiseINR(billCalc.netAmountPaise)}
+                            Gross: INR {formatPaiseINR(billCalc.totalAmountPaise)}
                           </span>
                           <Button
                             type="button"
@@ -2309,6 +2325,9 @@ export function ExpensesPage() {
                           </span>
                           <span>TDS: INR {formatPaiseINR(billCalc.totalTdsPaise)}</span>
                           <span className="font-bold text-primary">
+                            Gross: INR {formatPaiseINR(billCalc.totalAmountPaise)}
+                          </span>
+                          <span>
                             Net: INR {formatPaiseINR(billCalc.netAmountPaise)}
                           </span>
                         </div>
@@ -2333,7 +2352,7 @@ export function ExpensesPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-5 space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                     <div className="rounded-lg border bg-card p-3">
                       <span className="text-xs text-muted-foreground">Total Base</span>
                       <div className="font-mono text-base font-bold mt-0.5">
@@ -2365,8 +2384,14 @@ export function ExpensesPage() {
                       </div>
                     </div>
                     <div className="rounded-lg border border-primary/40 bg-primary/5 p-3">
-                      <span className="text-xs text-primary font-semibold">Combined Net</span>
+                      <span className="text-xs text-primary font-semibold">Combined Gross</span>
                       <div className="font-mono text-lg font-extrabold text-primary mt-0.5">
+                        INR {formatPaiseINR(batchSummary.grossPaise)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border bg-card p-3">
+                      <span className="text-xs text-muted-foreground">Combined Net</span>
+                      <div className="font-mono text-base font-bold mt-0.5">
                         INR {formatPaiseINR(batchSummary.netPaise)}
                       </div>
                     </div>
@@ -2623,9 +2648,9 @@ export function ExpensesPage() {
                           CGST: {formatPaiseINR(preview.totalCgstPaise)} | SGST: {formatPaiseINR(preview.totalSgstPaise)} | IGST: {formatPaiseINR(preview.totalIgstPaise)}
                         </div>
                       </div>
-                      <div className="rounded-lg border border-border/80 bg-muted/40 p-4 shadow-xs">
-                        <span className="text-xs text-muted-foreground font-medium">Invoice Total</span>
-                        <div className="font-mono text-lg font-bold text-foreground mt-1">
+                      <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 shadow-xs">
+                        <span className="text-xs font-semibold text-primary">Invoice Total (Gross)</span>
+                        <div className="font-mono text-xl font-extrabold text-primary mt-1">
                           INR {formatPaiseINR(
                             preview.baseAmountPaise +
                               preview.totalCgstPaise +
@@ -2634,7 +2659,7 @@ export function ExpensesPage() {
                               roundOffPaiseVal
                           )}
                         </div>
-                        <div className="text-[10px] text-muted-foreground mt-0.5">
+                        <div className="text-[10px] text-primary/80 mt-0.5">
                           Base + GST (w/o TDS)
                         </div>
                       </div>
@@ -2663,9 +2688,9 @@ export function ExpensesPage() {
                           {roundOffOutOfRange ? `Max ±₹${MAX_ROUND_OFF_PAISE / 100}` : `Whole rupee (±₹${MAX_ROUND_OFF_PAISE / 100})`}
                         </span>
                       </div>
-                      <div className={`rounded-lg border p-4 shadow-xs ${negativeNetPayable ? 'border-destructive bg-destructive/10' : 'border-primary/40 bg-primary/5'}`}>
-                        <span className={`text-xs font-semibold ${negativeNetPayable ? 'text-destructive' : 'text-primary'}`}>Net Payable</span>
-                        <div className={`font-mono text-xl font-extrabold mt-1 ${negativeNetPayable ? 'text-destructive' : 'text-primary'}`}>
+                      <div className={`rounded-lg border p-4 shadow-xs ${negativeNetPayable ? 'border-destructive bg-destructive/10' : 'bg-card'}`}>
+                        <span className={`text-xs font-medium ${negativeNetPayable ? 'text-destructive font-semibold' : 'text-muted-foreground'}`}>Net Payable</span>
+                        <div className={`font-mono text-lg font-bold mt-1 ${negativeNetPayable ? 'text-destructive' : 'text-foreground'}`}>
                           INR {formatPaiseINR(preview.netAmountPaise + roundOffPaiseVal)}
                         </div>
                       </div>
@@ -2788,22 +2813,16 @@ export function ExpensesPage() {
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <Select
+              <SearchableCombobox
                 value={shipmentFilter || 'all'}
                 onValueChange={(v) => setShipmentFilter(v === 'all' ? '' : v)}
-              >
-                <SelectTrigger aria-label="Filter by shipment" className="w-64">
-                  <SelectValue placeholder="All shipments" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Shipments</SelectItem>
-                  {shipments.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.invoiceNumber} — {s.supplierName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={shipmentFilterOptions}
+                ariaLabel="Filter by shipment"
+                placeholder="All Shipments"
+                searchPlaceholder="Search shipment invoice or supplier..."
+                emptyText="No matching shipments."
+                className="w-72"
+              />
             </div>
 
             {displayInvoices.length > 0 && (
@@ -3350,22 +3369,16 @@ export function ExpensesPage() {
                 </SelectContent>
               </Select>
 
-              <Select
+              <SearchableCombobox
                 value={itemizedShipmentFilter}
                 onValueChange={setItemizedShipmentFilter}
-              >
-                <SelectTrigger className="w-52 h-9 text-xs">
-                  <SelectValue placeholder="All Shipments" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Shipments</SelectItem>
-                  {shipments.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.invoiceNumber} — {s.supplierName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={shipmentFilterOptions}
+                ariaLabel="Filter itemized lines by shipment"
+                placeholder="All Shipments"
+                searchPlaceholder="Search shipment invoice or supplier..."
+                emptyText="No matching shipments."
+                className="w-60 h-9 text-xs"
+              />
             </div>
 
             <Button
