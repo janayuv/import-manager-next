@@ -932,7 +932,7 @@ export function ExpensesPage() {
     return () => {
       cancelled = true;
     };
-  }, [invOpen, editingInv, shipmentId]);
+  }, [invOpen, editingInv, shipmentId, checklistRefreshTick]);
 
   React.useEffect(() => {
     if (
@@ -1773,6 +1773,7 @@ export function ExpensesPage() {
       }
       setChecklistRefreshTick((t) => t + 1);
       if (saveAndNew && !editingInv) {
+        setEditorChecklist(null);
         draftTouchedRef.current = false;
         autoPopulatedKeyRef.current = '';
         setInvoiceNo('');
