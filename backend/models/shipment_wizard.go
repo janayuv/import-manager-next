@@ -202,6 +202,8 @@ type FreezeReadinessReport struct {
 	BlockedItems            []WizardActivityState `json:"blockedItems"`
 	ExcludedInformational   []string              `json:"excludedInformational"`
 	SupplierPaymentStatus   string                `json:"supplierPaymentStatus"`
+	MissingRequiredExpenses []string              `json:"missingRequiredExpenses"`
+	ExpenseCriteriaWarnings []string              `json:"expenseCriteriaWarnings"`
 }
 
 // ShipmentWizardState is the complete hydrated dossier returned by GetWizardState and mutation methods.
@@ -223,9 +225,10 @@ type ShipmentWizardState struct {
 	BOE                     *WizardBOERef            `json:"boe,omitempty"`
 	BOEAttachments          []BOEAttachment          `json:"boeAttachments"`
 	Containers              []ShipmentContainer      `json:"containers"`
-	Expenses                []WizardExpenseRef       `json:"expenses"`
-	TotalExpensesPaise      int64                    `json:"totalExpensesPaise"`
-	FreezeReadiness         FreezeReadinessReport    `json:"freezeReadiness"`
+	Expenses                []WizardExpenseRef        `json:"expenses"`
+	TotalExpensesPaise      int64                     `json:"totalExpensesPaise"`
+	ExpenseChecklist        *ShipmentExpenseChecklist `json:"expenseChecklist,omitempty"`
+	FreezeReadiness         FreezeReadinessReport     `json:"freezeReadiness"`
 }
 
 // SetWizardActivityStatusRequest updates or unpins an independent activity's workflow status.

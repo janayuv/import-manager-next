@@ -732,6 +732,24 @@ func (r *ShipmentRepository) SetFrozen(id string, frozen bool) (models.Shipment,
 	return r.GetByID(id)
 }
 
+// SetFrozenTx updates the commercial freeze flag on an active shipment inside an existing transaction.
+func (r *ShipmentRepository) SetFrozenTx(tx *sql.Tx, id string, frozen bool) error {
+	val := 0
+	if frozen {
+		val = 1
+	}
+	nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+	res, err := tx.Exec(`UPDATE shipments SET is_frozen = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, val, nowUTC, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("shipment %q not found", id)
+	}
+	return nil
+}
+
 // SoftDelete marks a shipment row as deleted.
 func (r *ShipmentRepository) SoftDelete(id, userID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)

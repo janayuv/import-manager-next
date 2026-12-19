@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { toast } from 'sonner';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { ExpenseReportsPage } from '@/pages/ExpenseReportsPage';
 import { ExpensesPage } from '@/pages/ExpensesPage';
@@ -58,6 +59,7 @@ vi.mock('@/services/expense-service', async (importOriginal) => {
       deleteExpenseInvoice: vi.fn(),
       downloadBulkTemplateCsv: vi.fn(),
       importBulkCsv: vi.fn(),
+      getShipmentExpenseChecklist: vi.fn().mockResolvedValue(null),
     },
     expenseReportsService: {
       getReport: vi.fn(),
@@ -90,6 +92,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
       page: 1,
       pageSize: 500,
     });
+    vi.mocked(expenseService.getShipmentExpenseChecklist).mockResolvedValue(null as never);
   });
 
   it('renders expense ledger and handles duplicate line merge in multi-line invoice dialog', async () => {
@@ -130,6 +133,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'DHL Express',
         gstin: '29AAACD1234F1Z5',
         state: 'Karnataka',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -273,6 +277,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'Express CHA Services',
         gstin: '33AABCE1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: 'Ramesh',
         contactEmail: 'ramesh@cha.in',
         contactPhone: '9876543210',
@@ -510,6 +515,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'DHL Express',
         gstin: '27AAAAA0000A1Z5',
         state: 'Maharashtra',
+        gstTreatment: 'AUTO',
         contactPerson: 'Rahul',
         contactEmail: 'rahul@dhl.com',
         contactPhone: '9876543210',
@@ -564,6 +570,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
       name: 'FedEx Trade Networks',
       gstin: '27BBBBB1111B1Z6',
       state: 'Maharashtra',
+      gstTreatment: 'AUTO',
       contactPerson: 'Amit',
       contactEmail: 'amit@fedex.com',
       contactPhone: '9123456789',
@@ -611,6 +618,9 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
     // Add new provider
     fireEvent.change(screen.getByPlaceholderText(/DHL Global Forwarding/i), {
       target: { value: 'FedEx Trade Networks' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/15-digit GSTIN/i), {
+      target: { value: '07AAJCC7180M1Z5' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Add Provider/i }));
     await waitFor(() => expect(expenseService.createServiceProvider).toHaveBeenCalled());
@@ -695,6 +705,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'DHL Express',
         gstin: '29AAACD1234F1Z5',
         state: 'Karnataka',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -838,6 +849,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'MANTHRA SHIPPING',
         gstin: '33AABCE1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -975,8 +987,8 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
 
   it('supports marking expense invoice as paid by clearing agent and displays CHA reimbursement details', async () => {
     vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
-      { id: 'SP-LINER', name: 'Maersk Line India', gstin: '27AABCM1234F1Z1', state: 'MH', contactPerson: '', contactEmail: '', contactPhone: '', createdAt: '' },
-      { id: 'SP-CHA', name: 'Express Clearing & Forwarding', gstin: '27AABCE9876F1Z2', state: 'MH', contactPerson: '', contactEmail: '', contactPhone: '', createdAt: '' },
+      { id: 'SP-LINER', name: 'Maersk Line India', gstin: '27AABCM1234F1Z1', state: 'MH', gstTreatment: 'AUTO', contactPerson: '', contactEmail: '', contactPhone: '', createdAt: '' },
+      { id: 'SP-CHA', name: 'Express Clearing & Forwarding', gstin: '27AABCE9876F1Z2', state: 'MH', gstTreatment: 'AUTO', contactPerson: '', contactEmail: '', contactPhone: '', createdAt: '' },
     ]);
     vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
       { id: 'ET-LINER', name: 'Liner Charges', defaultCgstRateBp: 900, defaultSgstRateBp: 900, defaultIgstRateBp: 0, defaultTdsRateBp: 0, isActive: true, createdAt: '' },
@@ -1089,6 +1101,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'Fast Logistics',
         gstin: '33AAACF1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1196,6 +1209,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'MSC Shipping',
         gstin: '33AAACM1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1206,6 +1220,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'Chennai CFS',
         gstin: '33AAACC1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1216,6 +1231,7 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
         name: 'Apex CHA Services',
         gstin: '33AAACA1234F1Z5',
         state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1446,5 +1462,407 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
       expect(screen.queryByText('EXP-ALPHA')).not.toBeInTheDocument();
       expect(screen.getByText('EXP-BETA')).toBeInTheDocument();
     });
+  });
+
+  it('refreshes editorChecklist after Save & New without re-populating just-recorded expense types from stale state', async () => {
+    const initialChecklist = {
+      shipmentId: 'SH-AUTO-1',
+      cargoCategory: 'LCL',
+      incoterm: 'EXW',
+      exemptReason: '',
+      criteriaWarnings: [],
+      items: [
+        {
+          expenseTypeId: 'ET-CF',
+          expenseTypeName: 'Clearing & Forwarding LCL',
+          isRequired: true,
+          sortOrder: 10,
+          defaultServiceProviderId: 'SP-CHA',
+          defaultServiceProviderName: 'MANTHRA SHIPPING',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-WH',
+          expenseTypeName: 'Warehouse Charges-LCL',
+          isRequired: true,
+          sortOrder: 20,
+          defaultServiceProviderId: '',
+          defaultServiceProviderName: '',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+      ],
+      requiredMissing: 2,
+      missingRequiredNames: ['Clearing & Forwarding LCL', 'Warehouse Charges-LCL'],
+      recordedCount: 0,
+      missingCount: 2,
+      waivedCount: 0,
+      isComplete: false,
+    };
+    const refreshedChecklist = {
+      ...initialChecklist,
+      items: [
+        {
+          ...initialChecklist.items[0]!,
+          status: 'RECORDED',
+          recordedInvoiceCount: 1,
+          recordedAmountPaise: 500000,
+        },
+        initialChecklist.items[1]!,
+      ],
+      requiredMissing: 1,
+      missingRequiredNames: ['Warehouse Charges-LCL'],
+      recordedCount: 1,
+      missingCount: 1,
+      isComplete: false,
+    };
+
+    let resolveRefreshed!: (val: typeof refreshedChecklist) => void;
+    vi.mocked(expenseService.getShipmentExpenseChecklist)
+      .mockResolvedValueOnce(initialChecklist)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefreshed = resolve;
+          }),
+      );
+    vi.mocked(expenseService.listExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-CHA',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33ANGPK4730Q1ZP',
+        state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-CF',
+        name: 'Clearing & Forwarding LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-WH',
+        name: 'Warehouse Charges-LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-AUTO-1',
+          supplierId: 'SUP-1',
+          supplierName: 'Acme Corp',
+          invoiceNumber: 'INV-AUTO-1',
+          invoiceDate: '2026-11-10',
+          goodsCategory: 'Electronics',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'EXW',
+          shipmentMode: 'Sea',
+          shipmentType: 'LCL',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 0,
+          etd: '',
+          eta: '',
+          status: 'in-transit',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+    vi.mocked(expenseService.createExpenseInvoice).mockResolvedValue({ id: 'EINV-1' } as never);
+    const toastInfoSpy = vi.spyOn(toast, 'info');
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /New Expense Invoice/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/LCL · EXW — Recorded: 0 · Missing: 2 · Waived: 0/i)).toBeInTheDocument();
+      expect(screen.getAllByText('Suggested')).toHaveLength(2);
+    });
+
+    fireEvent.change(screen.getByLabelText(/Invoice No \*/i), { target: { value: 'CHA-001' } });
+    fireEvent.change(screen.getAllByLabelText(/Basic \(INR\)/i)[0]!, { target: { value: '5000' } });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Save & New$/i })[0]!);
+
+    await waitFor(() => {
+      expect(expenseService.createExpenseInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SH-AUTO-1',
+          invoiceNo: 'CHA-001',
+          lines: [expect.objectContaining({ expenseTypeId: 'ET-CF', amountPaise: 500000 })],
+        }),
+      );
+      expect(expenseService.getShipmentExpenseChecklist).toHaveBeenCalledTimes(2);
+    });
+    expect(toastInfoSpy).toHaveBeenCalledWith('1 unused suggested line(s) removed');
+
+    // While refreshed checklist is still pending, stale checklist must NOT re-populate Suggested lines
+    expect(screen.queryByText('Suggested')).not.toBeInTheDocument();
+
+    resolveRefreshed(refreshedChecklist);
+
+    await waitFor(() => {
+      expect(screen.getByText(/LCL · EXW — Recorded: 1 · Missing: 1 · Waived: 0/i)).toBeInTheDocument();
+      expect(screen.getAllByText('Suggested')).toHaveLength(1);
+    });
+    expect(screen.getByRole('combobox', { name: /Expense Type line 1/i })).toHaveTextContent(
+      'Warehouse Charges-LCL',
+    );
+    toastInfoSpy.mockRestore();
+  });
+
+  it('groups missing expenses by defaultServiceProviderId into batch bill cards on "Build bills from missing expenses"', async () => {
+    vi.mocked(expenseService.getShipmentExpenseChecklist).mockResolvedValue({
+      shipmentId: 'SH-GRP-1',
+      cargoCategory: 'LCL',
+      incoterm: 'EXW',
+      exemptReason: '',
+      criteriaWarnings: [],
+      items: [
+        {
+          expenseTypeId: 'ET-CF',
+          expenseTypeName: 'Clearing & Forwarding LCL',
+          isRequired: true,
+          sortOrder: 10,
+          defaultServiceProviderId: 'SP-CHA',
+          defaultServiceProviderName: 'MANTHRA SHIPPING',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-LCL',
+          expenseTypeName: 'LCL Charges',
+          isRequired: true,
+          sortOrder: 20,
+          defaultServiceProviderId: 'SP-CHA',
+          defaultServiceProviderName: 'MANTHRA SHIPPING',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-FRT',
+          expenseTypeName: 'Freight & Transport - Import SEA',
+          isRequired: true,
+          sortOrder: 30,
+          defaultServiceProviderId: 'SP-FRT',
+          defaultServiceProviderName: 'CU Global Logistics',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-WH',
+          expenseTypeName: 'Warehouse Charges-LCL',
+          isRequired: true,
+          sortOrder: 40,
+          defaultServiceProviderId: '',
+          defaultServiceProviderName: '',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+      ],
+      requiredMissing: 4,
+      missingRequiredNames: [
+        'Clearing & Forwarding LCL',
+        'LCL Charges',
+        'Freight & Transport - Import SEA',
+        'Warehouse Charges-LCL',
+      ],
+      recordedCount: 0,
+      missingCount: 4,
+      waivedCount: 0,
+      isComplete: false,
+    });
+    vi.mocked(expenseService.listExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-CHA',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33ANGPK4730Q1ZP',
+        state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+      {
+        id: 'SP-FRT',
+        name: 'CU Global Logistics',
+        gstin: '07AAJCC7180M1Z5',
+        state: 'Delhi',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-CF',
+        name: 'Clearing & Forwarding LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-LCL',
+        name: 'LCL Charges',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-FRT',
+        name: 'Freight & Transport - Import SEA',
+        defaultCgstRateBp: 0,
+        defaultSgstRateBp: 0,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-WH',
+        name: 'Warehouse Charges-LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-GRP-1',
+          supplierId: 'SUP-1',
+          supplierName: 'Acme Corp',
+          invoiceNumber: 'INV-GRP-1',
+          invoiceDate: '2026-11-10',
+          goodsCategory: 'Electronics',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'EXW',
+          shipmentMode: 'Sea',
+          shipmentType: 'LCL',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 0,
+          etd: '',
+          eta: '',
+          status: 'in-transit',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /New Expense Invoice/i }));
+    await waitFor(() => expect(screen.getByText('New Multi-Line Expense Invoice')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Multi-Provider Batch/i }));
+    const buildBtn = await screen.findByRole('button', {
+      name: /Build bills from missing expenses/i,
+    });
+    fireEvent.click(buildBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Bill #1')).toBeInTheDocument();
+      expect(screen.getByText('Bill #2')).toBeInTheDocument();
+      expect(screen.getByText('Bill #3')).toBeInTheDocument();
+      expect(screen.queryByText('Bill #4')).not.toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText('Suggested')).toHaveLength(4);
+    expect(screen.getAllByLabelText('Bill 1 Basic (INR)')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Bill 2 Basic (INR)')).toHaveLength(1);
+    expect(screen.getAllByLabelText('Bill 3 Basic (INR)')).toHaveLength(1);
+
+    expect(screen.getByRole('combobox', { name: 'Bill 1 Service Provider' })).toHaveTextContent(
+      'MANTHRA SHIPPING',
+    );
+    expect(screen.getByRole('combobox', { name: 'Bill 2 Service Provider' })).toHaveTextContent(
+      'CU Global Logistics',
+    );
+    expect(within(screen.getByText('Bill #3').closest('div')!).getByText('Select Service Provider')).toBeInTheDocument();
   });
 });

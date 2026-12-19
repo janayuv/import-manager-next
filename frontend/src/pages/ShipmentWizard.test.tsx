@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { ShipmentWizardPage } from '@/pages/ShipmentWizardPage';
 import { securityService } from '@/services/security-service';
 import { expenseService } from '@/services/expense-service';
@@ -14,6 +15,14 @@ import {
 } from '@/services/shipment-wizard-service';
 
 vi.mock('../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment_wizard/service.js', () => ({}));
+
+vi.mock('@/contexts/CompanyContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return {
+    ...actual,
+    useCompany: vi.fn(),
+  };
+});
 
 vi.mock('@/services/security-service', () => ({
   securityService: {
@@ -56,6 +65,9 @@ vi.mock('@/services/expense-service', async (importOriginal) => {
       createExpenseInvoice: vi.fn(),
       previewCalculation: vi.fn(),
       mergeDuplicateLines: vi.fn(),
+      getShipmentExpenseChecklist: vi.fn().mockResolvedValue(null),
+      waiveShipmentExpense: vi.fn(),
+      unwaiveShipmentExpense: vi.fn(),
     },
   };
 });
@@ -355,6 +367,8 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       blockedItems: [],
       excludedInformational: ['SUPPLIER_PAYMENT'],
       supplierPaymentStatus: 'PENDING',
+      missingRequiredExpenses: [],
+      expenseCriteriaWarnings: [],
     },
     ...overrides,
   };
@@ -396,6 +410,46 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
     vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(buildWizardStateSHP001());
     vi.mocked(shipmentWizardService.setActiveStep).mockResolvedValue();
     vi.mocked(shipmentWizardService.setActivityStatus).mockResolvedValue(buildWizardStateSHP001());
+    vi.mocked(useCompany).mockReturnValue({
+      loading: false,
+      isSwitching: false,
+      currentCompany: {
+        id: 'comp_default',
+        name: 'Primary Company',
+        shortCode: 'PRIMARY',
+        iecCode: '',
+        gstin: '',
+        pan: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: '',
+        state: '',
+        postalCode: '',
+        country: 'India',
+        phone: '',
+        email: '',
+        website: '',
+        beneficiaryName: '',
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
+        swiftCode: '',
+        bankBranch: '',
+        bankAddress: '',
+        logoData: '',
+        baseCurrency: 'INR',
+        financialYearFrom: '04-01',
+        financialYearTo: '03-31',
+        isDefault: true,
+        isActive: true,
+      },
+      companies: [],
+      switchCompany: vi.fn(),
+      createCompany: vi.fn(),
+      updateCompany: vi.fn(),
+      deleteCompany: vi.fn(),
+      refreshCompanies: vi.fn(),
+    });
   });
 
   it('renders resumable shipment queue with progress badges, search, all filter tabs, and + New Shipment', async () => {
@@ -1073,6 +1127,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         name: 'Prime CHA Services',
         gstin: '',
         state: '',
+        gstTreatment: 'AUTO',
         contactPerson: '',
         contactEmail: '',
         contactPhone: '',
@@ -1129,6 +1184,121 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     });
   });
 
+  it('Step 6: + Add Expense Bill with company GSTIN 33... and provider GSTIN 07... populates IGST (not unknown CGST+SGST)', async () => {
+    vi.mocked(useCompany).mockReturnValue({
+      loading: false,
+      isSwitching: false,
+      currentCompany: {
+        id: 'comp_tn',
+        name: 'Inzi Controls India',
+        shortCode: 'INZI',
+        iecCode: '',
+        gstin: '33AAACI1234F1Z9',
+        pan: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        postalCode: '',
+        country: 'India',
+        phone: '',
+        email: '',
+        website: '',
+        beneficiaryName: '',
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
+        swiftCode: '',
+        bankBranch: '',
+        bankAddress: '',
+        logoData: '',
+        baseCurrency: 'INR',
+        financialYearFrom: '04-01',
+        financialYearTo: '03-31',
+        isDefault: true,
+        isActive: true,
+      },
+      companies: [],
+      switchCompany: vi.fn(),
+      createCompany: vi.fn(),
+      updateCompany: vi.fn(),
+      deleteCompany: vi.fn(),
+      refreshCompanies: vi.fn(),
+    });
+
+    const step6State = buildWizardStateSHP001({
+      currentStepKey: 'expenses',
+      expenses: [],
+      totalExpensesPaise: 0,
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(step6State);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-DL',
+        name: 'CU Global Logistics',
+        gstin: '07AAJCC7180M1Z5',
+        state: 'Delhi',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-1',
+        name: 'Clearing & Forwarding',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.createExpenseInvoice).mockResolvedValue({
+      id: 'EXP-IGST-1',
+    } as never);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /\+ Add Expense Bill/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Expense Bill/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Expense Invoice No/i)).toBeInTheDocument();
+    });
+
+    expect(screen.getByLabelText(/CGST % line 1/i)).toHaveValue(0);
+    expect(screen.getByLabelText(/SGST % line 1/i)).toHaveValue(0);
+    expect(screen.getByLabelText(/IGST % line 1/i)).toHaveValue(18);
+
+    fireEvent.change(screen.getByLabelText(/Expense Invoice No/i), { target: { value: 'BILL-IGST-01' } });
+    fireEvent.change(screen.getByLabelText(/Basic \(INR\)/i), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense Bill/i }));
+
+    await waitFor(() => {
+      expect(expenseService.createExpenseInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shipmentId: 'SHP-001',
+          serviceProviderId: 'SP-DL',
+          invoiceNo: 'BILL-IGST-01',
+          lines: expect.arrayContaining([
+            expect.objectContaining({
+              expenseTypeId: 'ET-1',
+              amountPaise: 500000,
+              cgstRateBp: 0,
+              sgstRateBp: 0,
+              igstRateBp: 1800,
+            }),
+          ]),
+        }),
+      );
+    });
+  });
+
   it('Step 7: displays readiness summary and opens Confirmation Warning Dialog before freezeShipment with overrideReason', async () => {
     const step7State = buildWizardStateSHP001({
       currentStepKey: 'freeze',
@@ -1172,6 +1342,8 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         ],
         excludedInformational: ['SUPPLIER_PAYMENT'],
         supplierPaymentStatus: 'PENDING',
+        missingRequiredExpenses: [],
+        expenseCriteriaWarnings: [],
       },
     });
     const frozenState = buildWizardStateSHP001({
@@ -1568,5 +1740,359 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Move to Warehouse/i }));
     expect(screen.getByLabelText(/Warehouse Name/i)).toHaveValue('Chennai South CFS');
+  });
+
+  it('Step 6: renders ShipmentExpenseChecklistCard with Waive and Undo controls', async () => {
+    const initialChecklist = {
+      shipmentId: 'SHP-001',
+      cargoCategory: 'LCL',
+      incoterm: 'EXW',
+      exemptReason: '',
+      criteriaWarnings: [],
+      items: [
+        {
+          expenseTypeId: 'ET-WH',
+          expenseTypeName: 'Warehouse Charges-LCL',
+          isRequired: true,
+          sortOrder: 40,
+          defaultServiceProviderId: '',
+          defaultServiceProviderName: '',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-TR',
+          expenseTypeName: 'Transport Charges-LCL',
+          isRequired: true,
+          sortOrder: 30,
+          defaultServiceProviderId: '',
+          defaultServiceProviderName: '',
+          status: 'WAIVED',
+          waiveReason: 'Direct delivery',
+          waivedBy: 'admin',
+          waivedAt: '2026-12-19',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+      ],
+      requiredMissing: 1,
+      missingRequiredNames: ['Warehouse Charges-LCL'],
+      recordedCount: 0,
+      missingCount: 1,
+      waivedCount: 1,
+      isComplete: false,
+    };
+    const waivedChecklist = {
+      ...initialChecklist,
+      items: [
+        { ...initialChecklist.items[0]!, status: 'WAIVED', waiveReason: 'No warehouse used' },
+        initialChecklist.items[1]!,
+      ],
+      requiredMissing: 0,
+      missingRequiredNames: [],
+      missingCount: 0,
+      waivedCount: 2,
+      isComplete: true,
+    };
+    const step6State = buildWizardStateSHP001({
+      currentStepKey: 'expenses',
+      shipment: { ...buildWizardStateSHP001().shipment, shipmentMode: 'Sea', shipmentType: 'LCL', incoterm: 'EXW' },
+      expenseChecklist: initialChecklist,
+    });
+
+    vi.mocked(shipmentWizardService.getWizardState)
+      .mockResolvedValueOnce(step6State)
+      .mockResolvedValueOnce({ ...step6State, expenseChecklist: waivedChecklist })
+      .mockResolvedValueOnce(step6State);
+    vi.mocked(expenseService.waiveShipmentExpense).mockResolvedValueOnce(waivedChecklist);
+    vi.mocked(expenseService.unwaiveShipmentExpense).mockResolvedValueOnce(initialChecklist);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const card = await screen.findByRole('region', { name: /Expected Expense Checklist/i });
+    expect(within(card).getByText('Warehouse Charges-LCL')).toBeInTheDocument();
+    expect(within(card).getByText('Direct delivery')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: /Waive Warehouse Charges-LCL/i }));
+    const waiveDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(waiveDialog).getByLabelText(/Waive Reason/i), {
+      target: { value: 'No warehouse used' },
+    });
+    fireEvent.click(within(waiveDialog).getByRole('button', { name: /Confirm Waive/i }));
+
+    await waitFor(() => {
+      expect(expenseService.waiveShipmentExpense).toHaveBeenCalledWith(
+        'SHP-001',
+        'ET-WH',
+        'No warehouse used',
+      );
+    });
+
+    fireEvent.click(within(card).getByRole('button', { name: /Undo waive Transport Charges-LCL/i }));
+    await waitFor(() => {
+      expect(expenseService.unwaiveShipmentExpense).toHaveBeenCalledWith('SHP-001', 'ET-TR');
+    });
+  });
+
+  it('Step 6: auto-populates missing lines matching provider or empty default, tags Suggested, appends remaining, and drops unused on save', async () => {
+    vi.mocked(useCompany).mockReturnValue({
+      loading: false,
+      isSwitching: false,
+      currentCompany: {
+        id: 'comp_tn',
+        name: 'Inzi Controls India',
+        shortCode: 'INZI',
+        iecCode: '',
+        gstin: '33AAACI1234F1Z9',
+        pan: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        postalCode: '',
+        country: 'India',
+        phone: '',
+        email: '',
+        website: '',
+        beneficiaryName: '',
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
+        swiftCode: '',
+        bankBranch: '',
+        bankAddress: '',
+        logoData: '',
+        baseCurrency: 'INR',
+        financialYearFrom: '04-01',
+        financialYearTo: '03-31',
+        isDefault: true,
+        isActive: true,
+      },
+      companies: [],
+      switchCompany: vi.fn(),
+      createCompany: vi.fn(),
+      updateCompany: vi.fn(),
+      deleteCompany: vi.fn(),
+      refreshCompanies: vi.fn(),
+    });
+    const checklist = {
+      shipmentId: 'SHP-001',
+      cargoCategory: 'LCL',
+      incoterm: 'EXW',
+      exemptReason: '',
+      criteriaWarnings: [],
+      items: [
+        {
+          expenseTypeId: 'ET-CHA',
+          expenseTypeName: 'Clearing & Forwarding LCL',
+          isRequired: true,
+          sortOrder: 10,
+          defaultServiceProviderId: 'SP-CHA',
+          defaultServiceProviderName: 'MANTHRA SHIPPING',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-ANY',
+          expenseTypeName: 'Warehouse Charges-LCL',
+          isRequired: true,
+          sortOrder: 20,
+          defaultServiceProviderId: '',
+          defaultServiceProviderName: '',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+        {
+          expenseTypeId: 'ET-OTHER',
+          expenseTypeName: 'Freight & Transport - Import SEA',
+          isRequired: true,
+          sortOrder: 30,
+          defaultServiceProviderId: 'SP-FRT',
+          defaultServiceProviderName: 'CU Global Logistics',
+          status: 'MISSING',
+          waiveReason: '',
+          waivedBy: '',
+          waivedAt: '',
+          recordedInvoiceCount: 0,
+          recordedAmountPaise: 0,
+        },
+      ],
+      requiredMissing: 3,
+      missingRequiredNames: [
+        'Clearing & Forwarding LCL',
+        'Warehouse Charges-LCL',
+        'Freight & Transport - Import SEA',
+      ],
+      recordedCount: 0,
+      missingCount: 3,
+      waivedCount: 0,
+      isComplete: false,
+    };
+    const step6State = buildWizardStateSHP001({
+      currentStepKey: 'expenses',
+      shipment: { ...buildWizardStateSHP001().shipment, shipmentMode: 'Sea', shipmentType: 'LCL', incoterm: 'EXW' },
+      expenseChecklist: checklist,
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(step6State);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-CHA',
+        name: 'MANTHRA SHIPPING',
+        gstin: '33ANGPK4730Q1ZP',
+        state: 'Tamil Nadu',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+      {
+        id: 'SP-FRT',
+        name: 'CU Global Logistics',
+        gstin: '07AAJCC7180M1Z5',
+        state: 'Delhi',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-CHA',
+        name: 'Clearing & Forwarding LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-ANY',
+        name: 'Warehouse Charges-LCL',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+      {
+        id: 'ET-OTHER',
+        name: 'Freight & Transport - Import SEA',
+        defaultCgstRateBp: 0,
+        defaultSgstRateBp: 0,
+        defaultIgstRateBp: 1800,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.createExpenseInvoice).mockResolvedValue({ id: 'EXP-SUGG-1' } as never);
+    const toastInfoSpy = vi.spyOn(toast, 'info');
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Add Expense Bill/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByText(/LCL · EXW — Recorded: 0 · Missing: 3 · Waived: 0/i)).toBeInTheDocument();
+      expect(within(dialog).getAllByText('Suggested').length).toBe(2);
+    });
+
+    // Only ET-CHA (matches SP-CHA) and ET-ANY (empty default) should be auto-populated; ET-OTHER belongs to SP-FRT
+    expect(within(dialog).getAllByLabelText(/Basic \(INR\)/i)).toHaveLength(2);
+    expect(within(dialog).getAllByLabelText(/Basic \(INR\)/i)[0]).toHaveValue('');
+
+    // Load missing expected lines appends the 3rd item (ET-OTHER) without duplicating the first 2
+    fireEvent.click(within(dialog).getByRole('button', { name: /Load missing expected lines/i }));
+    await waitFor(() => {
+      expect(within(dialog).getAllByLabelText(/Basic \(INR\)/i)).toHaveLength(3);
+    });
+
+    // Fill only line 1 and leave lines 2 & 3 empty -> unused suggested lines dropped on save
+    fireEvent.change(within(dialog).getByLabelText(/Expense Invoice No/i), { target: { value: 'BILL-AUTO-1' } });
+    fireEvent.change(within(dialog).getAllByLabelText(/Basic \(INR\)/i)[0]!, { target: { value: '12000' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save Expense Bill/i }));
+
+    await waitFor(() => {
+      expect(expenseService.createExpenseInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lines: [
+            expect.objectContaining({
+              expenseTypeId: 'ET-CHA',
+              amountPaise: 1200000,
+            }),
+          ],
+        }),
+      );
+      expect(toastInfoSpy).toHaveBeenCalledWith('2 unused suggested line(s) removed');
+    });
+    toastInfoSpy.mockRestore();
+  });
+
+  it('Step 7: lists missingRequiredExpenses and expenseCriteriaWarnings in summary and freeze AlertDialog', async () => {
+    const step7State = buildWizardStateSHP001({
+      currentStepKey: 'freeze',
+      shipment: { ...buildWizardStateSHP001().shipment, shipmentMode: 'Sea', shipmentType: 'LCL', incoterm: 'EXW' },
+      freezeReadiness: {
+        shipmentId: 'SHP-001',
+        isFrozen: false,
+        canFreezeWithoutWarning: false,
+        requiresOverride: true,
+        completedCount: 5,
+        optionalCount: 0,
+        pendingCount: 0,
+        blockedCount: 0,
+        pendingItems: [],
+        blockedItems: [],
+        excludedInformational: ['SUPPLIER_PAYMENT'],
+        supplierPaymentStatus: 'PENDING',
+        missingRequiredExpenses: ['Warehouse Charges-LCL', 'Freight & Transport - Import SEA'],
+        expenseCriteriaWarnings: ["Shipment Type (LCL/FCL) not set — expected expenses can't be checked"],
+      },
+    });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step7State);
+    vi.mocked(shipmentWizardService.freezeShipment).mockResolvedValueOnce({
+      ...step7State,
+      shipment: { ...step7State.shipment, isFrozen: true },
+    });
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const workspace = await screen.findByRole('region', { name: /Active Milestone Workspace/i });
+    expect(within(workspace).getByText('Warehouse Charges-LCL')).toBeInTheDocument();
+    expect(within(workspace).getByText('Freight & Transport - Import SEA')).toBeInTheDocument();
+    expect(within(workspace).getByText(/Shipment Type \(LCL\/FCL\) not set/i)).toBeInTheDocument();
+
+    fireEvent.click(within(workspace).getByRole('button', { name: /^Freeze Shipment$/i }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(
+        /SHP-001 \(LCL · EXW\) is missing required expenses: Warehouse Charges-LCL, Freight & Transport - Import SEA/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Shipment Type \(LCL\/FCL\) not set/i)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Freeze anyway/i }));
+    await waitFor(() => {
+      expect(shipmentWizardService.freezeShipment).toHaveBeenCalledWith({
+        shipmentId: 'SHP-001',
+        confirmIncompleteFreeze: true,
+        overrideReason: undefined,
+      });
+    });
   });
 });

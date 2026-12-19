@@ -18,6 +18,10 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 // @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * FreezeShipment freezes a shipment (is_frozen = 1) at Milestone 7, requiring ConfirmIncompleteFreeze=true
  * when operational/customs/expense items remain PENDING/IN_PROGRESS/BLOCKED (excluding SUPPLIER_PAYMENT).
@@ -133,6 +137,13 @@ export function SetActivityStatus(req: models$0.SetWizardActivityStatusRequest):
     return $Call.ByID(2014243261, req).then(($result: any) => {
         return $$createType0($result);
     });
+}
+
+/**
+ * SetChecklistProvider wires the optional expense checklist provider used for freeze readiness evaluation.
+ */
+export function SetChecklistProvider(provider: $models.ChecklistProvider): $CancellablePromise<void> {
+    return $Call.ByID(1415014495, provider);
 }
 
 /**

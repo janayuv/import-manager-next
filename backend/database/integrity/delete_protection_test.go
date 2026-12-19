@@ -586,3 +586,57 @@ func TestTallyExpenseForeignKeyDependencyChecks(t *testing.T) {
 	assertDep("expense_types", "ET-TE-1", "tally_expense_type_mappings", "expense_type_id")
 	assertDep("expense_invoices", "EINV-TE-1", "tally_expense_logs", "expense_invoice_id")
 }
+
+func TestExpenseConditionsAndWaiversDeleteProtection(t *testing.T) {
+	rt := setupTestRuntime(t)
+	db := rt.DB.DB()
+
+	stmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, phone, is_active) VALUES ('SUP-EC-1', 'EC Sup', 'JP', 'ec@sup.jp', '+811234', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		 VALUES ('SHP-EC-1', 'SUP-EC-1', 'INV-EC-1', '2026-12-19', 'Parts', 500, 'USD', 'EXW')`,
+		`INSERT INTO service_providers (id, name) VALUES ('SP-EC-1', 'Manthra Shipping')`,
+		`INSERT INTO expense_types (id, name) VALUES ('ET-EC-1', 'LCL Charges')`,
+		`INSERT INTO expense_types (id, name) VALUES ('ET-EC-2', 'Warehouse Charges-LCL')`,
+		`INSERT INTO expense_condition_rules (id, cargo_category, incoterm, expense_type_id, default_service_provider_id)
+		 VALUES ('ECR-DP-1', 'LCL', 'EXW', 'ET-EC-1', 'SP-EC-1')`,
+		`INSERT INTO shipment_expense_waivers (id, shipment_id, expense_type_id, reason, waived_by)
+		 VALUES ('SEW-DP-1', 'SHP-EC-1', 'ET-EC-2', 'Direct delivery', 'admin')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	assertDep := func(parentTable, parentID, wantChild, wantFK string) {
+		t.Helper()
+		dep, err := integrity.CheckDependencies(t.Context(), db, parentTable, parentID, false)
+		if err != nil || dep == nil || !strings.HasPrefix(dep.Message, "DEPENDENCY:") {
+			t.Fatalf("expected DEPENDENCY violation for %s(%s), got dep=%+v err=%v", parentTable, parentID, dep, err)
+		}
+		for _, d := range dep.Dependencies {
+			if d.ChildTable == wantChild && d.ForeignKey == wantFK {
+				return
+			}
+		}
+		t.Fatalf("expected %s.%s dependency on %s, got %+v", wantChild, wantFK, parentTable, dep.Dependencies)
+	}
+
+	assertDep("expense_types", "ET-EC-1", "expense_condition_rules", "expense_type_id")
+	assertDep("expense_types", "ET-EC-2", "shipment_expense_waivers", "expense_type_id")
+	assertDep("service_providers", "SP-EC-1", "expense_condition_rules", "default_service_provider_id")
+	assertDep("shipments", "SHP-EC-1", "shipment_expense_waivers", "shipment_id")
+
+	// DB-level BEFORE DELETE triggers must abort direct hard-deletes.
+	for _, q := range []string{
+		`DELETE FROM expense_types WHERE id = 'ET-EC-1'`,
+		`DELETE FROM expense_types WHERE id = 'ET-EC-2'`,
+		`DELETE FROM service_providers WHERE id = 'SP-EC-1'`,
+		`DELETE FROM shipments WHERE id = 'SHP-EC-1'`,
+	} {
+		if _, err := db.Exec(q); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY RESTRICTION") {
+			t.Fatalf("expected %q to fail with FOREIGN KEY RESTRICTION, got: %v", q, err)
+		}
+	}
+}

@@ -1765,3 +1765,175 @@ func TestFinalReviewFixes_ClearPinsOnPartialSaveAndValidation(t *testing.T) {
 		t.Fatalf("expected invalid gateInDate error, got %v", err)
 	}
 }
+
+func TestFreezeReadiness_MissingRequiredExpensesAndDDPExemption(t *testing.T) {
+	env := setupWizardEnv(t)
+	env.wiz.SetChecklistProvider(env.expSvc)
+	sup, item := createBaseSupplierAndItem(t, env)
+
+	etWarehouse, err := env.expSvc.CreateExpenseType(models.ExpenseTypeInput{
+		Name:              "Warehouse Charges-LCL",
+		DefaultCGSTRateBP: 900,
+		DefaultSGSTRateBP: 900,
+		IsActive:          true,
+	})
+	if err != nil {
+		t.Fatalf("create expense type: %v", err)
+	}
+	if _, err := env.expSvc.CreateExpenseConditionRule(models.ExpenseConditionRuleInput{
+		CargoCategory: "LCL",
+		Incoterm:      "EXW",
+		ExpenseTypeID: etWarehouse.ID,
+		IsRequired:    true,
+		SortOrder:     10,
+		IsActive:      true,
+	}); err != nil {
+		t.Fatalf("create condition rule: %v", err)
+	}
+
+	// Helper to create a shipment with all operational activities complete except expenses.
+	createCompleteShipment := func(invNo, incoterm, mode, shipType, boeNum string) models.Shipment {
+		t.Helper()
+		boeRec, bErr := env.boeSvc.Create(models.BOEDetailInput{
+			BENumber:      boeNum,
+			BEDate:        "2026-11-12",
+			Location:      "INMAA4",
+			BOEStage:      "FINAL_COPY",
+			DutyPaid:      25000,
+			ChallanNumber: "CH-" + boeNum,
+			PaymentDate:   "2026-11-12",
+		})
+		if bErr != nil {
+			t.Fatalf("create BOE %s: %v", boeNum, bErr)
+		}
+		sh, sErr := env.shipRepo.Create(models.ShipmentInput{
+			SupplierID:      sup.ID,
+			InvoiceNumber:   invNo,
+			InvoiceDate:     "2026-11-12",
+			GoodsCategory:   "Spares",
+			InvoiceValue:    500,
+			InvoiceCurrency: "USD",
+			Incoterm:        incoterm,
+			ShipmentMode:    mode,
+			ShipmentType:    shipType,
+			BLAWBNumber:     "BL-" + invNo,
+			BLAWBDate:       "2026-11-12",
+			BOEID:           boeRec.ID,
+			Status:          "delivered",
+			DateOfDelivery:  "2026-11-14",
+		})
+		if sErr != nil {
+			t.Fatalf("create shipment %s: %v", invNo, sErr)
+		}
+		if _, iErr := env.invWizSvc.SaveInvoice(models.SaveInvoiceRequest{
+			ShipmentID:           sh.ID,
+			Finalize:             true,
+			LineTotalDecimals:    2,
+			InvoiceTotalDecimals: 2,
+			Lines:                []models.InvoiceLineInput{{ItemID: item.ID, Quantity: 10, UnitPrice: 50.0}},
+		}); iErr != nil {
+			t.Fatalf("finalize invoice %s: %v", invNo, iErr)
+		}
+		if _, cErr := env.db.Exec(`
+			INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+			VALUES (?, ?, ?, ?, ?, 'Reconciled', '{}', '[]', '{}')`,
+			"BOEC-"+invNo, sh.ID, boeRec.ID, sup.SupplierName, invNo,
+		); cErr != nil {
+			t.Fatalf("insert boe calc %s: %v", invNo, cErr)
+		}
+		if _, aErr := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:   sh.ID,
+			ActivityCode: models.WizardActivityExpensesEntry,
+			Status:       models.WizardStatusCompleted,
+		}); aErr != nil {
+			t.Fatalf("pin EXPENSES_ENTRY COMPLETED for %s: %v", invNo, aErr)
+		}
+		return sh
+	}
+
+	// 1. LCL + EXW shipment with EXPENSES_ENTRY pinned to COMPLETED, but missing Warehouse Charges-LCL
+	shLCL := createCompleteShipment("INV-COND-LCL", "EXW", "Sea", "LCL", "BE-COND-1")
+
+	stateLCL, err := env.wiz.GetWizardState(shLCL.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState LCL: %v", err)
+	}
+	if expAct := findActivity(t, stateLCL, models.WizardActivityExpensesEntry); expAct.Status != models.WizardStatusCompleted {
+		t.Fatalf("EXPENSES_ENTRY status must remain COMPLETED (not mutated), got %s", expAct.Status)
+	}
+	if stateLCL.ExpenseChecklist == nil || len(stateLCL.ExpenseChecklist.MissingRequiredNames) != 1 {
+		t.Fatalf("expected ExpenseChecklist populated with 1 missing required item, got %+v", stateLCL.ExpenseChecklist)
+	}
+
+	readiness, err := env.wiz.GetFreezeReadiness(shLCL.ID)
+	if err != nil {
+		t.Fatalf("GetFreezeReadiness LCL: %v", err)
+	}
+	if !readiness.RequiresOverride || readiness.CanFreezeWithoutWarning {
+		t.Fatalf("expected RequiresOverride=true and CanFreezeWithoutWarning=false, got %+v", readiness)
+	}
+	if len(readiness.MissingRequiredExpenses) != 1 || readiness.MissingRequiredExpenses[0] != "Warehouse Charges-LCL" {
+		t.Fatalf("expected MissingRequiredExpenses=[Warehouse Charges-LCL], got %+v", readiness.MissingRequiredExpenses)
+	}
+
+	// ListWizardShipments should reflect IN_PROGRESS (not READY_TO_FREEZE) due to missing expense
+	queue, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{Search: "INV-COND-LCL"})
+	if err != nil || len(queue) != 1 {
+		t.Fatalf("ListWizardShipments LCL: len=%d err=%v", len(queue), err)
+	}
+	if queue[0].OverallStatus != models.WizardOverallInProgress {
+		t.Fatalf("expected OverallStatus=IN_PROGRESS when required expense missing, got %s", queue[0].OverallStatus)
+	}
+
+	// FreezeShipment without ConfirmIncompleteFreeze fails
+	if _, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              shLCL.ID,
+		ConfirmIncompleteFreeze: false,
+	}); err == nil {
+		t.Fatalf("expected FreezeShipment with ConfirmIncompleteFreeze=false to fail when required expense is missing")
+	}
+
+	// FreezeShipment with ConfirmIncompleteFreeze=true succeeds and appends "Warehouse Charges-LCL" to freeze_override_reason
+	frozenLCL, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              shLCL.ID,
+		ConfirmIncompleteFreeze: true,
+		OverrideReason:          "Vendor delayed invoice",
+	})
+	if err != nil {
+		t.Fatalf("FreezeShipment with confirmation failed: %v", err)
+	}
+	if !frozenLCL.Shipment.IsFrozen || !frozenLCL.FreezeOverrideConfirmed {
+		t.Fatalf("expected frozen shipment with override confirmed, got %+v", frozenLCL)
+	}
+	if !strings.Contains(frozenLCL.FreezeOverrideReason, "Warehouse Charges-LCL") || !strings.Contains(frozenLCL.FreezeOverrideReason, "Vendor delayed invoice") {
+		t.Fatalf("expected FreezeOverrideReason to contain both user reason and 'Warehouse Charges-LCL', got %q", frozenLCL.FreezeOverrideReason)
+	}
+
+	var dbOverrideReason string
+	if err := env.db.QueryRow(`SELECT COALESCE(freeze_override_reason, '') FROM shipment_clearance_workflows WHERE shipment_id = ?`, shLCL.ID).Scan(&dbOverrideReason); err != nil {
+		t.Fatalf("query freeze_override_reason: %v", err)
+	}
+	if !strings.Contains(dbOverrideReason, "Warehouse Charges-LCL") {
+		t.Fatalf("expected persisted freeze_override_reason to contain 'Warehouse Charges-LCL', got %q", dbOverrideReason)
+	}
+
+	// 2. DDP shipment freezes without warning (RequiresOverride == false for expenses)
+	shDDP := createCompleteShipment("INV-COND-DDP", "DDP", "Sea", "LCL", "BE-COND-2")
+	readyDDP, err := env.wiz.GetFreezeReadiness(shDDP.ID)
+	if err != nil {
+		t.Fatalf("GetFreezeReadiness DDP: %v", err)
+	}
+	if readyDDP.RequiresOverride || !readyDDP.CanFreezeWithoutWarning || len(readyDDP.MissingRequiredExpenses) != 0 || len(readyDDP.ExpenseCriteriaWarnings) != 0 {
+		t.Fatalf("expected DDP shipment to have RequiresOverride=false and no expense warnings, got %+v", readyDDP)
+	}
+	frozenDDP, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
+		ShipmentID:              shDDP.ID,
+		ConfirmIncompleteFreeze: false,
+	})
+	if err != nil {
+		t.Fatalf("expected DDP shipment to freeze without confirmation, got %v", err)
+	}
+	if !frozenDDP.Shipment.IsFrozen || frozenDDP.FreezeOverrideConfirmed {
+		t.Fatalf("expected clean freeze on DDP shipment, got %+v", frozenDDP)
+	}
+}

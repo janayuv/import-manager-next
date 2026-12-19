@@ -116,7 +116,7 @@ func setupExpenseTestEnv(t *testing.T, companyID string) *expenseTestEnv {
 
 	spDirect, err := expSvc.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "CU Global Logistics",
-		GSTIN: "29AAACC1234F1Z5",
+		GSTIN: "29AAACC1234F1Z4",
 		State: "Karnataka",
 	})
 	if err != nil {
@@ -124,7 +124,7 @@ func setupExpenseTestEnv(t *testing.T, companyID string) *expenseTestEnv {
 	}
 	spVendor, err := expSvc.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "Ennore Cargo",
-		GSTIN: "33AAACE1234F1Z5",
+		GSTIN: "33AAACE1234F1ZD",
 		State: "Tamil Nadu",
 	})
 	if err != nil {
@@ -670,7 +670,7 @@ func TestExpenseSafety_Check5AllocationScanAndClubbedDuplicate(t *testing.T) {
 	// 2. Clubbed Tally voucher Vch 253 (header <AMOUNT> omitted = 0, Journal type = "Journal", contains TLLIS102603590/11.11.26)
 	spYasuda, err := env.expSvc.CreateServiceProvider(models.ServiceProviderInput{
 		Name:  "YASUDA LOGISTICS",
-		GSTIN: "33AAACY1234F1Z5",
+		GSTIN: "33AAACY1234F1ZT",
 		State: "Tamil Nadu",
 	})
 	if err != nil {

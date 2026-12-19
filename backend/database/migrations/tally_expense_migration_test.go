@@ -21,8 +21,8 @@ func TestMigration0034_TallyExpenseEntriesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
-	if res.CurrentVersion != 34 {
-		t.Fatalf("expected version 34, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 34 {
+		t.Fatalf("expected at least version 34, got %d", res.CurrentVersion)
 	}
 
 	// Verify all 3 new Tally expense tables exist.

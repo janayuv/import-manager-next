@@ -33,32 +33,37 @@ vi.mock('@/services/master-service', () => ({
   },
 }));
 
-vi.mock('@/services/shipment-invoice-service', () => ({
-  shipmentService: {
-    list: vi.fn(),
-    getDetail: vi.fn(),
-    checkDuplicate: vi.fn(),
-    create: vi.fn(),
-    update: vi.fn(),
-    freeze: vi.fn(),
-    unfreeze: vi.fn(),
-    delete: vi.fn(),
-    checkReadyForDelivery: vi.fn(),
-    downloadTemplateCsv: vi.fn(),
-    importCsv: vi.fn(),
-    listContainers: vi.fn().mockResolvedValue([]),
-  },
-  invoiceService: {
-    list: vi.fn(),
-    getDetail: vi.fn(),
-    delete: vi.fn(),
-    listActiveShipments: vi.fn(),
-  },
-  invoiceWizardService: {
-    parseMultiLinePaste: vi.fn(),
-    saveInvoice: vi.fn(),
-  },
-}));
+vi.mock('@/services/shipment-invoice-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/shipment-invoice-service')>();
+  return {
+    ...actual,
+    shipmentService: {
+      list: vi.fn(),
+      getDetail: vi.fn(),
+      checkDuplicate: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      freeze: vi.fn(),
+      freezeWithConfirmation: vi.fn(),
+      unfreeze: vi.fn(),
+      delete: vi.fn(),
+      checkReadyForDelivery: vi.fn(),
+      downloadTemplateCsv: vi.fn(),
+      importCsv: vi.fn(),
+      listContainers: vi.fn().mockResolvedValue([]),
+    },
+    invoiceService: {
+      list: vi.fn(),
+      getDetail: vi.fn(),
+      delete: vi.fn(),
+      listActiveShipments: vi.fn(),
+    },
+    invoiceWizardService: {
+      parseMultiLinePaste: vi.fn(),
+      saveInvoice: vi.fn(),
+    },
+  };
+});
 
 describe('Stage 5 Shipments & Invoice Wizard UI', () => {
   beforeEach(() => {
@@ -1940,5 +1945,83 @@ describe('Stage 5 Shipments & Invoice Wizard UI', () => {
     const editBtn = screen.getByTitle('Edit Invoice in Wizard');
     expect(editBtn).toBeInTheDocument();
     expect(editBtn.closest('a')).toHaveAttribute('href', '/invoice-wizard?id=INV-300');
+  });
+
+  it('catches CONFIRMATION_REQUIRED on ShipmentsPage Freeze, opens dialog listing missing expenses, and retries with freezeWithConfirmation(id, true, reason)', async () => {
+    const sh = {
+      id: 'SHP-001',
+      supplierId: 'Sup-001',
+      supplierName: 'Acme Corp',
+      invoiceNumber: 'CI-500',
+      invoiceDate: '2026-11-01',
+      goodsCategory: 'Electronics',
+      invoiceValue: 1000,
+      invoiceCurrency: 'USD',
+      incoterm: 'EXW',
+      shipmentMode: 'Sea',
+      shipmentType: 'LCL',
+      blAwbNumber: 'BL-1',
+      blAwbDate: '2026-11-02',
+      vesselName: 'Horizon',
+      containerNumber: '',
+      grossWeightKg: 500,
+      etd: '',
+      eta: '',
+      status: 'delivered',
+      dateOfDelivery: '2026-11-10',
+      isFrozen: false,
+      createdAt: '',
+    };
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [sh],
+      totalCount: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    const confirmError = Object.assign(new Error('confirmation required to freeze shipment SHP-001'), {
+      cause: {
+        code: 'CONFIRMATION_REQUIRED',
+        message: 'confirmation required to freeze shipment SHP-001',
+        shipmentId: 'SHP-001',
+        missingRequiredExpenses: ['Warehouse Charges-LCL', 'Freight & Transport - Import SEA'],
+        criteriaWarnings: [],
+      },
+    });
+    vi.mocked(shipmentService.freezeWithConfirmation)
+      .mockRejectedValueOnce(confirmError)
+      .mockResolvedValueOnce({ ...sh, isFrozen: true });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ShipmentsPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const freezeBtn = await screen.findByRole('button', { name: 'Freeze SHP-001' });
+    fireEvent.click(freezeBtn);
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(shipmentService.freezeWithConfirmation).toHaveBeenCalledWith('SHP-001', false, '');
+    expect(
+      within(dialog).getByText(
+        /SHP-001 \(LCL · EXW\) is missing required expenses: Warehouse Charges-LCL, Freight & Transport - Import SEA/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Cancel — record expenses/i })).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Reason/i), {
+      target: { value: 'Finance approved provisional lock' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Freeze anyway/i }));
+
+    await waitFor(() => {
+      expect(shipmentService.freezeWithConfirmation).toHaveBeenCalledWith(
+        'SHP-001',
+        true,
+        'Finance approved provisional lock',
+      );
+    });
   });
 });

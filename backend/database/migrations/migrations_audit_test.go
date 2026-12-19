@@ -3,6 +3,7 @@ package migrations_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "github.com/mutecomm/go-sqlcipher/v4"
@@ -22,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 34 {
-		t.Fatalf("expected 34 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 35 {
+		t.Fatalf("expected 35 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -51,9 +52,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 189 tables, 1 view
-	if len(tables) != 189 {
-		t.Errorf("expected exactly 189 tables, got %d", len(tables))
+	// Verify exact count: 192 tables, 1 view
+	if len(tables) != 192 {
+		t.Errorf("expected exactly 192 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -521,5 +522,125 @@ func TestMigration0030_OpenCoverInsuranceSchema(t *testing.T) {
 	var remaining int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM shipment_insurance_intimations WHERE id = 'SII-1'`).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("expected ON DELETE CASCADE to remove SII-1, remaining=%d err=%v", remaining, err)
+	}
+}
+
+func TestMigration0035_ExpenseConditionsAndProviderStateBackfill(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre35 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 34 {
+			pre35 = append(pre35, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.16.0", pre35, nil); err != nil {
+		t.Fatalf("apply migrations 1..34: %v", err)
+	}
+
+	// Seed pre-0035 service providers with free-text states needing normalization and one without GSTIN.
+	seedStmts := []string{
+		`INSERT INTO service_providers (id, name, gstin, state) VALUES ('SP-35-DL', 'CU Global Logistics Private Limited', '07AAJCC7180M1Z5', 'South West Delhi')`,
+		`INSERT INTO service_providers (id, name, gstin, state) VALUES ('SP-35-TN', 'MANTHRA SHIPPING', '33ANGPK4730Q1ZP', 'Tamilnadu')`,
+		`INSERT INTO service_providers (id, name, gstin, state) VALUES ('SP-35-NO-GST', 'Overseas Forwarder', NULL, 'Karnataka')`,
+		`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-35', 'M35 Sup', 'JP', 'm35@sup.jp', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-35', 'SUP-35', 'INV-35', '2026-12-19', 'Parts', 1000, 'USD', 'EXW', 'SEA', 'LCL', 'in-transit')`,
+		`INSERT INTO expense_types (id, name) VALUES ('ET-35', 'LCL Charges')`,
+	}
+	for _, stmt := range seedStmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	res, err := migrations.Run(ctx, db, "2.17.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0035) failed: %v", err)
+	}
+	if res.CurrentVersion != 35 || res.AppliedCount != 1 {
+		t.Fatalf("expected CurrentVersion=35 and AppliedCount=1, got %+v", res)
+	}
+
+	// Assert exempt incoterms contains DDP and DAP.
+	for _, inc := range []string{"DDP", "DAP"} {
+		var cnt int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM expense_check_exempt_incoterms WHERE incoterm = ?`, inc).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected expense_check_exempt_incoterms to contain %s (cnt=%d, err=%v)", inc, cnt, err)
+		}
+	}
+
+	// Assert provider states normalized from GSTIN prefix and gst_treatment defaulted to AUTO.
+	checkProvider := func(id, wantState, wantTreatment string) {
+		t.Helper()
+		var state, treatment string
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(state,''), gst_treatment FROM service_providers WHERE id = ?`, id).Scan(&state, &treatment); err != nil {
+			t.Fatalf("query service_provider %s: %v", id, err)
+		}
+		if state != wantState || treatment != wantTreatment {
+			t.Fatalf("provider %s: got state=%q gst_treatment=%q, want state=%q gst_treatment=%q", id, state, treatment, wantState, wantTreatment)
+		}
+	}
+	checkProvider("SP-35-DL", "Delhi", "AUTO")
+	checkProvider("SP-35-TN", "Tamil Nadu", "AUTO")
+	checkProvider("SP-35-NO-GST", "Karnataka", "AUTO")
+
+	// Assert previous free-text states were captured in audit_logs before backfill.
+	checkAudit := func(rowID, wantBeforeState, wantAfterState string) {
+		t.Helper()
+		var tableNameCamel, action, userID, beforeJSON, afterJSON, createdAt string
+		if err := db.QueryRowContext(ctx, `
+			SELECT COALESCE("tableName", ''), action, COALESCE(user_id, ''),
+			       COALESCE(before_json, ''), COALESCE(after_json, ''), COALESCE(created_at, '')
+			FROM audit_logs
+			WHERE table_name = 'service_providers' AND row_id = ? AND user_id = 'migration:0035'
+			ORDER BY id DESC LIMIT 1`, rowID,
+		).Scan(&tableNameCamel, &action, &userID, &beforeJSON, &afterJSON, &createdAt); err != nil {
+			t.Fatalf("query audit_logs for %s: %v", rowID, err)
+		}
+		if tableNameCamel != "service_providers" || action != "UPDATE" || userID != "migration:0035" || createdAt == "" {
+			t.Fatalf("unexpected audit_logs metadata for %s: tableName=%q action=%q user_id=%q created_at=%q", rowID, tableNameCamel, action, userID, createdAt)
+		}
+		if !strings.Contains(beforeJSON, wantBeforeState) {
+			t.Fatalf("expected audit_logs.before_json for %s to contain %q, got %s", rowID, wantBeforeState, beforeJSON)
+		}
+		if !strings.Contains(afterJSON, wantAfterState) {
+			t.Fatalf("expected audit_logs.after_json for %s to contain %q, got %s", rowID, wantAfterState, afterJSON)
+		}
+	}
+	checkAudit("SP-35-DL", "South West Delhi", "Delhi")
+	checkAudit("SP-35-TN", "Tamilnadu", "Tamil Nadu")
+	var noGSTAuditCnt int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE table_name = 'service_providers' AND row_id = 'SP-35-NO-GST' AND user_id = 'migration:0035'`).Scan(&noGSTAuditCnt); err != nil || noGSTAuditCnt != 0 {
+		t.Fatalf("expected 0 migration:0035 audit rows for SP-35-NO-GST, got %d (err=%v)", noGSTAuditCnt, err)
+	}
+
+	// Assert CHECK constraints and partial unique indexes on new tables/columns.
+	if _, err := db.ExecContext(ctx, `UPDATE service_providers SET gst_treatment = 'INVALID' WHERE id = 'SP-35-DL'`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject invalid gst_treatment")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO expense_condition_rules (id, cargo_category, incoterm, expense_type_id) VALUES ('ECR-BAD', 'SEA', 'EXW', 'ET-35')`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject cargo_category='SEA'")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO expense_condition_rules (id, cargo_category, incoterm, expense_type_id, default_service_provider_id) VALUES ('ECR-1', 'LCL', 'EXW', 'ET-35', 'SP-35-TN')`); err != nil {
+		t.Fatalf("insert expense_condition_rules failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO expense_condition_rules (id, cargo_category, incoterm, expense_type_id) VALUES ('ECR-DUP', 'LCL', 'exw', 'ET-35')`); err == nil {
+		t.Fatalf("expected idx_ecr_active_unique to reject case-insensitive duplicate active rule")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO shipment_expense_waivers (id, shipment_id, expense_type_id, reason, waived_by) VALUES ('SEW-1', 'SHP-35', 'ET-35', 'Direct delivery', 'admin')`); err != nil {
+		t.Fatalf("insert shipment_expense_waivers failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO shipment_expense_waivers (id, shipment_id, expense_type_id, reason, waived_by) VALUES ('SEW-DUP', 'SHP-35', 'ET-35', 'Duplicate', 'admin')`); err == nil {
+		t.Fatalf("expected idx_sew_active to reject duplicate active waiver")
 	}
 }

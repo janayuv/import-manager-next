@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/janayuv/import-manager-next/backend/services/security"
+	"github.com/janayuv/import-manager-next/backend/services/shipment"
 )
 
 func TestMarshalWailsErrorUnwrapsWrappedAuthError(t *testing.T) {
@@ -38,5 +39,28 @@ func TestMarshalWailsErrorUnwrapsWrappedAuthError(t *testing.T) {
 	}
 	if got := marshalWailsError(nil); got != nil {
 		t.Fatalf("expected nil for nil error, got %s", string(got))
+	}
+}
+
+func TestMarshalWailsErrorUnwrapsConfirmationRequired(t *testing.T) {
+	wrapped := fmt.Errorf("wrap: %w", &shipment.ErrConfirmationRequired{
+		Code:                    shipment.ConfirmationRequiredCode,
+		ShipmentID:              "SHP-1",
+		MissingRequiredExpenses: []string{"Warehouse Charges-LCL"},
+		CriteriaWarnings:        []string{},
+		Message:                 "confirmation required",
+	})
+
+	raw := marshalWailsError(wrapped)
+	if len(raw) == 0 {
+		t.Fatalf("expected non-empty JSON bytes for wrapped ErrConfirmationRequired")
+	}
+
+	var decoded shipment.ErrConfirmationRequired
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal marshaled error JSON: %v (raw=%s)", err, string(raw))
+	}
+	if decoded.Code != "CONFIRMATION_REQUIRED" || decoded.ShipmentID != "SHP-1" || len(decoded.MissingRequiredExpenses) != 1 || decoded.MissingRequiredExpenses[0] != "Warehouse Charges-LCL" {
+		t.Fatalf("unexpected decoded payload: %+v", decoded)
 	}
 }

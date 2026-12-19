@@ -6,6 +6,7 @@ type ServiceProvider struct {
 	Name          string `json:"name"`
 	GSTIN         string `json:"gstin"`
 	State         string `json:"state"`
+	GSTTreatment  string `json:"gstTreatment"`
 	ContactPerson string `json:"contactPerson"`
 	ContactEmail  string `json:"contactEmail"`
 	ContactPhone  string `json:"contactPhone"`
@@ -17,9 +18,32 @@ type ServiceProviderInput struct {
 	Name          string `json:"name"`
 	GSTIN         string `json:"gstin"`
 	State         string `json:"state"`
+	GSTTreatment  string `json:"gstTreatment"`
 	ContactPerson string `json:"contactPerson"`
 	ContactEmail  string `json:"contactEmail"`
 	ContactPhone  string `json:"contactPhone"`
+}
+
+// ResolvedTaxRates holds GST/TDS basis-point rates and supply type resolved for one expense type.
+type ResolvedTaxRates struct {
+	ExpenseTypeID string `json:"expenseTypeId"`
+	CGSTRateBP    int64  `json:"cgstRateBp"`
+	SGSTRateBP    int64  `json:"sgstRateBp"`
+	IGSTRateBP    int64  `json:"igstRateBp"`
+	TDSRateBP     int64  `json:"tdsRateBp"`
+	SupplyType    string `json:"supplyType"`
+}
+
+// ExpenseTaxResolution holds company + provider GST context and resolved per-expense-type rates.
+type ExpenseTaxResolution struct {
+	ServiceProviderID string                      `json:"serviceProviderId"`
+	GSTTreatment      string                      `json:"gstTreatment"`
+	SupplyType        string                      `json:"supplyType"`
+	CompanyGSTIN      string                      `json:"companyGstin"`
+	CompanyState      string                      `json:"companyState"`
+	ProviderGSTIN     string                      `json:"providerGstin"`
+	ProviderState     string                      `json:"providerState"`
+	Rates             map[string]ResolvedTaxRates `json:"rates"`
 }
 
 // ExpenseType mirrors a row in expense_types with integer basis point defaults.
@@ -300,4 +324,91 @@ type LandedCostSummary struct {
 type LandedCostReport struct {
 	Rows    []LandedCostRow   `json:"rows"`
 	Summary LandedCostSummary `json:"summary"`
+}
+
+// ExpenseConditionRule mirrors a row in expense_condition_rules joined with type and provider names.
+type ExpenseConditionRule struct {
+	ID                         string `json:"id"`
+	CargoCategory              string `json:"cargoCategory"`
+	Incoterm                   string `json:"incoterm"`
+	ExpenseTypeID              string `json:"expenseTypeId"`
+	ExpenseTypeName            string `json:"expenseTypeName"`
+	ExpenseTypeActive          bool   `json:"expenseTypeActive"`
+	DefaultServiceProviderID   string `json:"defaultServiceProviderId"`
+	DefaultServiceProviderName string `json:"defaultServiceProviderName"`
+	IsRequired                 bool   `json:"isRequired"`
+	SortOrder                  int    `json:"sortOrder"`
+	IsActive                   bool   `json:"isActive"`
+	Remarks                    string `json:"remarks"`
+	CreatedAt                  string `json:"createdAt"`
+	UpdatedAt                  string `json:"updatedAt"`
+}
+
+// ExpenseConditionRuleInput carries fields to create or update an expense condition rule.
+type ExpenseConditionRuleInput struct {
+	CargoCategory            string `json:"cargoCategory"`
+	Incoterm                 string `json:"incoterm"`
+	ExpenseTypeID            string `json:"expenseTypeId"`
+	DefaultServiceProviderID string `json:"defaultServiceProviderId"`
+	IsRequired               bool   `json:"isRequired"`
+	SortOrder                int    `json:"sortOrder"`
+	IsActive                 bool   `json:"isActive"`
+	Remarks                  string `json:"remarks"`
+}
+
+// ShipmentExpenseChecklistItem represents one expected expense type for a shipment and its status.
+type ShipmentExpenseChecklistItem struct {
+	ExpenseTypeID              string `json:"expenseTypeId"`
+	ExpenseTypeName            string `json:"expenseTypeName"`
+	IsRequired                 bool   `json:"isRequired"`
+	SortOrder                  int    `json:"sortOrder"`
+	DefaultServiceProviderID   string `json:"defaultServiceProviderId"`
+	DefaultServiceProviderName string `json:"defaultServiceProviderName"`
+	Status                     string `json:"status"` // RECORDED | MISSING | WAIVED
+	WaiveReason                string `json:"waiveReason"`
+	WaivedBy                   string `json:"waivedBy"`
+	WaivedAt                   string `json:"waivedAt"`
+	RecordedInvoiceCount       int    `json:"recordedInvoiceCount"`
+	RecordedAmountPaise        int64  `json:"recordedAmountPaise"`
+}
+
+// ShipmentExpenseChecklist summarizes expected, recorded, missing, and waived expenses for a shipment.
+type ShipmentExpenseChecklist struct {
+	ShipmentID           string                         `json:"shipmentId"`
+	CargoCategory        string                         `json:"cargoCategory"`
+	Incoterm             string                         `json:"incoterm"`
+	ExemptReason         string                         `json:"exemptReason"`
+	CriteriaWarnings     []string                       `json:"criteriaWarnings"`
+	Items                []ShipmentExpenseChecklistItem `json:"items"`
+	RequiredMissing      int                            `json:"requiredMissing"`
+	MissingRequiredNames []string                       `json:"missingRequiredNames"`
+	RecordedCount        int                            `json:"recordedCount"`
+	MissingCount         int                            `json:"missingCount"`
+	WaivedCount          int                            `json:"waivedCount"`
+	IsComplete           bool                           `json:"isComplete"`
+}
+
+// StandardRulePreviewItem describes one rule in the standard preset preview.
+type StandardRulePreviewItem struct {
+	CargoCategory   string `json:"cargoCategory"`
+	Incoterm        string `json:"incoterm"`
+	ExpenseTypeName string `json:"expenseTypeName"`
+	ExpenseTypeID   string `json:"expenseTypeId,omitempty"`
+	IsRequired      bool   `json:"isRequired"`
+	SortOrder       int    `json:"sortOrder"`
+}
+
+// StandardRulesPreview summarizes which standard rules can be created, already exist, or lack matching expense types.
+type StandardRulesPreview struct {
+	ToCreate            []StandardRulePreviewItem `json:"toCreate"`
+	AlreadyPresent      []StandardRulePreviewItem `json:"alreadyPresent"`
+	MissingExpenseTypes []string                  `json:"missingExpenseTypes"`
+}
+
+// StandardRulesSeedResult reports the outcome of seeding standard expense condition rules.
+type StandardRulesSeedResult struct {
+	CreatedCount        int                    `json:"createdCount"`
+	SkippedCount        int                    `json:"skippedCount"`
+	CreatedRules        []ExpenseConditionRule `json:"createdRules"`
+	MissingExpenseTypes []string               `json:"missingExpenseTypes"`
 }

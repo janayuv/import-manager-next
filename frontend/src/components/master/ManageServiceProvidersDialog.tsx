@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Building2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { getSupplyTypeBadgeInfo } from '@/components/expenses/ExpenseLinesGrid';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -12,11 +13,224 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useCompany } from '@/contexts/CompanyContext';
+import {
+  GST_STATE_CODES,
+  normalizeStateName,
+  resolveSupplyType,
+  stateFromGstin,
+  validateGstinCheckDigit,
+} from '@/lib/expense-calculator';
 import {
   expenseService,
   type ServiceProvider,
   type ServiceProviderInput,
 } from '@/services/expense-service';
+
+export const GST_TREATMENT_OPTIONS = [
+  { value: 'AUTO', label: 'Registered (Auto CGST/SGST vs IGST)' },
+  { value: 'UNREGISTERED', label: 'Unregistered (0% GST)' },
+  { value: 'EXEMPT', label: 'Exempt / Composition (0% GST)' },
+  { value: 'OVERSEAS', label: 'Overseas / Foreign Agent (0% on bill)' },
+  { value: 'RCM', label: 'Reverse Charge / RCM (0% on bill)' },
+] as const;
+
+export const CANONICAL_INDIAN_STATES: string[] = Array.from(
+  new Set(Object.values(GST_STATE_CODES)),
+).sort((a, b) => a.localeCompare(b));
+
+const GSTIN_FORMAT_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+export function matchCanonicalState(rawState?: string): string {
+  const norm = normalizeStateName(rawState);
+  if (!norm) return '';
+  return CANONICAL_INDIAN_STATES.find((s) => normalizeStateName(s) === norm) ?? rawState?.trim() ?? '';
+}
+
+export function validateServiceProviderTaxFields(
+  gstin: string,
+  gstTreatment: string,
+): { gstinError: string | null; derivedState: string } {
+  const clean = (gstin || '').trim().toUpperCase();
+  const treatment = (gstTreatment || 'AUTO').trim().toUpperCase();
+
+  if (!clean) {
+    if (treatment !== 'UNREGISTERED' && treatment !== 'OVERSEAS') {
+      return {
+        gstinError: 'GSTIN is required for AUTO, EXEMPT, and RCM providers',
+        derivedState: '',
+      };
+    }
+    return { gstinError: null, derivedState: '' };
+  }
+
+  const derivedState = stateFromGstin(clean);
+  if (!GSTIN_FORMAT_REGEX.test(clean)) {
+    return {
+      gstinError: 'Invalid GSTIN format (expected 15-character GSTIN, e.g. 33ANGPK4730Q1ZP)',
+      derivedState,
+    };
+  }
+  if (!derivedState) {
+    return {
+      gstinError: 'Invalid GSTIN 2-digit state code prefix',
+      derivedState: '',
+    };
+  }
+  if (!validateGstinCheckDigit(clean)) {
+    return {
+      gstinError: 'Invalid GSTIN check digit',
+      derivedState,
+    };
+  }
+  return { gstinError: null, derivedState };
+}
+
+interface ServiceProviderGstFieldsProps {
+  idPrefix: string;
+  gstTreatment: string;
+  gstin: string;
+  state: string;
+  showBlankRequiredError?: boolean;
+  onChangeTreatment: (treatment: string) => void;
+  onChangeGstin: (gstin: string, derivedState: string) => void;
+  onChangeState: (state: string) => void;
+}
+
+export function ServiceProviderGstFields({
+  idPrefix,
+  gstTreatment,
+  gstin,
+  state,
+  showBlankRequiredError = false,
+  onChangeTreatment,
+  onChangeGstin,
+  onChangeState,
+}: ServiceProviderGstFieldsProps) {
+  const { currentCompany } = useCompany();
+  const cleanGstin = gstin.trim().toUpperCase();
+  const hasGstin = cleanGstin.length > 0;
+  const { gstinError, derivedState } = validateServiceProviderTaxFields(cleanGstin, gstTreatment);
+  const effectiveState = hasGstin ? derivedState : state;
+
+  const supplyType = React.useMemo(
+    () =>
+      resolveSupplyType(
+        currentCompany?.gstin,
+        currentCompany?.state,
+        cleanGstin,
+        effectiveState,
+        gstTreatment,
+      ),
+    [currentCompany?.gstin, currentCompany?.state, cleanGstin, effectiveState, gstTreatment],
+  );
+  const badge = React.useMemo(
+    () => getSupplyTypeBadgeInfo(supplyType, gstTreatment),
+    [supplyType, gstTreatment],
+  );
+
+  const showLiveBadge =
+    supplyType !== 'unknown' ||
+    (hasGstin && !gstinError && !currentCompany?.gstin?.trim() && !currentCompany?.state?.trim());
+  const badgeLabel =
+    supplyType === 'unknown' && hasGstin && !gstinError
+      ? 'Set company GSTIN to detect Intra/Inter'
+      : badge.label;
+
+  const displayInlineError = hasGstin ? gstinError : showBlankRequiredError ? gstinError : null;
+  const canonicalMatchedState = React.useMemo(() => matchCanonicalState(state), [state]);
+  const stateOptions = React.useMemo(() => {
+    if (canonicalMatchedState && !CANONICAL_INDIAN_STATES.includes(canonicalMatchedState)) {
+      return [canonicalMatchedState, ...CANONICAL_INDIAN_STATES];
+    }
+    return CANONICAL_INDIAN_STATES;
+  }, [canonicalMatchedState]);
+
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}-treatment`} className="text-xs">
+          GST Treatment
+        </Label>
+        <select
+          id={`${idPrefix}-treatment`}
+          value={gstTreatment || 'AUTO'}
+          onChange={(e) => onChangeTreatment(e.target.value)}
+          className="flex h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {GST_TREATMENT_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-1">
+          <Label htmlFor={`${idPrefix}-gstin`} className="text-xs">
+            GSTIN {gstTreatment !== 'UNREGISTERED' && gstTreatment !== 'OVERSEAS' ? '*' : ''}
+          </Label>
+          {showLiveBadge && (
+            <Badge variant="outline" className={`text-[10px] py-0 px-1.5 ${badge.className}`}>
+              {badgeLabel}
+            </Badge>
+          )}
+        </div>
+        <Input
+          id={`${idPrefix}-gstin`}
+          value={gstin}
+          onChange={(e) => {
+            const nextVal = e.target.value.toUpperCase();
+            const nextDerived = stateFromGstin(nextVal);
+            onChangeGstin(nextVal, nextDerived);
+          }}
+          placeholder="15-digit GSTIN"
+          className={`h-8 text-xs font-mono uppercase ${
+            displayInlineError ? 'border-destructive focus-visible:ring-destructive' : ''
+          }`}
+          maxLength={15}
+        />
+        {displayInlineError ? (
+          <p className="text-[11px] text-destructive font-medium">{displayInlineError}</p>
+        ) : !hasGstin && gstTreatment !== 'UNREGISTERED' && gstTreatment !== 'OVERSEAS' ? (
+          <p className="text-[10px] text-muted-foreground">
+            Required unless Unregistered or Overseas
+          </p>
+        ) : null}
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}-state`} className="text-xs">
+          State {hasGstin ? '(Derived)' : ''}
+        </Label>
+        {hasGstin ? (
+          <Input
+            id={`${idPrefix}-state`}
+            value={derivedState}
+            readOnly
+            placeholder="Derived from GSTIN"
+            className="h-8 text-xs bg-muted/50 text-muted-foreground cursor-not-allowed"
+          />
+        ) : (
+          <select
+            id={`${idPrefix}-state`}
+            value={canonicalMatchedState}
+            onChange={(e) => onChangeState(e.target.value)}
+            className="flex h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <option value="">Select state...</option>
+            {stateOptions.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface ManageServiceProvidersDialogProps {
   open: boolean;
@@ -41,9 +255,11 @@ export function ManageServiceProvidersDialog({
   const [name, setName] = React.useState('');
   const [gstin, setGstin] = React.useState('');
   const [state, setState] = React.useState('');
+  const [gstTreatment, setGstTreatment] = React.useState('AUTO');
   const [contactPerson, setContactPerson] = React.useState('');
   const [contactEmail, setContactEmail] = React.useState('');
   const [contactPhone, setContactPhone] = React.useState('');
+  const [showValidation, setShowValidation] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
 
@@ -52,9 +268,11 @@ export function ManageServiceProvidersDialog({
     setName('');
     setGstin('');
     setState('');
+    setGstTreatment('AUTO');
     setContactPerson('');
     setContactEmail('');
     setContactPhone('');
+    setShowValidation(false);
   };
 
   React.useEffect(() => {
@@ -65,13 +283,17 @@ export function ManageServiceProvidersDialog({
   }, [open]);
 
   const handleEdit = (p: ServiceProvider) => {
+    const cleanGstin = (p.gstin || '').trim().toUpperCase();
+    const derived = cleanGstin ? stateFromGstin(cleanGstin) : '';
     setEditingId(p.id);
     setName(p.name);
-    setGstin(p.gstin || '');
-    setState(p.state || '');
+    setGstin(cleanGstin);
+    setState(derived || matchCanonicalState(p.state || ''));
+    setGstTreatment((p.gstTreatment || 'AUTO').toUpperCase());
     setContactPerson(p.contactPerson || '');
     setContactEmail(p.contactEmail || '');
     setContactPhone(p.contactPhone || '');
+    setShowValidation(false);
   };
 
   const handleCancelEdit = () => {
@@ -86,10 +308,19 @@ export function ManageServiceProvidersDialog({
       return;
     }
 
+    const { gstinError, derivedState } = validateServiceProviderTaxFields(gstin, gstTreatment);
+    if (gstinError) {
+      setShowValidation(true);
+      toast.error(gstinError);
+      return;
+    }
+
+    const cleanGstin = gstin.trim().toUpperCase();
     const payload: ServiceProviderInput = {
       name: trimmedName,
-      gstin: gstin.trim().toUpperCase(),
-      state: state.trim(),
+      gstin: cleanGstin,
+      state: cleanGstin ? derivedState : state.trim(),
+      gstTreatment: (gstTreatment || 'AUTO').trim().toUpperCase(),
       contactPerson: contactPerson.trim(),
       contactEmail: contactEmail.trim(),
       contactPhone: contactPhone.trim(),
@@ -142,6 +373,7 @@ export function ManageServiceProvidersDialog({
         p.name.toLowerCase().includes(q) ||
         p.gstin?.toLowerCase().includes(q) ||
         p.state?.toLowerCase().includes(q) ||
+        p.gstTreatment?.toLowerCase().includes(q) ||
         p.contactPerson?.toLowerCase().includes(q) ||
         p.contactEmail?.toLowerCase().includes(q) ||
         p.contactPhone?.toLowerCase().includes(q)
@@ -184,47 +416,36 @@ export function ManageServiceProvidersDialog({
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor={`${baseId}-name`} className="text-xs">
-                Provider Name *
-              </Label>
-              <Input
-                id={`${baseId}-name`}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. DHL Global Forwarding / Apollo Logistics"
-                className="h-8 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${baseId}-gstin`} className="text-xs">
-                GSTIN
-              </Label>
-              <Input
-                id={`${baseId}-gstin`}
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                placeholder="15-digit GSTIN"
-                className="h-8 text-xs font-mono uppercase"
-                maxLength={15}
-              />
-            </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${baseId}-name`} className="text-xs">
+              Provider Name *
+            </Label>
+            <Input
+              id={`${baseId}-name`}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. DHL Global Forwarding / Apollo Logistics"
+              className="h-8 text-xs"
+            />
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <div className="space-y-1">
-              <Label htmlFor={`${baseId}-state`} className="text-xs">
-                State
-              </Label>
-              <Input
-                id={`${baseId}-state`}
-                value={state}
-                onChange={(e) => setState(e.target.value)}
-                placeholder="e.g. Maharashtra"
-                className="h-8 text-xs"
-              />
-            </div>
+          <ServiceProviderGstFields
+            idPrefix={baseId}
+            gstTreatment={gstTreatment}
+            gstin={gstin}
+            state={state}
+            showBlankRequiredError={showValidation}
+            onChangeTreatment={(t) => setGstTreatment(t)}
+            onChangeGstin={(nextGstin, nextDerived) => {
+              setGstin(nextGstin);
+              if (nextGstin.trim()) {
+                setState(nextDerived);
+              }
+            }}
+            onChangeState={(s) => setState(s)}
+          />
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor={`${baseId}-contact`} className="text-xs">
                 Contact Person
@@ -315,8 +536,13 @@ export function ManageServiceProvidersDialog({
                     }`}
                   >
                     <div className="min-w-0 flex-1 space-y-0.5 pr-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium text-xs truncate">{p.name}</span>
+                        {p.gstTreatment && p.gstTreatment !== 'AUTO' && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1">
+                            {p.gstTreatment}
+                          </Badge>
+                        )}
                         {p.gstin && (
                           <Badge variant="outline" className="text-[10px] font-mono py-0 px-1">
                             {p.gstin}

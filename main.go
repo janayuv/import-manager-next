@@ -15,6 +15,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
+	"github.com/janayuv/import-manager-next/backend/services/shipment"
 	"github.com/janayuv/import-manager-next/backend/services/tally"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -33,6 +34,13 @@ func marshalWailsError(err error) []byte {
 	var authErr *security.AuthError
 	if errors.As(err, &authErr) && authErr != nil {
 		b, mErr := json.Marshal(authErr)
+		if mErr == nil {
+			return b
+		}
+	}
+	var confErr *shipment.ErrConfirmationRequired
+	if errors.As(err, &confErr) && confErr != nil {
+		b, mErr := json.Marshal(confErr)
 		if mErr == nil {
 			return b
 		}

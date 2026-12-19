@@ -2,6 +2,8 @@ package shipment_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/logging"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
+	"github.com/janayuv/import-manager-next/backend/services/expenses"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/shipment"
 	"github.com/janayuv/import-manager-next/backend/services/supplier"
@@ -729,5 +732,179 @@ func TestReadyForDeliverySweepAuditsSetsUpdatedAtAndLogsErrors(t *testing.T) {
 	}
 	if !loggedError {
 		t.Fatalf("expected ready-for-delivery failure to be logged to %s", logsDir)
+	}
+}
+
+func TestShipmentFreezeWithConfirmationAndChecklistProvider(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shp_freeze_confirm.db")
+	mgr, err := connection.OpenEncrypted(dbPath, "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, err := supSvc.Create(models.SupplierInput{SupplierName: "Confirm Sup", Country: "Germany", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	expSvc := expenses.NewService(db, secSvc, auditSvc, filepath.Join(t.TempDir(), "att"))
+	svc := shipment.NewService(db, secSvc, auditSvc)
+	svc.SetChecklistProvider(expSvc)
+
+	et, err := expSvc.CreateExpenseType(models.ExpenseTypeInput{
+		Name:              "Warehouse Charges-LCL",
+		DefaultCGSTRateBP: 900,
+		DefaultSGSTRateBP: 900,
+		IsActive:          true,
+	})
+	if err != nil {
+		t.Fatalf("create expense type: %v", err)
+	}
+	if _, err := expSvc.CreateExpenseConditionRule(models.ExpenseConditionRuleInput{
+		CargoCategory: "LCL",
+		Incoterm:      "EXW",
+		ExpenseTypeID: et.ID,
+		IsRequired:    true,
+		SortOrder:     10,
+		IsActive:      true,
+	}); err != nil {
+		t.Fatalf("create condition rule: %v", err)
+	}
+
+	sh, err := svc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONF-LCL",
+		InvoiceDate:     "2026-11-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    1000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "EXW",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "LCL",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	// 1. Freeze without confirmation must return *shipment.ErrConfirmationRequired
+	_, err = svc.Freeze(sh.ID)
+	if err == nil {
+		t.Fatalf("expected Freeze to return ErrConfirmationRequired when required expenses are missing")
+	}
+	var confErr *shipment.ErrConfirmationRequired
+	if !errors.As(err, &confErr) {
+		t.Fatalf("expected *shipment.ErrConfirmationRequired, got %T: %v", err, err)
+	}
+	if confErr.Code != "CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected Code=CONFIRMATION_REQUIRED, got %q", confErr.Code)
+	}
+	if len(confErr.MissingRequiredExpenses) != 1 || confErr.MissingRequiredExpenses[0] != "Warehouse Charges-LCL" {
+		t.Fatalf("expected MissingRequiredExpenses=[Warehouse Charges-LCL], got %+v", confErr.MissingRequiredExpenses)
+	}
+
+	// Seed an existing clearance workflow row so FreezeWithConfirmation updates and audits it.
+	if _, err := db.Exec(`
+		INSERT INTO shipment_clearance_workflows (id, shipment_id, current_step_key, overall_status)
+		VALUES ('SCW-CONF-1', ?, 'freeze', 'IN_PROGRESS')`, sh.ID,
+	); err != nil {
+		t.Fatalf("insert shipment_clearance_workflows: %v", err)
+	}
+
+	// 2. FreezeWithConfirmation(id, true, "approved") succeeds and audits the override
+	frozen, err := svc.FreezeWithConfirmation(sh.ID, true, "approved")
+	if err != nil {
+		t.Fatalf("FreezeWithConfirmation failed: %v", err)
+	}
+	if !frozen.IsFrozen {
+		t.Fatalf("expected shipment to be frozen")
+	}
+
+	wantReason := "approved | Missing required expenses: Warehouse Charges-LCL"
+	var wfStatus, wfReason string
+	var wfOverrideConfirmed int
+	if err := db.QueryRow(`
+		SELECT overall_status, freeze_override_confirmed, COALESCE(freeze_override_reason, '')
+		FROM shipment_clearance_workflows
+		WHERE id = 'SCW-CONF-1'`,
+	).Scan(&wfStatus, &wfOverrideConfirmed, &wfReason); err != nil {
+		t.Fatalf("query shipment_clearance_workflows: %v", err)
+	}
+	if wfStatus != models.WizardOverallFrozen || wfOverrideConfirmed != 1 || wfReason != wantReason {
+		t.Fatalf("unexpected workflow freeze state: status=%q confirmed=%d reason=%q (want %q)", wfStatus, wfOverrideConfirmed, wfReason, wantReason)
+	}
+
+	var wfBeforeJSON, wfAfterJSON string
+	if err := db.QueryRow(`
+		SELECT COALESCE(before_json, ''), COALESCE(after_json, '')
+		FROM audit_logs
+		WHERE table_name = 'shipment_clearance_workflows' AND row_id = 'SCW-CONF-1' AND action = 'UPDATE'
+		ORDER BY id DESC LIMIT 1`,
+	).Scan(&wfBeforeJSON, &wfAfterJSON); err != nil {
+		t.Fatalf("query audit_logs for workflow: %v", err)
+	}
+	var wfBefore, wfAfter map[string]any
+	if err := json.Unmarshal([]byte(wfBeforeJSON), &wfBefore); err != nil {
+		t.Fatalf("unmarshal workflow before_json: %v", err)
+	}
+	if err := json.Unmarshal([]byte(wfAfterJSON), &wfAfter); err != nil {
+		t.Fatalf("unmarshal workflow after_json: %v", err)
+	}
+	if wfBefore["overallStatus"] != "IN_PROGRESS" || wfBefore["freezeOverrideConfirmed"] != false {
+		t.Fatalf("unexpected workflow audit before_json: %+v", wfBefore)
+	}
+	if wfAfter["overallStatus"] != models.WizardOverallFrozen || wfAfter["freezeOverrideConfirmed"] != true || wfAfter["freezeOverrideReason"] != wantReason {
+		t.Fatalf("unexpected workflow audit after_json: %+v", wfAfter)
+	}
+
+	var detailsJSON string
+	if err := db.QueryRow(`
+		SELECT details_json
+		FROM user_activity_audit_logs
+		WHERE action_name = 'shipment.freeze' AND entity_id = ?
+		ORDER BY timestamp DESC LIMIT 1`, sh.ID,
+	).Scan(&detailsJSON); err != nil {
+		t.Fatalf("query audit log: %v", err)
+	}
+	var details map[string]any
+	if err := json.Unmarshal([]byte(detailsJSON), &details); err != nil {
+		t.Fatalf("unmarshal audit details: %v", err)
+	}
+	if details["overrideReason"] != "approved" || details["freezeOverrideConfirmed"] != true {
+		t.Fatalf("expected overrideReason='approved' and freezeOverrideConfirmed=true in audit details, got %+v", details)
+	}
+
+	// 3. DDP shipment freezes via Freeze(id) without confirmation
+	shDDP, err := svc.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONF-DDP",
+		InvoiceDate:     "2026-11-02",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    1000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "DDP",
+		ShipmentMode:    "Sea",
+		ShipmentType:    "LCL",
+	})
+	if err != nil {
+		t.Fatalf("create DDP shipment: %v", err)
+	}
+	frozenDDP, err := svc.Freeze(shDDP.ID)
+	if err != nil {
+		t.Fatalf("expected DDP shipment to freeze without confirmation, got %v", err)
+	}
+	if !frozenDDP.IsFrozen {
+		t.Fatalf("expected DDP shipment to be frozen")
 	}
 }

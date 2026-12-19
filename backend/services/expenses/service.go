@@ -66,8 +66,8 @@ func (s *Service) ListServiceProviders(search string) ([]models.ServiceProvider,
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
 		return nil, err
 	}
-	q := `SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(contact_person,''),
-	             COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
+	q := `SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(gst_treatment,'AUTO'),
+	             COALESCE(contact_person,''), COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
 	      FROM service_providers
 	      WHERE deleted_at IS NULL`
 	var args []any
@@ -87,7 +87,7 @@ func (s *Service) ListServiceProviders(search string) ([]models.ServiceProvider,
 	var out []models.ServiceProvider
 	for rows.Next() {
 		var sp models.ServiceProvider
-		if err := rows.Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt); err != nil {
+		if err := rows.Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.GSTTreatment, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, sp)
@@ -95,30 +95,65 @@ func (s *Service) ListServiceProviders(search string) ([]models.ServiceProvider,
 	return out, rows.Err()
 }
 
+func normalizeAndValidateServiceProviderInput(in models.ServiceProviderInput) (name, gstin, state, gstTreatment string, gstinArg any, err error) {
+	name = strings.TrimSpace(in.Name)
+	if name == "" {
+		return "", "", "", "", nil, errors.New("service provider name is required")
+	}
+
+	rawTreatment := strings.ToUpper(strings.TrimSpace(in.GSTTreatment))
+	switch rawTreatment {
+	case "":
+		gstTreatment = "AUTO"
+	case "AUTO", "UNREGISTERED", "EXEMPT", "OVERSEAS", "RCM":
+		gstTreatment = rawTreatment
+	default:
+		return "", "", "", "", nil, fmt.Errorf("invalid gstTreatment %q (expected AUTO, UNREGISTERED, EXEMPT, OVERSEAS, or RCM)", in.GSTTreatment)
+	}
+
+	gstin = strings.ToUpper(strings.TrimSpace(in.GSTIN))
+	if gstin == "" {
+		if rawTreatment == "AUTO" || rawTreatment == "EXEMPT" || rawTreatment == "RCM" {
+			return "", "", "", "", nil, errors.New("GSTIN is required for AUTO, EXEMPT, and RCM service providers")
+		}
+		state = strings.TrimSpace(in.State)
+		return name, "", state, gstTreatment, nil, nil
+	}
+
+	if err := ValidateGSTINWithCheckDigit(gstin); err != nil {
+		return "", "", "", "", nil, err
+	}
+	gstinArg = gstin
+	if derivedState, ok := StateFromGSTIN(gstin); ok {
+		state = derivedState
+	} else {
+		state = strings.TrimSpace(in.State)
+	}
+	return name, gstin, state, gstTreatment, gstinArg, nil
+}
+
 func (s *Service) CreateServiceProvider(in models.ServiceProviderInput) (models.ServiceProvider, error) {
 	sess, err := s.sec.RequirePermission(security.PermDataWrite)
 	if err != nil {
 		return models.ServiceProvider{}, err
 	}
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		return models.ServiceProvider{}, errors.New("service provider name is required")
+	name, gstin, state, gstTreatment, gstinArg, err := normalizeAndValidateServiceProviderInput(in)
+	if err != nil {
+		return models.ServiceProvider{}, err
 	}
-	gstin := strings.ToUpper(strings.TrimSpace(in.GSTIN))
-	var gstinArg any
-	if gstin != "" {
-		if !gstinPattern.MatchString(gstin) {
-			return models.ServiceProvider{}, errors.New("invalid GSTIN format (expected 15-character Indian GSTIN)")
-		}
-		gstinArg = gstin
-	}
+
+	auditInput := in
+	auditInput.Name = name
+	auditInput.GSTIN = gstin
+	auditInput.State = state
+	auditInput.GSTTreatment = gstTreatment
 
 	id := "SP-" + strings.ToUpper(uuid.NewString()[:8])
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`
-			INSERT INTO service_providers (id, name, gstin, state, contact_person, contact_email, contact_phone)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id, name, gstinArg, strings.TrimSpace(in.State), strings.TrimSpace(in.ContactPerson),
+			INSERT INTO service_providers (id, name, gstin, state, gst_treatment, contact_person, contact_email, contact_phone)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, name, gstinArg, state, gstTreatment, strings.TrimSpace(in.ContactPerson),
 			strings.TrimSpace(in.ContactEmail), strings.TrimSpace(in.ContactPhone),
 		); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -126,7 +161,7 @@ func (s *Service) CreateServiceProvider(in models.ServiceProviderInput) (models.
 			}
 			return err
 		}
-		return s.audit.RecordTableAuditTx(tx, "service_providers", id, "INSERT", sess.UserID, nil, in, nil)
+		return s.audit.RecordTableAuditTx(tx, "service_providers", id, "INSERT", sess.UserID, nil, auditInput, nil)
 	})
 	if err != nil {
 		return models.ServiceProvider{}, err
@@ -139,26 +174,24 @@ func (s *Service) UpdateServiceProvider(id string, in models.ServiceProviderInpu
 	if err != nil {
 		return models.ServiceProvider{}, err
 	}
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		return models.ServiceProvider{}, errors.New("service provider name is required")
+	name, gstin, state, gstTreatment, gstinArg, err := normalizeAndValidateServiceProviderInput(in)
+	if err != nil {
+		return models.ServiceProvider{}, err
 	}
-	gstin := strings.ToUpper(strings.TrimSpace(in.GSTIN))
-	var gstinArg any
-	if gstin != "" {
-		if !gstinPattern.MatchString(gstin) {
-			return models.ServiceProvider{}, errors.New("invalid GSTIN format (expected 15-character Indian GSTIN)")
-		}
-		gstinArg = gstin
-	}
+
+	auditInput := in
+	auditInput.Name = name
+	auditInput.GSTIN = gstin
+	auditInput.State = state
+	auditInput.GSTTreatment = gstTreatment
 
 	beforeSP, _ := s.getServiceProviderByID(id)
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`
 			UPDATE service_providers
-			SET name = ?, gstin = ?, state = ?, contact_person = ?, contact_email = ?, contact_phone = ?
+			SET name = ?, gstin = ?, state = ?, gst_treatment = ?, contact_person = ?, contact_email = ?, contact_phone = ?
 			WHERE id = ? AND deleted_at IS NULL`,
-			name, gstinArg, strings.TrimSpace(in.State), strings.TrimSpace(in.ContactPerson),
+			name, gstinArg, state, gstTreatment, strings.TrimSpace(in.ContactPerson),
 			strings.TrimSpace(in.ContactEmail), strings.TrimSpace(in.ContactPhone), id,
 		)
 		if err != nil {
@@ -171,7 +204,7 @@ func (s *Service) UpdateServiceProvider(id string, in models.ServiceProviderInpu
 		if aff == 0 {
 			return fmt.Errorf("service provider %q not found", id)
 		}
-		return s.audit.RecordTableAuditTx(tx, "service_providers", id, "UPDATE", sess.UserID, beforeSP, in, nil)
+		return s.audit.RecordTableAuditTx(tx, "service_providers", id, "UPDATE", sess.UserID, beforeSP, auditInput, nil)
 	})
 	if err != nil {
 		return models.ServiceProvider{}, err
@@ -205,10 +238,10 @@ func (s *Service) DeleteServiceProvider(id string) error {
 func (s *Service) getServiceProviderByID(id string) (models.ServiceProvider, error) {
 	var sp models.ServiceProvider
 	err := s.db.QueryRow(`
-		SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(contact_person,''),
-		       COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
+		SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(gst_treatment,'AUTO'),
+		       COALESCE(contact_person,''), COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
 		FROM service_providers WHERE id = ? AND deleted_at IS NULL`, id,
-	).Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt)
+	).Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.GSTTreatment, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt)
 	return sp, err
 }
 
@@ -369,11 +402,17 @@ func (s *Service) getExpenseTypeByID(id string) (models.ExpenseType, error) {
 	return et, err
 }
 
-func validateRateBPs(rates ...int64) error {
-	for _, r := range rates {
+func validateRateBPs(cgst, sgst, igst, tds int64) error {
+	for _, r := range []int64{cgst, sgst, igst, tds} {
 		if r < 0 || r > 10000 {
 			return errors.New("tax and TDS basis points must be between 0 and 10000")
 		}
+	}
+	if cgst != sgst {
+		return errors.New("default CGST and SGST rates must match")
+	}
+	if igst%2 != 0 {
+		return errors.New("default IGST basis points must be even")
 	}
 	return nil
 }
@@ -1508,6 +1547,11 @@ func (s *Service) ImportBulkCSV(shipmentID, content string) (models.CSVImportRes
 		etByName[strings.ToLower(strings.TrimSpace(et.Name))] = et
 	}
 
+	compGSTIN, compState, err := s.getCompanyTaxIdentity()
+	if err != nil {
+		return models.CSVImportResult{}, err
+	}
+
 	type groupedInvoice struct {
 		shipmentID string
 		spID       string
@@ -1620,6 +1664,13 @@ func (s *Service) ImportBulkCSV(shipmentID, content string) (models.CSVImportRes
 		sgstBP := et.DefaultSGSTRateBP
 		igstBP := et.DefaultIGSTRateBP
 		tdsBP := et.DefaultTDSRateBP
+		if strings.TrimSpace(cgstStr) == "" && strings.TrimSpace(sgstStr) == "" && strings.TrimSpace(igstStr) == "" {
+			resolved := ResolveLineTaxRates(et, sp, compGSTIN, compState)
+			cgstBP = resolved.CGSTRateBP
+			sgstBP = resolved.SGSTRateBP
+			igstBP = resolved.IGSTRateBP
+			tdsBP = resolved.TDSRateBP
+		}
 		var taxParseErr error
 		if cgstStr != "" {
 			cgstBP, taxParseErr = taxAmountToBP(cgstStr, amtPaise)
