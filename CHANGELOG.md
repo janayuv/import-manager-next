@@ -2,6 +2,16 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.19.1] - 2026-12-20
+
+### Fixed
+- **Ask Import Manager — Google Gemini `thoughtSignature` & Parallel Tool Calls (`tool_calling.go`)**:
+  - Preserved opaque `thoughtSignature` tokens on Gemini `functionCall` parts across multi-round tool execution (with `thought_signature` snake_case fallback and `thought: true` reasoning filtering) to resolve HTTP 400 `Function call is missing a thought_signature in functionCall parts` errors on Gemini 2.5 / Gemini 3 thinking models.
+  - Coalesced consecutive `tool` responses into a single Gemini `role: "user"` turn with multiple `functionResponse` parts for parallel function calls.
+
+### Changed
+- **Frontend Dependencies**: Upgraded `jspdf` (`4.2.1`), `dompurify` (`3.5.1`), and `ws` (`8.23.4`).
+
 ## [2.19.0] - 2026-12-20
 
 ### Added
