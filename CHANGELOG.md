@@ -2,6 +2,25 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.20.0] - 2026-12-20
+
+### Added
+- **2-Tab Executive Dashboard Command Center (`Daily Action Desk` + `Executive Analytics`)**:
+  - Split Dashboard into a default `Daily Action Desk` tab focused on immediate operational queues and an `Executive Analytics` tab for FY financial charts and reporting.
+  - Added real-SQL `Dashboard.GetActionQueues()` backend endpoint (no pagination truncation) powering **Arriving This Week** (with overdue ETAs pinned first), **Delivered · Missing Expense Bills**, and **BOE Completed · Delivery Pending** (reusing the exact 3-branch BOE-finalized rule).
+  - Integrated Tally Prime pending queues with exact module parity: **Expense Bills Pending Tally Push** and **BOE Voucher & Purchase Invoice Pending Tally Push** with separate status pills, `All` / `BOE Voucher` / `Purchase Invoice` sub-filters, searchable queue table, and 1-click record deep links.
+  - Added **Inline Ask AI Command Bar** (English/Tamil), quick prompt chips, per-queue contextual **Ask AI** buttons via the new `open-copilot` app-action event bus into `CopilotDrawer`, and an enriched **AI Daily Priority Digest** with AI-disabled Settings CTA.
+  - Added Operational Pulse Strip showing Email AI Inbox pending count, overdue insurance / RoDTEP credit posture, and permission-guarded backup status.
+
+### Fixed
+- **Dashboard Analytics & Accuracy**:
+  - Upgraded `Expenses & Vol` trend chart to a dual Y-axis `ComposedChart` (left INR expenses, right shipment count).
+  - Fixed Top Suppliers `% share` calculation to use total assessable import value (`totalImportValueInr`) instead of the Top-10 subset sum.
+  - Cleared stale AI briefings when switching Financial Year and scoped transit telemetry to avoid mixing all-time delays into historical FY views.
+  - Added **Show all / Show fewer** expansion to `SuggestionsPanel` when more than 6 suggestions exist.
+  - Added permission guards on Dashboard links to `BOE Entry`, `System Health`, and `Backups Console`, and replaced the duplicate Workflow Health KPI card with `Tally & Email AI Queue`.
+  - Standardized `OverdueETACount` on local IST date and propagated dynamic `policyReminderDays` into overdue insurance alert titles and suggestions.
+
 ## [2.19.1] - 2026-12-20
 
 ### Fixed
