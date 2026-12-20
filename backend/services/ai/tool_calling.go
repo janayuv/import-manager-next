@@ -21,9 +21,10 @@ type ToolDefinition struct {
 
 // ToolCall represents one model-requested tool invocation.
 type ToolCall struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ArgumentsJSON string `json:"argumentsJson"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	ArgumentsJSON    string `json:"argumentsJson"`
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
 // ToolMessage represents one turn in a multi-turn tool-calling conversation.
@@ -514,6 +515,7 @@ func callGoogleGeminiTools(
 
 	var systemText []string
 	contents := make([]map[string]any, 0, len(messages))
+	lastWasToolResponse := false
 	for _, m := range messages {
 		switch m.Role {
 		case "system":
@@ -521,11 +523,13 @@ func callGoogleGeminiTools(
 				systemText = append(systemText, m.Content)
 			}
 		case "user":
+			lastWasToolResponse = false
 			contents = append(contents, map[string]any{
 				"role":  "user",
 				"parts": []map[string]any{{"text": m.Content}},
 			})
 		case "assistant":
+			lastWasToolResponse = false
 			var parts []map[string]any
 			if strings.TrimSpace(m.Content) != "" {
 				parts = append(parts, map[string]any{"text": m.Content})
@@ -536,12 +540,16 @@ func callGoogleGeminiTools(
 				if argsObj == nil {
 					argsObj = map[string]any{}
 				}
-				parts = append(parts, map[string]any{
+				part := map[string]any{
 					"functionCall": map[string]any{
 						"name": tc.Name,
 						"args": argsObj,
 					},
-				})
+				}
+				if sig := strings.TrimSpace(tc.ThoughtSignature); sig != "" {
+					part["thoughtSignature"] = sig
+				}
+				parts = append(parts, part)
 			}
 			if len(parts) > 0 {
 				contents = append(contents, map[string]any{"role": "model", "parts": parts})
@@ -551,17 +559,23 @@ func callGoogleGeminiTools(
 			if json.Unmarshal([]byte(m.Content), &respObj) != nil || respObj == nil {
 				respObj = map[string]any{"result": m.Content}
 			}
-			contents = append(contents, map[string]any{
-				"role": "user",
-				"parts": []map[string]any{
-					{
-						"functionResponse": map[string]any{
-							"name":     m.ToolName,
-							"response": respObj,
-						},
-					},
+			frPart := map[string]any{
+				"functionResponse": map[string]any{
+					"name":     m.ToolName,
+					"response": respObj,
 				},
-			})
+			}
+			if lastWasToolResponse && len(contents) > 0 {
+				if existingParts, ok := contents[len(contents)-1]["parts"].([]map[string]any); ok {
+					contents[len(contents)-1]["parts"] = append(existingParts, frPart)
+				}
+			} else {
+				contents = append(contents, map[string]any{
+					"role":  "user",
+					"parts": []map[string]any{frPart},
+				})
+				lastWasToolResponse = true
+			}
 		}
 	}
 
@@ -619,8 +633,12 @@ func callGoogleGeminiTools(
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					Text         string `json:"text"`
-					FunctionCall *struct {
+					Text                  string `json:"text"`
+					Thought               bool   `json:"thought"`
+					ThoughtSignature      string `json:"thoughtSignature"`
+					ThoughtSignatureSnake string `json:"thought_signature"`
+					FunctionCall          *struct {
+						ID   string         `json:"id"`
 						Name string         `json:"name"`
 						Args map[string]any `json:"args"`
 					} `json:"functionCall"`
@@ -662,21 +680,39 @@ func callGoogleGeminiTools(
 	}
 
 	var textParts []string
+	var pendingThoughtSig string
 	if len(parsed.Candidates) > 0 {
 		for idx, p := range parsed.Candidates[0].Content.Parts {
-			if strings.TrimSpace(p.Text) != "" {
+			sig := strings.TrimSpace(p.ThoughtSignature)
+			if sig == "" {
+				sig = strings.TrimSpace(p.ThoughtSignatureSnake)
+			}
+			if p.Thought {
+				if sig != "" && len(out.ToolCalls) == 0 {
+					pendingThoughtSig = sig
+				}
+			} else if strings.TrimSpace(p.Text) != "" {
 				textParts = append(textParts, p.Text)
 			}
 			if p.FunctionCall != nil && strings.TrimSpace(p.FunctionCall.Name) != "" {
+				if sig == "" && len(out.ToolCalls) == 0 && pendingThoughtSig != "" {
+					sig = pendingThoughtSig
+				}
+				pendingThoughtSig = ""
 				argsBytes, _ := json.Marshal(p.FunctionCall.Args)
 				argsStr := string(argsBytes)
 				if argsStr == "" || argsStr == "null" {
 					argsStr = "{}"
 				}
+				tcID := strings.TrimSpace(p.FunctionCall.ID)
+				if tcID == "" {
+					tcID = fmt.Sprintf("gem_tc_%d", idx+1)
+				}
 				out.ToolCalls = append(out.ToolCalls, ToolCall{
-					ID:            fmt.Sprintf("gem_tc_%d", idx+1),
-					Name:          strings.TrimSpace(p.FunctionCall.Name),
-					ArgumentsJSON: argsStr,
+					ID:               tcID,
+					Name:             strings.TrimSpace(p.FunctionCall.Name),
+					ArgumentsJSON:    argsStr,
+					ThoughtSignature: sig,
 				})
 			}
 		}

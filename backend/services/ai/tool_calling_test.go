@@ -272,3 +272,219 @@ func TestExecuteToolTurn_OpenRouterFreeJSONFallback(t *testing.T) {
 		t.Fatalf("unexpected fallback tool call: %+v", resp)
 	}
 }
+
+func TestExecuteToolTurn_GeminiThoughtSignatureAndParallelTools(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	var callNum int32
+	gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&callNum, 1)
+		switch n {
+		case 1:
+			// Round 0: thought part + parallel functionCalls (signature only on first).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-flash",
+				"candidates": []map[string]any{
+					{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []map[string]any{
+								{"thought": true, "text": "internal chain of thought"},
+								{
+									"functionCall": map[string]any{
+										"name": "get_shipment_full_dossier",
+										"args": map[string]any{"shipmentIdOrInvoice": "5422208"},
+									},
+									"thoughtSignature": "sig_opaque_abc123",
+								},
+								{
+									"functionCall": map[string]any{
+										"name": "search_shipments",
+										"args": map[string]any{"query": "5422208"},
+									},
+								},
+							},
+						},
+					},
+				},
+				"usageMetadata": map[string]any{"promptTokenCount": 50, "candidatesTokenCount": 25},
+			})
+		case 2:
+			// Round 1: validate model turn preserves thoughtSignature only on first call,
+			// strips thought text, and coalesces consecutive functionResponse parts into one user turn.
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Contents []struct {
+					Role  string           `json:"role"`
+					Parts []map[string]any `json:"parts"`
+				} `json:"contents"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				t.Errorf("decode Round 1 request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if len(req.Contents) != 3 {
+				t.Errorf("expected 3 contents (user, model, coalesced user tool responses), got %d: %s", len(req.Contents), string(body))
+			}
+			if len(req.Contents) >= 2 {
+				modelTurn := req.Contents[1]
+				if modelTurn.Role != "model" {
+					t.Errorf("expected contents[1].role=model, got %q", modelTurn.Role)
+				}
+				if len(modelTurn.Parts) != 2 {
+					t.Errorf("expected 2 functionCall parts (no thought text leaked), got %d: %+v", len(modelTurn.Parts), modelTurn.Parts)
+				} else {
+					for i, part := range modelTurn.Parts {
+						if _, hasText := part["text"]; hasText {
+							t.Errorf("model part[%d] leaked thought text: %+v", i, part)
+						}
+					}
+					sig0, hasSig0 := modelTurn.Parts[0]["thoughtSignature"].(string)
+					if !hasSig0 || sig0 != "sig_opaque_abc123" {
+						w.WriteHeader(http.StatusBadRequest)
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"error": map[string]any{
+								"message": "Function call is missing a thought_signature in functionCall parts",
+							},
+						})
+						return
+					}
+					if _, hasSig1 := modelTurn.Parts[1]["thoughtSignature"]; hasSig1 {
+						t.Errorf("secondary parallel functionCall must NOT include thoughtSignature: %+v", modelTurn.Parts[1])
+					}
+				}
+			}
+			if len(req.Contents) >= 3 {
+				toolTurn := req.Contents[2]
+				if toolTurn.Role != "user" {
+					t.Errorf("expected contents[2].role=user, got %q", toolTurn.Role)
+				}
+				if len(toolTurn.Parts) != 2 {
+					t.Errorf("expected 2 coalesced functionResponse parts in single user turn, got %d: %+v", len(toolTurn.Parts), toolTurn.Parts)
+				} else {
+					fr0, _ := toolTurn.Parts[0]["functionResponse"].(map[string]any)
+					fr1, _ := toolTurn.Parts[1]["functionResponse"].(map[string]any)
+					if fr0["name"] != "get_shipment_full_dossier" || fr1["name"] != "search_shipments" {
+						t.Errorf("unexpected coalesced functionResponse names: %+v, %+v", fr0, fr1)
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-flash",
+				"candidates": []map[string]any{
+					{
+						"content": map[string]any{
+							"role":  "model",
+							"parts": []map[string]any{{"text": "Invoice number is INV-5422208."}},
+						},
+					},
+				},
+				"usageMetadata": map[string]any{"promptTokenCount": 70, "candidatesTokenCount": 12},
+			})
+		default:
+			// Snake_case thought_signature on thought:true part inherited by first functionCall only.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-flash",
+				"candidates": []map[string]any{
+					{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []map[string]any{
+								{"thought": true, "text": "thinking...", "thought_signature": "sig_snake_from_thought"},
+								{"functionCall": map[string]any{"name": "get_shipment_full_dossier", "args": map[string]any{}}},
+								{"functionCall": map[string]any{"name": "search_shipments", "args": map[string]any{}}},
+							},
+						},
+					},
+				},
+				"usageMetadata": map[string]any{"promptTokenCount": 30, "candidatesTokenCount": 10},
+			})
+		}
+	}))
+	defer gemSrv.Close()
+
+	rt.AI.ProviderBaseURLs[ai.ProviderGoogle] = gemSrv.URL
+	if _, err := rt.AI.SaveProviderAPIKey(ai.ProviderGoogle, "gem-test-key-12345"); err != nil {
+		t.Fatalf("SaveProviderAPIKey gemini failed: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:      true,
+		Provider:     ai.ProviderGoogle,
+		PrimaryModel: "gemini-2.5-flash",
+	}); err != nil {
+		t.Fatalf("SaveSettings gemini failed: %v", err)
+	}
+
+	tools := []ai.ToolDefinition{
+		{Name: "get_shipment_full_dossier", Description: "d"},
+		{Name: "search_shipments", Description: "s"},
+	}
+
+	// Round 0
+	r0, err := rt.AI.ExecuteToolTurn(context.Background(), ai.ToolTurnRequest{
+		ActorUserID: "admin",
+		FeatureTag:  "copilot",
+		TaskTag:     ai.TaskCopilot,
+		Messages:    []ai.ToolMessage{{Role: "user", Content: "5422208 boe invoice no"}},
+		Tools:       tools,
+	})
+	if err != nil {
+		t.Fatalf("Round 0 failed: %v", err)
+	}
+	if r0.Text != "" {
+		t.Fatalf("expected thought text to be excluded from r0.Text, got %q", r0.Text)
+	}
+	if len(r0.ToolCalls) != 2 {
+		t.Fatalf("expected 2 parallel tool calls, got %+v", r0.ToolCalls)
+	}
+	if r0.ToolCalls[0].ThoughtSignature != "sig_opaque_abc123" {
+		t.Fatalf("expected toolCalls[0].ThoughtSignature=sig_opaque_abc123, got %q", r0.ToolCalls[0].ThoughtSignature)
+	}
+	if r0.ToolCalls[1].ThoughtSignature != "" {
+		t.Fatalf("expected toolCalls[1].ThoughtSignature empty, got %q", r0.ToolCalls[1].ThoughtSignature)
+	}
+
+	// Round 1
+	r1, err := rt.AI.ExecuteToolTurn(context.Background(), ai.ToolTurnRequest{
+		ActorUserID:    "admin",
+		FeatureTag:     "copilot",
+		TaskTag:        ai.TaskCopilot,
+		PinnedProvider: r0.Provider,
+		PinnedModel:    r0.ModelUsed,
+		Messages: []ai.ToolMessage{
+			{Role: "user", Content: "5422208 boe invoice no"},
+			{Role: "assistant", Content: r0.Text, ToolCalls: r0.ToolCalls},
+			{Role: "tool", ToolCallID: r0.ToolCalls[0].ID, ToolName: r0.ToolCalls[0].Name, Content: `{"invoice":"INV-5422208"}`},
+			{Role: "tool", ToolCallID: r0.ToolCalls[1].ID, ToolName: r0.ToolCalls[1].Name, Content: `{"count":1}`},
+		},
+		Tools: tools,
+	})
+	if err != nil {
+		t.Fatalf("Round 1 failed: %v", err)
+	}
+	if r1.Text != "Invoice number is INV-5422208." {
+		t.Fatalf("unexpected Round 1 text: %q", r1.Text)
+	}
+
+	// Snake_case thought_signature on thought:true part inherited by first functionCall only.
+	rSnake, err := rt.AI.ExecuteToolTurn(context.Background(), ai.ToolTurnRequest{
+		ActorUserID: "admin",
+		FeatureTag:  "copilot",
+		TaskTag:     ai.TaskCopilot,
+		Messages:    []ai.ToolMessage{{Role: "user", Content: "check again"}},
+		Tools:       tools,
+	})
+	if err != nil {
+		t.Fatalf("snake_case round failed: %v", err)
+	}
+	if len(rSnake.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls, got %+v", rSnake.ToolCalls)
+	}
+	if rSnake.ToolCalls[0].ThoughtSignature != "sig_snake_from_thought" {
+		t.Fatalf("expected first call to inherit snake_case thought signature, got %q", rSnake.ToolCalls[0].ThoughtSignature)
+	}
+	if rSnake.ToolCalls[1].ThoughtSignature != "" {
+		t.Fatalf("expected second parallel call NOT to inherit thought signature, got %q", rSnake.ToolCalls[1].ThoughtSignature)
+	}
+}

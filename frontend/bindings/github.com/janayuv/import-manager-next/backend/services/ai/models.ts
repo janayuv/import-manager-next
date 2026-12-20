@@ -16,6 +16,7 @@ export class ToolCall {
     "id": string;
     "name": string;
     "argumentsJson": string;
+    "thoughtSignature"?: string;
 
     /** Creates a new ToolCall instance. */
     constructor($$source: Partial<ToolCall> = {}) {

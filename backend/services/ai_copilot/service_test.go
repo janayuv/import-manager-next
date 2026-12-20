@@ -235,3 +235,66 @@ func TestCopilot_All12ToolsAndPersistence(t *testing.T) {
 		t.Fatalf("invalid tool definitions JSON: err=%v len=%d", err, len(b))
 	}
 }
+
+func TestCopilot_PreservesThoughtSignatureAcrossRounds(t *testing.T) {
+	mgr := openMigratedDB(t, "copilot_sig.db")
+	db := mgr.DB()
+
+	aud := audit.NewService(db)
+	sec := security.NewService(db, false, aud)
+	if _, err := sec.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("admin setup failed: %v", err)
+	}
+
+	var round1Messages []ai.ToolMessage
+	roundIdx := 0
+	fakeAI := &fakeCopilotAI{
+		enabled:   true,
+		turnLimit: 5,
+		script: []ai.ToolTurnResponse{
+			{
+				Provider:  ai.ProviderGoogle,
+				ModelUsed: "gemini-2.5-flash",
+				ToolCalls: []ai.ToolCall{
+					{
+						ID:               "gem_tc_1",
+						Name:             "search_shipments",
+						ArgumentsJSON:    `{"query":"5422208"}`,
+						ThoughtSignature: "sig_round0_xyz",
+					},
+				},
+			},
+			{
+				Provider:  ai.ProviderGoogle,
+				ModelUsed: "gemini-2.5-flash",
+				Text:      "Found shipment 5422208.",
+			},
+		},
+		onTurn: func(_ context.Context, req ai.ToolTurnRequest) {
+			if roundIdx == 1 {
+				round1Messages = append([]ai.ToolMessage(nil), req.Messages...)
+			}
+			roundIdx++
+		},
+	}
+
+	svc := ai_copilot.NewService(db, sec, aud, ai_copilot.ServiceDeps{
+		AIRunner: fakeAI,
+	})
+
+	if _, err := svc.SendMessage(models.CopilotSendInput{Message: "5422208 boe invoice no"}); err != nil {
+		t.Fatalf("SendMessage failed: %v", err)
+	}
+
+	foundSig := false
+	for _, m := range round1Messages {
+		if m.Role == "assistant" && len(m.ToolCalls) == 1 {
+			if m.ToolCalls[0].ThoughtSignature == "sig_round0_xyz" {
+				foundSig = true
+			}
+		}
+	}
+	if !foundSig {
+		t.Fatalf("expected Round 1 assistant ToolMessage to preserve ThoughtSignature=sig_round0_xyz, got %+v", round1Messages)
+	}
+}
