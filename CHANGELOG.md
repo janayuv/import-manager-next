@@ -2,6 +2,19 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.19.0] - 2026-12-20
+
+### Added
+- **AI Infrastructure, Usage Ledger & Local Provider (`0036_ai_usage_ledger.sql`)**:
+  - Added per-task model routing, `ai_usage_ledger` call/token tracking, Local AI provider support (`Ollama` / `LM Studio`), OpenRouter `supported_parameters` tool-capability detection, `<UNTRUSTED_*>` prompt-injection sanitizer, and restore-in-progress guards.
+- **Tally Prime & GST/TDS AI Autopilot (`0037_tally_ai_autopilot.sql`)**:
+  - Added Check 2 hard `BOE_IGST_DRIFT` blocker, unified GSTIN supply-type resolution check, Check 6 AI Pre-Push Firewall (deterministic + cached AI + optional strict high-risk block + non-blocking `AI_LAYER_SKIPPED` fallback), AI Ledger/Group Mapping Suggestions, and Tally Error Doctor, releasing service mutexes during LLM calls so Tally screens remain responsive.
+- **"Ask Import Manager" Live ERP AI Copilot (`0038_ai_copilot_chat.sql`)**:
+  - Added Copilot drawer UI (`Ctrl+Shift+K` shortcut and header "Ask AI" button) backed by 12 strict read-only parameterized Go tools, streaming tool-calling orchestrator (OpenAI/Gemini/Anthropic native + `:free` JSON fallback with single-model pinning), isolated daily Copilot quota, company-switch state reset, and DOMPurify markdown/table/chart blocks.
+- **Gmail AI Agent 2.0 & Self-Learning Vendor Memory (`0039_gmail_agent_v2_and_vendor_memory.sql`)**:
+  - Rebuilt `gmail_agent_proposals` with attachment-anchored multi-proposal identity (`UNIQUE(email_id, source_attachment_key)` with pre-upgrade `'EMAIL_SHIPMENT'` backfill), whole-word per-attachment triage (ignoring small inline/signature images and preserving commercial invoices in mixed bundles), and 5 v2 pipelines (`STAGE_EXPENSE_BILL` with server-side Go GST/TDS + ±₹1 GSTR-2B mismatch guard, `STAGE_BOE` with pre-flight shipment checks & idempotent retry, `STAGE_PAYMENT` via `payment_po.Service` with FX validation & retry idempotency, `ATTACH_COMPLIANCE_DOC` into `boe_attachments`, and `DRAFT_CUSTOMS_REPLY`).
+  - Added durable PDF persistence before encrypted payload wipe, per-proposal double-approve locking, and Self-Learning Vendor Memory (`EXPENSE_TYPE_ALIAS` Go post-processing, structural rule promotion, and Vendor Memory management dialog).
+
 ## [2.18.1] - 2026-12-20
 
 ### Fixed & Added
