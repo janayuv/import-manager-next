@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.20.1] - 2026-12-20
+
+### Fixed
+- **AI Insight JSON Hardening (`backend/services/ai/client.go`, `service.go`)**:
+  - Repaired unescaped control characters (`\n`, `\r`, `\t`, `< 0x20`) inside JSON strings and trailing commas in `extractJSONPayload`, isolated balanced JSON objects from surrounding prose or code fences, increased `generateInsightBrief` max tokens to `2048`, and tightened the Executive Briefing RFC 8259 JSON prompt.
+- **Dashboard Pre-Arrival Filter (`backend/services/dashboard/service.go`)**:
+  - Restricted `ArrivingThisWeek` and `OverdueETACount` strictly to pre-arrival statuses (`docs-rcvd`, `docu-received`, `in-transit`) with no delivery, vessel discharge, or customs OOC date so `READY-DLY` and `CUSTOMS-CLEARANCE` shipments do not appear as incoming arrivals.
+
 ## [2.20.0] - 2026-12-20
 
 ### Added
