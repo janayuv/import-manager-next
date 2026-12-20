@@ -1,7 +1,13 @@
 import { formatCompactINR, formatWholeINR } from '@/lib/format';
+import { isExpenseRowFinished } from '@/components/tally/tally-expense-helpers';
 import type { DashboardOverview } from '@/services/dashboard-settings-service';
 import type { BackupHealthStatus } from '@/services/data-ops-service';
 import type { TransitShipmentReport } from '@/services/shipment-invoice-service';
+import {
+  FINISHED_ENTRY_STATUSES,
+  type TallyExpenseQueueRow,
+  type TallyPushQueueRow,
+} from '@/services/tally-service';
 import type { OperationsOverview } from '@/services/workflow-service';
 import type { SystemHealthSummary } from '@/services/health-service';
 import type { CEPASavingsReport } from '@/types/cepa';
@@ -53,6 +59,67 @@ export function resolveAlertTarget(navigationTarget: string): string {
   if (!navigationTarget) return '/';
   if (navigationTarget === '/data-ops') return '/database';
   return navigationTarget;
+}
+
+export function getPendingTallyExpenseRows(rows: TallyExpenseQueueRow[]): TallyExpenseQueueRow[] {
+  return rows.filter((row) => !row.isLegacy && (!isExpenseRowFinished(row) || row.changedAfterPush));
+}
+
+export function isTallyShipmentRowPending(row: TallyPushQueueRow): boolean {
+  return (
+    !FINISHED_ENTRY_STATUSES.has(row.boeStatus) ||
+    !FINISHED_ENTRY_STATUSES.has(row.invoiceStatus) ||
+    row.changedAfterPush
+  );
+}
+
+export function isTallyBOEVoucherPending(row: TallyPushQueueRow): boolean {
+  return !FINISHED_ENTRY_STATUSES.has(row.boeStatus) || row.boeChangedAfterPush;
+}
+
+export function isTallyPurchaseInvoicePending(row: TallyPushQueueRow): boolean {
+  return !FINISHED_ENTRY_STATUSES.has(row.invoiceStatus) || row.invoiceChangedAfterPush;
+}
+
+export function getPendingTallyShipmentRows(
+  rows: TallyPushQueueRow[],
+  filter: 'all' | 'boe' | 'invoice' = 'all',
+): TallyPushQueueRow[] {
+  if (filter === 'boe') {
+    return rows.filter(isTallyBOEVoucherPending);
+  }
+  if (filter === 'invoice') {
+    return rows.filter(isTallyPurchaseInvoicePending);
+  }
+  return rows.filter(isTallyShipmentRowPending);
+}
+
+const AUDIT_TABLE_LABELS: Record<string, string> = {
+  shipments: 'Shipment',
+  invoices: 'Invoice',
+  invoice_lines: 'Invoice Line',
+  boe_calculations: 'BOE Calc',
+  boe_details: 'BOE Record',
+  expense_invoices: 'Expense Bill',
+  expenses: 'Expense Line',
+  tally_voucher_logs: 'Tally BOE/Inv',
+  tally_expense_logs: 'Tally Expense',
+  suppliers: 'Supplier',
+  items: 'Item Master',
+  rodtep_scrips: 'RoDTEP Scrip',
+  purchase_orders: 'Purchase Order',
+  payments: 'Payment',
+  dashboard_kpi_snapshot: 'KPI Snapshot',
+};
+
+export function formatAuditTableLabel(tableName: string): string {
+  const key = (tableName || '').trim().toLowerCase();
+  return AUDIT_TABLE_LABELS[key] || tableName || 'Record';
+}
+
+export function getCurrentIndianFY(date: Date = new Date()): string {
+  const yr = date.getMonth() < 3 ? date.getFullYear() - 1 : date.getFullYear();
+  return `${yr}-${String((yr + 1) % 100).padStart(2, '0')}`;
 }
 
 export function computeDerivedMetrics(
@@ -208,16 +275,19 @@ export function buildDashboardSuggestions({
     });
   }
 
-  // 3. Overdue Open Cover Insurance Policy Numbers (>7 days since intimation email)
+  // 3. Overdue Open Cover Insurance Policy Numbers (>reminderDays since intimation email)
   if (k.overdueInsurancePolicyCount > 0) {
     const overdueIns = k.overdueInsurancePolicyCount;
+    const reminderDays =
+      k.overdueInsuranceReminderDays && k.overdueInsuranceReminderDays > 0
+        ? k.overdueInsuranceReminderDays
+        : 7;
     suggestions.push({
       id: 'overdue-insurance-policy',
       priority: 'urgent',
       category: 'Open Cover Insurance',
       title: `Record Policy No. for ${overdueIns} shipment${overdueIns === 1 ? '' : 's'} with overdue insurance`,
-      description:
-        'Open Cover intimation email was sent over 7 days ago without a recorded Policy No. Follow up with the insurer and update the shipment.',
+      description: `Open Cover intimation email was sent over ${reminderDays} days ago without a recorded Policy No. Follow up with the insurer and update the shipment.`,
       metricBadge: `${overdueIns} overdue`,
       actionLabel: 'View Overdue Insurance',
       action: { kind: 'navigate', path: '/shipments?insuranceFilter=overdue' },

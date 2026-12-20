@@ -28,8 +28,9 @@ type DashboardKPIs struct {
 	OpenExceptionCount          int     `json:"openExceptionCount"`
 	SLABreachCount              int     `json:"slaBreachCount"`
 	OpenIncidentCount           int     `json:"openIncidentCount"`
-	OverdueInsurancePolicyCount int     `json:"overdueInsurancePolicyCount"`
-	WorkflowHealthScore         float64 `json:"workflowHealthScore"`
+	OverdueInsurancePolicyCount  int     `json:"overdueInsurancePolicyCount"`
+	OverdueInsuranceReminderDays int     `json:"overdueInsuranceReminderDays,omitempty"`
+	WorkflowHealthScore          float64 `json:"workflowHealthScore"`
 	BackupHealthStatus      string  `json:"backupHealthStatus,omitempty"`
 	LastBackupHoursAgo      float64 `json:"lastBackupHoursAgo,omitempty"`
 }
@@ -92,6 +93,51 @@ type DashboardOverview struct {
 	CacheHit           bool                       `json:"cacheHit"`
 	GeneratedAt        string                     `json:"generatedAt"`
 	LastSnapshotDate   string                     `json:"lastSnapshotDate"`
+}
+
+// DashboardArrivingShipmentItem represents an active shipment arriving within 7 days or past ETA.
+type DashboardArrivingShipmentItem struct {
+	ShipmentID    string `json:"shipmentId"`
+	InvoiceNumber string `json:"invoiceNumber"`
+	SupplierName  string `json:"supplierName"`
+	ShipmentMode  string `json:"shipmentMode"`
+	BLAWBNumber   string `json:"blAwbNumber"`
+	ETA           string `json:"eta"`
+	DaysUntilETA  int    `json:"daysUntilEta"`
+	IsOverdue     bool   `json:"isOverdue"`
+	Status        string `json:"status"`
+}
+
+// DashboardDeliveredNoExpenseItem represents a delivered shipment with zero active expense bills.
+type DashboardDeliveredNoExpenseItem struct {
+	ShipmentID        string `json:"shipmentId"`
+	InvoiceNumber     string `json:"invoiceNumber"`
+	SupplierName      string `json:"supplierName"`
+	DeliveryDate      string `json:"deliveryDate"`
+	DaysSinceDelivery int    `json:"daysSinceDelivery"`
+	BENumber          string `json:"beNumber"`
+	Status            string `json:"status"`
+}
+
+// DashboardBOEDonePendingDeliveryItem represents a shipment with finalized/reconciled BOE awaiting delivery.
+type DashboardBOEDonePendingDeliveryItem struct {
+	ShipmentID       string `json:"shipmentId"`
+	InvoiceNumber    string `json:"invoiceNumber"`
+	SupplierName     string `json:"supplierName"`
+	BENumber         string `json:"beNumber"`
+	BOECompletedDate string `json:"boeCompletedDate"`
+	DaysSinceBOE     int    `json:"daysSinceBoe"`
+	Status           string `json:"status"`
+	ETA              string `json:"eta"`
+}
+
+// DashboardActionQueues bundles the SQL-backed daily operational queues for the Command Center.
+type DashboardActionQueues struct {
+	GeneratedAt              string                                `json:"generatedAt"`
+	ArrivingThisWeek         []DashboardArrivingShipmentItem       `json:"arrivingThisWeek"`
+	OverdueETACount          int                                   `json:"overdueEtaCount"`
+	DeliveredMissingExpenses []DashboardDeliveredNoExpenseItem     `json:"deliveredMissingExpenses"`
+	BOEDoneDeliveryPending   []DashboardBOEDonePendingDeliveryItem `json:"boeDoneDeliveryPending"`
 }
 
 // ModuleDisplaySettings customizes per-module field case, precision, visibility, and pagination.

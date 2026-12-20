@@ -240,6 +240,11 @@ export function AppShell() {
   const [updateOpen, setUpdateOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [copilotOpen, setCopilotOpen] = React.useState(false);
+  const [copilotLaunchRequest, setCopilotLaunchRequest] = React.useState<{
+    id: number;
+    prompt: string;
+    autoSend: boolean;
+  } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<DocumentPreviewFile | null>(null);
   const [gmailPendingCount, setGmailPendingCount] = React.useState(0);
@@ -322,6 +327,16 @@ export function AppShell() {
           break;
         case 'open-updates':
           setUpdateOpen(true);
+          break;
+        case 'open-copilot':
+          setCopilotOpen(true);
+          if (action.prompt && action.prompt.trim()) {
+            setCopilotLaunchRequest({
+              id: Date.now() + Math.random(),
+              prompt: action.prompt.trim(),
+              autoSend: Boolean(action.autoSend),
+            });
+          }
           break;
       }
     });
@@ -806,7 +821,12 @@ export function AppShell() {
         document={previewDoc}
       />
       <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} />
-      <CopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
+      <CopilotDrawer
+        open={copilotOpen}
+        onOpenChange={setCopilotOpen}
+        launchRequest={copilotLaunchRequest}
+        onLaunchRequestHandled={() => setCopilotLaunchRequest(null)}
+      />
     </div>
   );
 }

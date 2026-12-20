@@ -6,20 +6,25 @@ import { emitAppAction, subscribeAppActions, type AppActionEvent } from '@/lib/a
 import { DashboardPage } from '@/pages/DashboardPage';
 import { aiService } from '@/services/ai-service';
 import { cepaService } from '@/services/cepa-service';
-import { dashboardService, type DashboardOverview } from '@/services/dashboard-settings-service';
+import { dashboardService, type DashboardActionQueues, type DashboardOverview } from '@/services/dashboard-settings-service';
 import { backupService } from '@/services/data-ops-service';
+import { gmailAgentService } from '@/services/gmail-agent-service';
 import { rodtepService } from '@/services/rodtep-service';
 import { shipmentService } from '@/services/shipment-invoice-service';
+import { tallyService } from '@/services/tally-service';
 import {
   buildDashboardSuggestions,
   computeDerivedMetrics,
   formatCompactINR,
+  getPendingTallyExpenseRows,
+  getPendingTallyShipmentRows,
   resolveAlertTarget,
 } from './dashboard-utils';
 import { SuggestionsPanel } from './SuggestionsPanel';
 
 vi.mock('@/services/ai-service', () => ({
   aiService: {
+    getSettings: vi.fn(),
     generateExecutiveBriefing: vi.fn(),
   },
 }));
@@ -49,6 +54,7 @@ vi.mock('@/services/security-service', () => ({
 vi.mock('@/services/dashboard-settings-service', () => ({
   dashboardService: {
     getOverview: vi.fn(),
+    getActionQueues: vi.fn(),
     invalidateCache: vi.fn(),
     rebuildDailySnapshot: vi.fn(),
   },
@@ -58,6 +64,20 @@ vi.mock('@/services/dashboard-settings-service', () => ({
     resetModuleDefaults: vi.fn(),
   },
   applyThemeProfile: vi.fn(),
+}));
+
+vi.mock('@/services/tally-service', () => ({
+  FINISHED_ENTRY_STATUSES: new Set(['PUSHED', 'MANUAL_DONE']),
+  tallyService: {
+    listEligibleShipments: vi.fn(),
+    listEligibleExpenseInvoices: vi.fn(),
+  },
+}));
+
+vi.mock('@/services/gmail-agent-service', () => ({
+  gmailAgentService: {
+    getPendingCount: vi.fn(),
+  },
 }));
 
 vi.mock('@/services/data-ops-service', () => ({
@@ -140,9 +160,70 @@ function makeOverview(overrides: Partial<DashboardOverview> = {}): DashboardOver
   };
 }
 
+function makeActionQueues(): DashboardActionQueues {
+  return {
+    generatedAt: '2026-12-20T08:00:00Z',
+    overdueEtaCount: 1,
+    arrivingThisWeek: [
+      {
+        shipmentId: 'sh-arr-1',
+        invoiceNumber: 'INV-OVD-1',
+        supplierName: 'Bosch GmbH',
+        shipmentMode: 'SEA',
+        blAwbNumber: 'BL-999',
+        eta: '2026-12-18',
+        daysUntilEta: -2,
+        isOverdue: true,
+        status: 'in-transit',
+      },
+      {
+        shipmentId: 'sh-arr-2',
+        invoiceNumber: 'INV-WK-2',
+        supplierName: 'Festo AG',
+        shipmentMode: 'AIR',
+        blAwbNumber: 'AWB-123',
+        eta: '2026-12-23',
+        daysUntilEta: 3,
+        isOverdue: false,
+        status: 'in-transit',
+      },
+    ],
+    deliveredMissingExpenses: [
+      {
+        shipmentId: 'sh-del-1',
+        invoiceNumber: 'INV-NOEXP-1',
+        supplierName: 'SMC Corp',
+        deliveryDate: '2026-12-12',
+        daysSinceDelivery: 8,
+        beNumber: '4455667',
+        status: 'delivered',
+      },
+    ],
+    boeDoneDeliveryPending: [
+      {
+        shipmentId: 'sh-boe-1',
+        invoiceNumber: 'INV-BOEDONE-1',
+        supplierName: 'OMRON Corp',
+        beNumber: '7788990',
+        boeCompletedDate: '2026-12-14',
+        daysSinceBoe: 6,
+        status: 'in-warehouse',
+        eta: '2026-12-10',
+      },
+    ],
+  };
+}
+
 describe('Executive Dashboard Intelligence & Communication', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(dashboardService.getActionQueues).mockResolvedValue(makeActionQueues());
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([]);
+    vi.mocked(tallyService.listEligibleExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(gmailAgentService.getPendingCount).mockResolvedValue({
+      needsActionTotal: 3,
+    } as any);
+    vi.mocked(aiService.getSettings).mockResolvedValue({ enabled: true } as any);
   });
 
   it('formats Indian currency compactly and resolves legacy /data-ops route', () => {
@@ -313,7 +394,249 @@ describe('Executive Dashboard Intelligence & Communication', () => {
     expect(screen.getByText(/Create your first verified encrypted backup/i)).toBeInTheDocument();
   });
 
-  it('communicates with AppShell via cross-app action bus from Dashboard triggers', async () => {
+  it('expands SuggestionsPanel when more than 6 suggestions exist', () => {
+    const overview = makeOverview({
+      kpis: {
+        ...makeOverview().kpis,
+        overdueInsurancePolicyCount: 2,
+      },
+    });
+    const derived = computeDerivedMetrics(overview, [
+      {
+        id: 'sc-1',
+        scripNumber: 'ROD-01',
+        scripPortCode: 'INMAA1',
+        acquisitionType: 'DIRECT_GENERATION',
+        issueDate: '2026-01-01',
+        expiryDate: '2026-12-30',
+        originalValuePaise: 5000000,
+        openingBalancePaise: 5000000,
+        preErpUtilizedPaise: 0,
+        confirmedUtilizedPaise: 0,
+        reversalRecreditPaise: 0,
+        confirmedBalancePaise: 5000000,
+        pendingAllocatedPaise: 0,
+        netAvailablePaise: 5000000,
+        status: 'ACTIVE',
+        createdAt: '',
+        updatedAt: '',
+        originalValueInr: 50000,
+        confirmedBalInr: 50000,
+        pendingAllocInr: 0,
+        netAvailableInr: 50000,
+        daysToExpiry: 10,
+      },
+    ]);
+    const suggestions = buildDashboardSuggestions({
+      overview,
+      derived,
+      backupHealth: {
+        status: 'CRITICAL',
+        message: 'No verified backups found',
+        lastBackupTime: '',
+        hoursSinceLast: 0,
+        totalBackups: 0,
+        verifiedBackups: 0,
+        failedBackups: 0,
+      },
+      transitReport: null,
+      cepaReport: null,
+      opsOverview: null,
+      systemHealth: null,
+      currentCompany: null,
+      canWrite: true,
+      canBackup: true,
+      canOpsCenter: true,
+    });
+    expect(suggestions.length).toBeGreaterThan(6);
+
+    render(
+      <MemoryRouter>
+        <SuggestionsPanel
+          suggestions={suggestions}
+          busyActionId={null}
+          onExecuteAction={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const expandBtn = screen.getByRole('button', {
+      name: new RegExp(`Show all ${suggestions.length} suggestions`, 'i'),
+    });
+    expect(expandBtn).toBeInTheDocument();
+    fireEvent.click(expandBtn);
+    expect(screen.getByRole('button', { name: /Show fewer/i })).toBeInTheDocument();
+  });
+
+  it('filters Tally BOE voucher and Purchase Invoice pending rows accurately', () => {
+    const expRows = getPendingTallyExpenseRows([
+      {
+        expenseInvoiceId: 'e1',
+        isLegacy: false,
+        billStatus: 'PUSHED',
+        isPaidByClearingAgent: false,
+        chaStatus: '',
+        changedAfterPush: false,
+      } as any,
+      {
+        expenseInvoiceId: 'e2',
+        isLegacy: false,
+        billStatus: '',
+        isPaidByClearingAgent: false,
+        chaStatus: '',
+        changedAfterPush: false,
+      } as any,
+      {
+        expenseInvoiceId: 'e3',
+        isLegacy: true,
+        billStatus: '',
+        isPaidByClearingAgent: false,
+        chaStatus: '',
+        changedAfterPush: false,
+      } as any,
+    ]);
+    expect(expRows.map((r) => r.expenseInvoiceId)).toEqual(['e2']);
+
+    const shipRows = [
+      {
+        shipmentId: 's1',
+        boeStatus: 'PUSHED',
+        invoiceStatus: '',
+        boeChangedAfterPush: false,
+        invoiceChangedAfterPush: false,
+        changedAfterPush: false,
+      } as any,
+      {
+        shipmentId: 's2',
+        boeStatus: '',
+        invoiceStatus: 'MANUAL_DONE',
+        boeChangedAfterPush: false,
+        invoiceChangedAfterPush: false,
+        changedAfterPush: false,
+      } as any,
+      {
+        shipmentId: 's3',
+        boeStatus: 'PUSHED',
+        invoiceStatus: 'PUSHED',
+        boeChangedAfterPush: false,
+        invoiceChangedAfterPush: false,
+        changedAfterPush: false,
+      } as any,
+    ];
+    expect(getPendingTallyShipmentRows(shipRows, 'all').map((r) => r.shipmentId)).toEqual(['s1', 's2']);
+    expect(getPendingTallyShipmentRows(shipRows, 'boe').map((r) => r.shipmentId)).toEqual(['s2']);
+    expect(getPendingTallyShipmentRows(shipRows, 'invoice').map((r) => r.shipmentId)).toEqual(['s1']);
+  });
+
+  it('renders 5 Daily Action Desk queues, sub-filters BOE/Invoice, and launches AI Copilot', async () => {
+    const received: AppActionEvent[] = [];
+    const unsub = subscribeAppActions((ev) => received.push(ev));
+
+    vi.mocked(dashboardService.getOverview).mockResolvedValue(makeOverview());
+    vi.mocked(tallyService.listEligibleExpenseInvoices).mockResolvedValue([
+      {
+        expenseInvoiceId: 'exp-1',
+        shipmentId: 'sh-1',
+        shipmentInvoiceNo: 'INV-EXP-1',
+        serviceProviderName: 'DHL Logistics',
+        invoiceNo: 'DHL-100',
+        grossAmountInr: 45000,
+        isLegacy: false,
+        eligible: true,
+        needsMapping: true,
+        billStatus: '',
+        chaStatus: '',
+        isPaidByClearingAgent: false,
+        changedAfterPush: false,
+      } as any,
+    ]);
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([
+      {
+        shipmentId: 'sh-boe-only',
+        invoiceNumber: 'INV-TALLY-BOE',
+        supplierName: 'Bosch GmbH',
+        beNumber: '1112223',
+        beDate: '2026-12-10',
+        invoiceAmountInr: 200000,
+        customsDutyTotalInr: 40000,
+        boeStatus: '',
+        invoiceStatus: 'PUSHED',
+        boeChangedAfterPush: false,
+        invoiceChangedAfterPush: false,
+        changedAfterPush: false,
+        eligible: true,
+      } as any,
+      {
+        shipmentId: 'sh-inv-only',
+        invoiceNumber: 'INV-TALLY-INV',
+        supplierName: 'Festo AG',
+        beNumber: '4445556',
+        beDate: '2026-12-11',
+        invoiceAmountInr: 300000,
+        customsDutyTotalInr: 60000,
+        boeStatus: 'PUSHED',
+        invoiceStatus: '',
+        boeChangedAfterPush: false,
+        invoiceChangedAfterPush: false,
+        changedAfterPush: false,
+        eligible: true,
+      } as any,
+    ]);
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <DashboardPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    // Queue 1 default visible
+    await waitFor(() => expect(screen.getByText('INV-OVD-1')).toBeInTheDocument());
+    expect(screen.getByText('INV-WK-2')).toBeInTheDocument();
+
+    // Queue 2
+    fireEvent.click(screen.getByRole('button', { name: /Delivered · No Expenses/i }));
+    expect(screen.getByText('INV-NOEXP-1')).toBeInTheDocument();
+
+    // Queue 3
+    fireEvent.click(screen.getByRole('button', { name: /Expenses → Tally/i }));
+    expect(screen.getByText('DHL Logistics')).toBeInTheDocument();
+    expect(screen.getByText('Needs Mapping')).toBeInTheDocument();
+
+    // Queue 4 with BOE Voucher & Purchase Invoice sub-filters
+    fireEvent.click(screen.getByRole('button', { name: /BOE \+ Inv → Tally/i }));
+    expect(screen.getByText('INV-TALLY-BOE')).toBeInTheDocument();
+    expect(screen.getByText('INV-TALLY-INV')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /BOE Voucher \(1\)/i }));
+    expect(screen.getByText('INV-TALLY-BOE')).toBeInTheDocument();
+    expect(screen.queryByText('INV-TALLY-INV')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Purchase Invoice \(1\)/i }));
+    expect(screen.getByText('INV-TALLY-INV')).toBeInTheDocument();
+    expect(screen.queryByText('INV-TALLY-BOE')).not.toBeInTheDocument();
+
+    // Queue 5
+    fireEvent.click(screen.getByRole('button', { name: /BOE Done · No Delivery/i }));
+    expect(screen.getByText('INV-BOEDONE-1')).toBeInTheDocument();
+
+    // Inline Ask AI Copilot bar emits open-copilot event
+    const askInput = screen.getByLabelText('Ask AI Copilot');
+    fireEvent.change(askInput, { target: { value: 'Indha vaaram varra shipments enna?' } });
+    fireEvent.click(screen.getByRole('button', { name: /Ask Copilot/i }));
+
+    expect(received).toEqual([
+      {
+        type: 'open-copilot',
+        prompt: 'Indha vaaram varra shipments enna?',
+        autoSend: true,
+      },
+    ]);
+    unsub();
+  });
+
+  it('communicates with AppShell via cross-app action bus from Executive Analytics tab', async () => {
     const received: AppActionEvent[] = [];
     const unsub = subscribeAppActions((ev) => received.push(ev));
 
@@ -366,7 +689,7 @@ describe('Executive Dashboard Intelligence & Communication', () => {
     } as any);
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?tab=analytics']}>
         <AuthProvider>
           <DashboardPage />
         </AuthProvider>
@@ -377,6 +700,10 @@ describe('Executive Dashboard Intelligence & Communication', () => {
     expect(screen.getByText(/Effective Duty/i)).toBeInTheDocument();
     expect(screen.getAllByText('25.0%').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/HEALTHY BACKUPS/i)).toBeInTheDocument();
+
+    // Switch chart mode to Expenses & Vol (dual-axis ComposedChart)
+    fireEvent.click(screen.getByRole('button', { name: /Expenses & Vol/i }));
+    expect(screen.getByText(/Basic import expenses vs monthly shipment throughput/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Commands \(Ctrl\+K\)/i }));
     emitAppAction({ type: 'open-shortcuts' });

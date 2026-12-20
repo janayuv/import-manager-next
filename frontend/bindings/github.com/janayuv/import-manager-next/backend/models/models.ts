@@ -6332,6 +6332,58 @@ export class CreateCompanyInput {
 }
 
 /**
+ * DashboardActionQueues bundles the SQL-backed daily operational queues for the Command Center.
+ */
+export class DashboardActionQueues {
+    "generatedAt": string;
+    "arrivingThisWeek": DashboardArrivingShipmentItem[];
+    "overdueEtaCount": number;
+    "deliveredMissingExpenses": DashboardDeliveredNoExpenseItem[];
+    "boeDoneDeliveryPending": DashboardBOEDonePendingDeliveryItem[];
+
+    /** Creates a new DashboardActionQueues instance. */
+    constructor($$source: Partial<DashboardActionQueues> = {}) {
+        if (!("generatedAt" in $$source)) {
+            this["generatedAt"] = "";
+        }
+        if (!("arrivingThisWeek" in $$source)) {
+            this["arrivingThisWeek"] = [];
+        }
+        if (!("overdueEtaCount" in $$source)) {
+            this["overdueEtaCount"] = 0;
+        }
+        if (!("deliveredMissingExpenses" in $$source)) {
+            this["deliveredMissingExpenses"] = [];
+        }
+        if (!("boeDoneDeliveryPending" in $$source)) {
+            this["boeDoneDeliveryPending"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DashboardActionQueues instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DashboardActionQueues {
+        const $$createField1_0 = $$createType97;
+        const $$createField3_0 = $$createType99;
+        const $$createField4_0 = $$createType101;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("arrivingThisWeek" in $$parsedSource) {
+            $$parsedSource["arrivingThisWeek"] = $$createField1_0($$parsedSource["arrivingThisWeek"]);
+        }
+        if ("deliveredMissingExpenses" in $$parsedSource) {
+            $$parsedSource["deliveredMissingExpenses"] = $$createField3_0($$parsedSource["deliveredMissingExpenses"]);
+        }
+        if ("boeDoneDeliveryPending" in $$parsedSource) {
+            $$parsedSource["boeDoneDeliveryPending"] = $$createField4_0($$parsedSource["boeDoneDeliveryPending"]);
+        }
+        return new DashboardActionQueues($$parsedSource as Partial<DashboardActionQueues>);
+    }
+}
+
+/**
  * DashboardActivityItem displays recent audit trail mutations.
  */
 export class DashboardActivityItem {
@@ -6420,6 +6472,162 @@ export class DashboardAlertItem {
 }
 
 /**
+ * DashboardArrivingShipmentItem represents an active shipment arriving within 7 days or past ETA.
+ */
+export class DashboardArrivingShipmentItem {
+    "shipmentId": string;
+    "invoiceNumber": string;
+    "supplierName": string;
+    "shipmentMode": string;
+    "blAwbNumber": string;
+    "eta": string;
+    "daysUntilEta": number;
+    "isOverdue": boolean;
+    "status": string;
+
+    /** Creates a new DashboardArrivingShipmentItem instance. */
+    constructor($$source: Partial<DashboardArrivingShipmentItem> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("supplierName" in $$source)) {
+            this["supplierName"] = "";
+        }
+        if (!("shipmentMode" in $$source)) {
+            this["shipmentMode"] = "";
+        }
+        if (!("blAwbNumber" in $$source)) {
+            this["blAwbNumber"] = "";
+        }
+        if (!("eta" in $$source)) {
+            this["eta"] = "";
+        }
+        if (!("daysUntilEta" in $$source)) {
+            this["daysUntilEta"] = 0;
+        }
+        if (!("isOverdue" in $$source)) {
+            this["isOverdue"] = false;
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DashboardArrivingShipmentItem instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DashboardArrivingShipmentItem {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DashboardArrivingShipmentItem($$parsedSource as Partial<DashboardArrivingShipmentItem>);
+    }
+}
+
+/**
+ * DashboardBOEDonePendingDeliveryItem represents a shipment with finalized/reconciled BOE awaiting delivery.
+ */
+export class DashboardBOEDonePendingDeliveryItem {
+    "shipmentId": string;
+    "invoiceNumber": string;
+    "supplierName": string;
+    "beNumber": string;
+    "boeCompletedDate": string;
+    "daysSinceBoe": number;
+    "status": string;
+    "eta": string;
+
+    /** Creates a new DashboardBOEDonePendingDeliveryItem instance. */
+    constructor($$source: Partial<DashboardBOEDonePendingDeliveryItem> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("supplierName" in $$source)) {
+            this["supplierName"] = "";
+        }
+        if (!("beNumber" in $$source)) {
+            this["beNumber"] = "";
+        }
+        if (!("boeCompletedDate" in $$source)) {
+            this["boeCompletedDate"] = "";
+        }
+        if (!("daysSinceBoe" in $$source)) {
+            this["daysSinceBoe"] = 0;
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("eta" in $$source)) {
+            this["eta"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DashboardBOEDonePendingDeliveryItem instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DashboardBOEDonePendingDeliveryItem {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DashboardBOEDonePendingDeliveryItem($$parsedSource as Partial<DashboardBOEDonePendingDeliveryItem>);
+    }
+}
+
+/**
+ * DashboardDeliveredNoExpenseItem represents a delivered shipment with zero active expense bills.
+ */
+export class DashboardDeliveredNoExpenseItem {
+    "shipmentId": string;
+    "invoiceNumber": string;
+    "supplierName": string;
+    "deliveryDate": string;
+    "daysSinceDelivery": number;
+    "beNumber": string;
+    "status": string;
+
+    /** Creates a new DashboardDeliveredNoExpenseItem instance. */
+    constructor($$source: Partial<DashboardDeliveredNoExpenseItem> = {}) {
+        if (!("shipmentId" in $$source)) {
+            this["shipmentId"] = "";
+        }
+        if (!("invoiceNumber" in $$source)) {
+            this["invoiceNumber"] = "";
+        }
+        if (!("supplierName" in $$source)) {
+            this["supplierName"] = "";
+        }
+        if (!("deliveryDate" in $$source)) {
+            this["deliveryDate"] = "";
+        }
+        if (!("daysSinceDelivery" in $$source)) {
+            this["daysSinceDelivery"] = 0;
+        }
+        if (!("beNumber" in $$source)) {
+            this["beNumber"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DashboardDeliveredNoExpenseItem instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DashboardDeliveredNoExpenseItem {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DashboardDeliveredNoExpenseItem($$parsedSource as Partial<DashboardDeliveredNoExpenseItem>);
+    }
+}
+
+/**
  * DashboardFilter scopes KPI analytics by Indian Financial Year (Apr-Mar) or date range.
  */
 export class DashboardFilter {
@@ -6481,6 +6689,7 @@ export class DashboardKPIs {
     "slaBreachCount": number;
     "openIncidentCount": number;
     "overdueInsurancePolicyCount": number;
+    "overdueInsuranceReminderDays"?: number;
     "workflowHealthScore": number;
     "backupHealthStatus"?: string;
     "lastBackupHoursAgo"?: number;
@@ -6671,12 +6880,12 @@ export class DashboardOverview {
      */
     static createFrom($$source: any = {}): DashboardOverview {
         const $$createField3_0 = $$createType5;
-        const $$createField4_0 = $$createType96;
-        const $$createField5_0 = $$createType98;
-        const $$createField6_0 = $$createType100;
-        const $$createField7_0 = $$createType102;
-        const $$createField8_0 = $$createType104;
-        const $$createField9_0 = $$createType106;
+        const $$createField4_0 = $$createType102;
+        const $$createField5_0 = $$createType104;
+        const $$createField6_0 = $$createType106;
+        const $$createField7_0 = $$createType108;
+        const $$createField8_0 = $$createType110;
+        const $$createField9_0 = $$createType112;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("availableFys" in $$parsedSource) {
             $$parsedSource["availableFys"] = $$createField3_0($$parsedSource["availableFys"]);
@@ -6834,8 +7043,8 @@ export class DatabaseOverviewStats {
      * Creates a new DatabaseOverviewStats instance from a string or object.
      */
     static createFrom($$source: any = {}): DatabaseOverviewStats {
-        const $$createField10_0 = $$createType107;
-        const $$createField11_0 = $$createType107;
+        const $$createField10_0 = $$createType113;
+        const $$createField11_0 = $$createType113;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tableCounts" in $$parsedSource) {
             $$parsedSource["tableCounts"] = $$createField10_0($$parsedSource["tableCounts"]);
@@ -6958,10 +7167,10 @@ export class DeploymentHealthOverview {
      * Creates a new DeploymentHealthOverview instance from a string or object.
      */
     static createFrom($$source: any = {}): DeploymentHealthOverview {
-        const $$createField13_0 = $$createType108;
-        const $$createField14_0 = $$createType110;
-        const $$createField15_0 = $$createType112;
-        const $$createField16_0 = $$createType114;
+        const $$createField13_0 = $$createType114;
+        const $$createField14_0 = $$createType116;
+        const $$createField15_0 = $$createType118;
+        const $$createField16_0 = $$createType120;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("thresholds" in $$parsedSource) {
             $$parsedSource["thresholds"] = $$createField13_0($$parsedSource["thresholds"]);
@@ -7299,10 +7508,10 @@ export class ExceptionCaseDetails {
      * Creates a new ExceptionCaseDetails instance from a string or object.
      */
     static createFrom($$source: any = {}): ExceptionCaseDetails {
-        const $$createField0_0 = $$createType115;
-        const $$createField1_0 = $$createType117;
-        const $$createField2_0 = $$createType119;
-        const $$createField3_0 = $$createType121;
+        const $$createField0_0 = $$createType121;
+        const $$createField1_0 = $$createType123;
+        const $$createField2_0 = $$createType125;
+        const $$createField3_0 = $$createType127;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("case" in $$parsedSource) {
             $$parsedSource["case"] = $$createField0_0($$parsedSource["case"]);
@@ -7871,7 +8080,7 @@ export class ExpenseInvoice {
      * Creates a new ExpenseInvoice instance from a string or object.
      */
     static createFrom($$source: any = {}): ExpenseInvoice {
-        const $$createField26_0 = $$createType123;
+        const $$createField26_0 = $$createType129;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField26_0($$parsedSource["lines"]);
@@ -7943,7 +8152,7 @@ export class ExpenseInvoiceCalculation {
      * Creates a new ExpenseInvoiceCalculation instance from a string or object.
      */
     static createFrom($$source: any = {}): ExpenseInvoiceCalculation {
-        const $$createField0_0 = $$createType125;
+        const $$createField0_0 = $$createType131;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField0_0($$parsedSource["lines"]);
@@ -8028,7 +8237,7 @@ export class ExpenseInvoiceRequest {
      * Creates a new ExpenseInvoiceRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): ExpenseInvoiceRequest {
-        const $$createField15_0 = $$createType127;
+        const $$createField15_0 = $$createType133;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField15_0($$parsedSource["lines"]);
@@ -8580,8 +8789,8 @@ export class ExpenseReportResult {
      * Creates a new ExpenseReportResult instance from a string or object.
      */
     static createFrom($$source: any = {}): ExpenseReportResult {
-        const $$createField1_0 = $$createType129;
-        const $$createField2_0 = $$createType131;
+        const $$createField1_0 = $$createType135;
+        const $$createField2_0 = $$createType137;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("detailedRows" in $$parsedSource) {
             $$parsedSource["detailedRows"] = $$createField1_0($$parsedSource["detailedRows"]);
@@ -8640,7 +8849,7 @@ export class ExpenseTaxResolution {
      * Creates a new ExpenseTaxResolution instance from a string or object.
      */
     static createFrom($$source: any = {}): ExpenseTaxResolution {
-        const $$createField7_0 = $$createType133;
+        const $$createField7_0 = $$createType139;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("rates" in $$parsedSource) {
             $$parsedSource["rates"] = $$createField7_0($$parsedSource["rates"]);
@@ -8935,8 +9144,8 @@ export class FreezeReadinessReport {
      * Creates a new FreezeReadinessReport instance from a string or object.
      */
     static createFrom($$source: any = {}): FreezeReadinessReport {
-        const $$createField8_0 = $$createType135;
-        const $$createField9_0 = $$createType135;
+        const $$createField8_0 = $$createType141;
+        const $$createField9_0 = $$createType141;
         const $$createField10_0 = $$createType5;
         const $$createField12_0 = $$createType5;
         const $$createField13_0 = $$createType5;
@@ -9391,7 +9600,7 @@ export class GmailExtractedPayload {
      */
     static createFrom($$source: any = {}): GmailExtractedPayload {
         const $$createField25_0 = $$createType25;
-        const $$createField26_0 = $$createType137;
+        const $$createField26_0 = $$createType143;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("containers" in $$parsedSource) {
             $$parsedSource["containers"] = $$createField25_0($$parsedSource["containers"]);
@@ -9439,7 +9648,7 @@ export class GmailMissingMastersAlert {
      * Creates a new GmailMissingMastersAlert instance from a string or object.
      */
     static createFrom($$source: any = {}): GmailMissingMastersAlert {
-        const $$createField4_0 = $$createType139;
+        const $$createField4_0 = $$createType145;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("missingParts" in $$parsedSource) {
             $$parsedSource["missingParts"] = $$createField4_0($$parsedSource["missingParts"]);
@@ -9686,12 +9895,12 @@ export class GmailProposalDetail {
      * Creates a new GmailProposalDetail instance from a string or object.
      */
     static createFrom($$source: any = {}): GmailProposalDetail {
-        const $$createField0_0 = $$createType140;
-        const $$createField5_0 = $$createType141;
-        const $$createField6_0 = $$createType142;
-        const $$createField7_0 = $$createType143;
-        const $$createField8_0 = $$createType145;
-        const $$createField10_0 = $$createType147;
+        const $$createField0_0 = $$createType146;
+        const $$createField5_0 = $$createType147;
+        const $$createField6_0 = $$createType148;
+        const $$createField7_0 = $$createType149;
+        const $$createField8_0 = $$createType151;
+        const $$createField10_0 = $$createType153;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("summary" in $$parsedSource) {
             $$parsedSource["summary"] = $$createField0_0($$parsedSource["summary"]);
@@ -9758,7 +9967,7 @@ export class GmailProposalDiff {
      * Creates a new GmailProposalDiff instance from a string or object.
      */
     static createFrom($$source: any = {}): GmailProposalDiff {
-        const $$createField5_0 = $$createType149;
+        const $$createField5_0 = $$createType155;
         const $$createField6_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("fields" in $$parsedSource) {
@@ -10194,8 +10403,8 @@ export class IncidentDetails {
      * Creates a new IncidentDetails instance from a string or object.
      */
     static createFrom($$source: any = {}): IncidentDetails {
-        const $$createField0_0 = $$createType150;
-        const $$createField3_0 = $$createType152;
+        const $$createField0_0 = $$createType156;
+        const $$createField3_0 = $$createType158;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("incident" in $$parsedSource) {
             $$parsedSource["incident"] = $$createField0_0($$parsedSource["incident"]);
@@ -10418,8 +10627,8 @@ export class InvoiceDetail {
      * Creates a new InvoiceDetail instance from a string or object.
      */
     static createFrom($$source: any = {}): InvoiceDetail {
-        const $$createField0_0 = $$createType153;
-        const $$createField1_0 = $$createType155;
+        const $$createField0_0 = $$createType159;
+        const $$createField1_0 = $$createType161;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
             $$parsedSource["invoice"] = $$createField0_0($$parsedSource["invoice"]);
@@ -10947,7 +11156,7 @@ export class ItemPage {
      * Creates a new ItemPage instance from a string or object.
      */
     static createFrom($$source: any = {}): ItemPage {
-        const $$createField0_0 = $$createType157;
+        const $$createField0_0 = $$createType163;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -11128,8 +11337,8 @@ export class LandedCostReport {
      * Creates a new LandedCostReport instance from a string or object.
      */
     static createFrom($$source: any = {}): LandedCostReport {
-        const $$createField0_0 = $$createType159;
-        const $$createField1_0 = $$createType160;
+        const $$createField0_0 = $$createType165;
+        const $$createField1_0 = $$createType166;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("rows" in $$parsedSource) {
             $$parsedSource["rows"] = $$createField0_0($$parsedSource["rows"]);
@@ -11398,8 +11607,8 @@ export class LegacyInspectResult {
      * Creates a new LegacyInspectResult instance from a string or object.
      */
     static createFrom($$source: any = {}): LegacyInspectResult {
-        const $$createField6_0 = $$createType162;
-        const $$createField7_0 = $$createType163;
+        const $$createField6_0 = $$createType168;
+        const $$createField7_0 = $$createType169;
         const $$createField8_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tables" in $$parsedSource) {
@@ -11476,9 +11685,9 @@ export class LegacyMigrationReport {
      * Creates a new LegacyMigrationReport instance from a string or object.
      */
     static createFrom($$source: any = {}): LegacyMigrationReport {
-        const $$createField6_0 = $$createType107;
-        const $$createField8_0 = $$createType163;
-        const $$createField9_0 = $$createType163;
+        const $$createField6_0 = $$createType113;
+        const $$createField8_0 = $$createType169;
+        const $$createField9_0 = $$createType169;
         const $$createField11_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("rowsCopiedByTable" in $$parsedSource) {
@@ -11632,7 +11841,7 @@ export class MarkInsuranceEmailSentInput {
      * Creates a new MarkInsuranceEmailSentInput instance from a string or object.
      */
     static createFrom($$source: any = {}): MarkInsuranceEmailSentInput {
-        const $$createField4_0 = $$createType165;
+        const $$createField4_0 = $$createType171;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("declaration" in $$parsedSource) {
             $$parsedSource["declaration"] = $$createField4_0($$parsedSource["declaration"]);
@@ -12103,11 +12312,11 @@ export class OperationsOverview {
      * Creates a new OperationsOverview instance from a string or object.
      */
     static createFrom($$source: any = {}): OperationsOverview {
-        const $$createField10_0 = $$createType167;
-        const $$createField11_0 = $$createType169;
-        const $$createField12_0 = $$createType170;
-        const $$createField13_0 = $$createType172;
-        const $$createField14_0 = $$createType174;
+        const $$createField10_0 = $$createType173;
+        const $$createField11_0 = $$createType175;
+        const $$createField12_0 = $$createType176;
+        const $$createField13_0 = $$createType178;
+        const $$createField14_0 = $$createType180;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("jobs" in $$parsedSource) {
             $$parsedSource["jobs"] = $$createField10_0($$parsedSource["jobs"]);
@@ -12519,8 +12728,8 @@ export class ParsedBOEDocument {
      */
     static createFrom($$source: any = {}): ParsedBOEDocument {
         const $$createField16_0 = $$createType80;
-        const $$createField17_0 = $$createType176;
-        const $$createField18_0 = $$createType178;
+        const $$createField17_0 = $$createType182;
+        const $$createField18_0 = $$createType184;
         const $$createField21_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("exchangeRates" in $$parsedSource) {
@@ -12618,7 +12827,7 @@ export class ParsedBOEInvoiceSection {
      * Creates a new ParsedBOEInvoiceSection instance from a string or object.
      */
     static createFrom($$source: any = {}): ParsedBOEInvoiceSection {
-        const $$createField15_0 = $$createType180;
+        const $$createField15_0 = $$createType186;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField15_0($$parsedSource["items"]);
@@ -13378,13 +13587,13 @@ export class PartPeriodAnalysisResult {
      * Creates a new PartPeriodAnalysisResult instance from a string or object.
      */
     static createFrom($$source: any = {}): PartPeriodAnalysisResult {
-        const $$createField0_0 = $$createType181;
-        const $$createField1_0 = $$createType182;
-        const $$createField2_0 = $$createType184;
-        const $$createField3_0 = $$createType186;
-        const $$createField4_0 = $$createType188;
-        const $$createField5_0 = $$createType190;
-        const $$createField6_0 = $$createType192;
+        const $$createField0_0 = $$createType187;
+        const $$createField1_0 = $$createType188;
+        const $$createField2_0 = $$createType190;
+        const $$createField3_0 = $$createType192;
+        const $$createField4_0 = $$createType194;
+        const $$createField5_0 = $$createType196;
+        const $$createField6_0 = $$createType198;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("targetItem" in $$parsedSource) {
             $$parsedSource["targetItem"] = $$createField0_0($$parsedSource["targetItem"]);
@@ -13826,7 +14035,7 @@ export class Payment {
      * Creates a new Payment instance from a string or object.
      */
     static createFrom($$source: any = {}): Payment {
-        const $$createField21_0 = $$createType194;
+        const $$createField21_0 = $$createType200;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allocations" in $$parsedSource) {
             $$parsedSource["allocations"] = $$createField21_0($$parsedSource["allocations"]);
@@ -14063,7 +14272,7 @@ export class PaymentAnnexure {
      * Creates a new PaymentAnnexure instance from a string or object.
      */
     static createFrom($$source: any = {}): PaymentAnnexure {
-        const $$createField20_0 = $$createType196;
+        const $$createField20_0 = $$createType202;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField20_0($$parsedSource["items"]);
@@ -14201,7 +14410,7 @@ export class PaymentInput {
      * Creates a new PaymentInput instance from a string or object.
      */
     static createFrom($$source: any = {}): PaymentInput {
-        const $$createField16_0 = $$createType198;
+        const $$createField16_0 = $$createType204;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allocations" in $$parsedSource) {
             $$parsedSource["allocations"] = $$createField16_0($$parsedSource["allocations"]);
@@ -14241,7 +14450,7 @@ export class PaymentPage {
      * Creates a new PaymentPage instance from a string or object.
      */
     static createFrom($$source: any = {}): PaymentPage {
-        const $$createField0_0 = $$createType200;
+        const $$createField0_0 = $$createType206;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -14384,8 +14593,8 @@ export class PurchaseOrder {
      * Creates a new PurchaseOrder instance from a string or object.
      */
     static createFrom($$source: any = {}): PurchaseOrder {
-        const $$createField19_0 = $$createType202;
-        const $$createField20_0 = $$createType204;
+        const $$createField19_0 = $$createType208;
+        const $$createField20_0 = $$createType210;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lineItems" in $$parsedSource) {
             $$parsedSource["lineItems"] = $$createField19_0($$parsedSource["lineItems"]);
@@ -14450,8 +14659,8 @@ export class PurchaseOrderInput {
      * Creates a new PurchaseOrderInput instance from a string or object.
      */
     static createFrom($$source: any = {}): PurchaseOrderInput {
-        const $$createField12_0 = $$createType206;
-        const $$createField13_0 = $$createType208;
+        const $$createField12_0 = $$createType212;
+        const $$createField13_0 = $$createType214;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lineItems" in $$parsedSource) {
             $$parsedSource["lineItems"] = $$createField12_0($$parsedSource["lineItems"]);
@@ -14494,7 +14703,7 @@ export class PurchaseOrderPage {
      * Creates a new PurchaseOrderPage instance from a string or object.
      */
     static createFrom($$source: any = {}): PurchaseOrderPage {
-        const $$createField0_0 = $$createType210;
+        const $$createField0_0 = $$createType216;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -14719,9 +14928,9 @@ export class RecycleBinActionResult {
      * Creates a new RecycleBinActionResult instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinActionResult {
-        const $$createField7_0 = $$createType212;
+        const $$createField7_0 = $$createType218;
         const $$createField8_0 = $$createType57;
-        const $$createField9_0 = $$createType214;
+        const $$createField9_0 = $$createType220;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("missingParents" in $$parsedSource) {
             $$parsedSource["missingParents"] = $$createField7_0($$parsedSource["missingParents"]);
@@ -14824,9 +15033,9 @@ export class RecycleBinBatchItemOutcome {
      */
     static createFrom($$source: any = {}): RecycleBinBatchItemOutcome {
         const $$createField1_0 = $$createType5;
-        const $$createField6_0 = $$createType212;
+        const $$createField6_0 = $$createType218;
         const $$createField7_0 = $$createType57;
-        const $$createField8_0 = $$createType214;
+        const $$createField8_0 = $$createType220;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("recordIds" in $$parsedSource) {
             $$parsedSource["recordIds"] = $$createField1_0($$parsedSource["recordIds"]);
@@ -14886,7 +15095,7 @@ export class RecycleBinBatchResult {
      * Creates a new RecycleBinBatchResult instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinBatchResult {
-        const $$createField5_0 = $$createType216;
+        const $$createField5_0 = $$createType222;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("outcomes" in $$parsedSource) {
             $$parsedSource["outcomes"] = $$createField5_0($$parsedSource["outcomes"]);
@@ -15070,12 +15279,12 @@ export class RecycleBinInspectResult {
      * Creates a new RecycleBinInspectResult instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinInspectResult {
-        const $$createField0_0 = $$createType217;
-        const $$createField1_0 = $$createType219;
-        const $$createField2_0 = $$createType221;
+        const $$createField0_0 = $$createType223;
+        const $$createField1_0 = $$createType225;
+        const $$createField2_0 = $$createType227;
         const $$createField3_0 = $$createType57;
-        const $$createField4_0 = $$createType223;
-        const $$createField5_0 = $$createType214;
+        const $$createField4_0 = $$createType229;
+        const $$createField5_0 = $$createType220;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("record" in $$parsedSource) {
             $$parsedSource["record"] = $$createField0_0($$parsedSource["record"]);
@@ -15182,8 +15391,8 @@ export class RecycleBinListResponse {
      * Creates a new RecycleBinListResponse instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinListResponse {
-        const $$createField8_0 = $$createType107;
-        const $$createField9_0 = $$createType224;
+        const $$createField8_0 = $$createType113;
+        const $$createField9_0 = $$createType230;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("perTableCounts" in $$parsedSource) {
             $$parsedSource["perTableCounts"] = $$createField8_0($$parsedSource["perTableCounts"]);
@@ -15240,9 +15449,9 @@ export class RecycleBinOverview {
      * Creates a new RecycleBinOverview instance from a string or object.
      */
     static createFrom($$source: any = {}): RecycleBinOverview {
-        const $$createField6_0 = $$createType107;
+        const $$createField6_0 = $$createType113;
         const $$createField7_0 = $$createType5;
-        const $$createField8_0 = $$createType225;
+        const $$createField8_0 = $$createType231;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("perTableCounts" in $$parsedSource) {
             $$parsedSource["perTableCounts"] = $$createField6_0($$parsedSource["perTableCounts"]);
@@ -15617,7 +15826,7 @@ export class RestoreVerificationSummary {
      * Creates a new RestoreVerificationSummary instance from a string or object.
      */
     static createFrom($$source: any = {}): RestoreVerificationSummary {
-        const $$createField8_0 = $$createType107;
+        const $$createField8_0 = $$createType113;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tableCounts" in $$parsedSource) {
             $$parsedSource["tableCounts"] = $$createField8_0($$parsedSource["tableCounts"]);
@@ -15952,7 +16161,7 @@ export class RoDTEPBOEDebitSummary {
      */
     static createFrom($$source: any = {}): RoDTEPBOEDebitSummary {
         const $$createField12_0 = $$createType51;
-        const $$createField13_0 = $$createType227;
+        const $$createField13_0 = $$createType233;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allocations" in $$parsedSource) {
             $$parsedSource["allocations"] = $$createField12_0($$parsedSource["allocations"]);
@@ -16844,8 +17053,8 @@ export class RuleDryRunResult {
      * Creates a new RuleDryRunResult instance from a string or object.
      */
     static createFrom($$source: any = {}): RuleDryRunResult {
-        const $$createField14_0 = $$createType228;
-        const $$createField15_0 = $$createType230;
+        const $$createField14_0 = $$createType234;
+        const $$createField15_0 = $$createType236;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("risk" in $$parsedSource) {
             $$parsedSource["risk"] = $$createField14_0($$parsedSource["risk"]);
@@ -16969,12 +17178,12 @@ export class RuleVersionComparison {
      * Creates a new RuleVersionComparison instance from a string or object.
      */
     static createFrom($$source: any = {}): RuleVersionComparison {
-        const $$createField1_0 = $$createType231;
-        const $$createField2_0 = $$createType231;
+        const $$createField1_0 = $$createType237;
+        const $$createField2_0 = $$createType237;
         const $$createField3_0 = $$createType5;
-        const $$createField4_0 = $$createType233;
+        const $$createField4_0 = $$createType239;
         const $$createField5_0 = $$createType5;
-        const $$createField9_0 = $$createType234;
+        const $$createField9_0 = $$createType240;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("base" in $$parsedSource) {
             $$parsedSource["base"] = $$createField1_0($$parsedSource["base"]);
@@ -17391,7 +17600,7 @@ export class SaveInvoiceRequest {
      * Creates a new SaveInvoiceRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): SaveInvoiceRequest {
-        const $$createField6_0 = $$createType236;
+        const $$createField6_0 = $$createType242;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField6_0($$parsedSource["lines"]);
@@ -17554,7 +17763,7 @@ export class SaveWizardBLAWBRequest {
      * Creates a new SaveWizardBLAWBRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): SaveWizardBLAWBRequest {
-        const $$createField17_0 = $$createType238;
+        const $$createField17_0 = $$createType244;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("containers" in $$parsedSource) {
             $$parsedSource["containers"] = $$createField17_0($$parsedSource["containers"]);
@@ -18278,7 +18487,7 @@ export class ShipmentContainer {
      * Creates a new ShipmentContainer instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentContainer {
-        const $$createField37_0 = $$createType240;
+        const $$createField37_0 = $$createType246;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField37_0($$parsedSource["items"]);
@@ -18464,10 +18673,10 @@ export class ShipmentDetail {
      */
     static createFrom($$source: any = {}): ShipmentDetail {
         const $$createField0_0 = $$createType35;
-        const $$createField1_0 = $$createType241;
-        const $$createField2_0 = $$createType243;
-        const $$createField3_0 = $$createType245;
-        const $$createField4_0 = $$createType247;
+        const $$createField1_0 = $$createType247;
+        const $$createField2_0 = $$createType249;
+        const $$createField3_0 = $$createType251;
+        const $$createField4_0 = $$createType253;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("shipment" in $$parsedSource) {
             $$parsedSource["shipment"] = $$createField0_0($$parsedSource["shipment"]);
@@ -18552,7 +18761,7 @@ export class ShipmentExpenseChecklist {
      */
     static createFrom($$source: any = {}): ShipmentExpenseChecklist {
         const $$createField4_0 = $$createType5;
-        const $$createField5_0 = $$createType249;
+        const $$createField5_0 = $$createType255;
         const $$createField7_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("criteriaWarnings" in $$parsedSource) {
@@ -18749,7 +18958,7 @@ export class ShipmentInput {
      * Creates a new ShipmentInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentInput {
-        const $$createField38_0 = $$createType238;
+        const $$createField38_0 = $$createType244;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("containers" in $$parsedSource) {
             $$parsedSource["containers"] = $$createField38_0($$parsedSource["containers"]);
@@ -19142,7 +19351,7 @@ export class ShipmentPage {
      * Creates a new ShipmentPage instance from a string or object.
      */
     static createFrom($$source: any = {}): ShipmentPage {
-        const $$createField0_0 = $$createType250;
+        const $$createField0_0 = $$createType256;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -19322,16 +19531,16 @@ export class ShipmentWizardState {
      */
     static createFrom($$source: any = {}): ShipmentWizardState {
         const $$createField1_0 = $$createType35;
-        const $$createField8_0 = $$createType252;
-        const $$createField9_0 = $$createType135;
-        const $$createField10_0 = $$createType254;
-        const $$createField11_0 = $$createType256;
-        const $$createField14_0 = $$createType258;
+        const $$createField8_0 = $$createType258;
+        const $$createField9_0 = $$createType141;
+        const $$createField10_0 = $$createType260;
+        const $$createField11_0 = $$createType262;
+        const $$createField14_0 = $$createType264;
         const $$createField15_0 = $$createType39;
-        const $$createField16_0 = $$createType247;
-        const $$createField17_0 = $$createType260;
-        const $$createField19_0 = $$createType262;
-        const $$createField20_0 = $$createType263;
+        const $$createField16_0 = $$createType253;
+        const $$createField17_0 = $$createType266;
+        const $$createField19_0 = $$createType268;
+        const $$createField20_0 = $$createType269;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("shipment" in $$parsedSource) {
             $$parsedSource["shipment"] = $$createField1_0($$parsedSource["shipment"]);
@@ -19550,8 +19759,8 @@ export class StandardRulesPreview {
      * Creates a new StandardRulesPreview instance from a string or object.
      */
     static createFrom($$source: any = {}): StandardRulesPreview {
-        const $$createField0_0 = $$createType265;
-        const $$createField1_0 = $$createType265;
+        const $$createField0_0 = $$createType271;
+        const $$createField1_0 = $$createType271;
         const $$createField2_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("toCreate" in $$parsedSource) {
@@ -19598,7 +19807,7 @@ export class StandardRulesSeedResult {
      * Creates a new StandardRulesSeedResult instance from a string or object.
      */
     static createFrom($$source: any = {}): StandardRulesSeedResult {
-        const $$createField2_0 = $$createType267;
+        const $$createField2_0 = $$createType273;
         const $$createField3_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("createdRules" in $$parsedSource) {
@@ -19766,7 +19975,7 @@ export class SupplierHistorySummary {
      * Creates a new SupplierHistorySummary instance from a string or object.
      */
     static createFrom($$source: any = {}): SupplierHistorySummary {
-        const $$createField4_0 = $$createType269;
+        const $$createField4_0 = $$createType275;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("recentRecords" in $$parsedSource) {
             $$parsedSource["recentRecords"] = $$createField4_0($$parsedSource["recentRecords"]);
@@ -19879,7 +20088,7 @@ export class SupplierPage {
      * Creates a new SupplierPage instance from a string or object.
      */
     static createFrom($$source: any = {}): SupplierPage {
-        const $$createField0_0 = $$createType271;
+        const $$createField0_0 = $$createType277;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -20091,7 +20300,7 @@ export class TallyAIAuditReport {
      * Creates a new TallyAIAuditReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyAIAuditReport {
-        const $$createField13_0 = $$createType273;
+        const $$createField13_0 = $$createType279;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("findings" in $$parsedSource) {
             $$parsedSource["findings"] = $$createField13_0($$parsedSource["findings"]);
@@ -20298,8 +20507,8 @@ export class TallyCachedMasters {
      * Creates a new TallyCachedMasters instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyCachedMasters {
-        const $$createField0_0 = $$createType275;
-        const $$createField1_0 = $$createType277;
+        const $$createField0_0 = $$createType281;
+        const $$createField1_0 = $$createType283;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("ledgers" in $$parsedSource) {
             $$parsedSource["ledgers"] = $$createField0_0($$parsedSource["ledgers"]);
@@ -20410,7 +20619,7 @@ export class TallyConnectionResult {
      * Creates a new TallyConnectionResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyConnectionResult {
-        const $$createField2_0 = $$createType279;
+        const $$createField2_0 = $$createType285;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("loadedCompanies" in $$parsedSource) {
             $$parsedSource["loadedCompanies"] = $$createField2_0($$parsedSource["loadedCompanies"]);
@@ -20523,7 +20732,7 @@ export class TallyExpenseBulkManualDoneResult {
      * Creates a new TallyExpenseBulkManualDoneResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpenseBulkManualDoneResult {
-        const $$createField2_0 = $$createType281;
+        const $$createField2_0 = $$createType287;
         const $$createField3_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("results" in $$parsedSource) {
@@ -20738,8 +20947,8 @@ export class TallyExpenseManualDoneResult {
      * Creates a new TallyExpenseManualDoneResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpenseManualDoneResult {
-        const $$createField1_0 = $$createType283;
-        const $$createField2_0 = $$createType283;
+        const $$createField1_0 = $$createType289;
+        const $$createField2_0 = $$createType289;
         const $$createField3_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("bill" in $$parsedSource) {
@@ -20778,8 +20987,8 @@ export class TallyExpenseMappingsBundle {
      * Creates a new TallyExpenseMappingsBundle instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpenseMappingsBundle {
-        const $$createField0_0 = $$createType285;
-        const $$createField1_0 = $$createType287;
+        const $$createField0_0 = $$createType291;
+        const $$createField1_0 = $$createType293;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("serviceProviderMappings" in $$parsedSource) {
             $$parsedSource["serviceProviderMappings"] = $$createField0_0($$parsedSource["serviceProviderMappings"]);
@@ -20814,8 +21023,8 @@ export class TallyExpenseMappingsInput {
      * Creates a new TallyExpenseMappingsInput instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpenseMappingsInput {
-        const $$createField0_0 = $$createType289;
-        const $$createField1_0 = $$createType291;
+        const $$createField0_0 = $$createType295;
+        const $$createField1_0 = $$createType297;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("serviceProviderMappings" in $$parsedSource) {
             $$parsedSource["serviceProviderMappings"] = $$createField0_0($$parsedSource["serviceProviderMappings"]);
@@ -20872,9 +21081,9 @@ export class TallyExpensePreviews {
      */
     static createFrom($$source: any = {}): TallyExpensePreviews {
         const $$createField6_0 = $$createType5;
-        const $$createField7_0 = $$createType293;
-        const $$createField8_0 = $$createType293;
-        const $$createField13_0 = $$createType294;
+        const $$createField7_0 = $$createType299;
+        const $$createField8_0 = $$createType299;
+        const $$createField13_0 = $$createType300;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("mappingIssues" in $$parsedSource) {
             $$parsedSource["mappingIssues"] = $$createField6_0($$parsedSource["mappingIssues"]);
@@ -20917,8 +21126,8 @@ export class TallyExpensePushBothResult {
      * Creates a new TallyExpensePushBothResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpensePushBothResult {
-        const $$createField0_0 = $$createType296;
-        const $$createField1_0 = $$createType296;
+        const $$createField0_0 = $$createType302;
+        const $$createField1_0 = $$createType302;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("bill" in $$parsedSource) {
             $$parsedSource["bill"] = $$createField0_0($$parsedSource["bill"]);
@@ -20975,7 +21184,7 @@ export class TallyExpensePushRequest {
      * Creates a new TallyExpensePushRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpensePushRequest {
-        const $$createField8_0 = $$createType298;
+        const $$createField8_0 = $$createType304;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("billAllocationOverrides" in $$parsedSource) {
             $$parsedSource["billAllocationOverrides"] = $$createField8_0($$parsedSource["billAllocationOverrides"]);
@@ -21161,7 +21370,7 @@ export class TallyExpenseQueueRow {
      */
     static createFrom($$source: any = {}): TallyExpenseQueueRow {
         const $$createField31_0 = $$createType5;
-        const $$createField43_0 = $$createType300;
+        const $$createField43_0 = $$createType306;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("mappingIssues" in $$parsedSource) {
             $$parsedSource["mappingIssues"] = $$createField31_0($$parsedSource["mappingIssues"]);
@@ -21325,7 +21534,7 @@ export class TallyExpenseSourceInputs {
      * Creates a new TallyExpenseSourceInputs instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyExpenseSourceInputs {
-        const $$createField11_0 = $$createType302;
+        const $$createField11_0 = $$createType308;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("lines" in $$parsedSource) {
             $$parsedSource["lines"] = $$createField11_0($$parsedSource["lines"]);
@@ -21603,8 +21812,8 @@ export class TallyManualDoneResult {
      * Creates a new TallyManualDoneResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyManualDoneResult {
-        const $$createField1_0 = $$createType304;
-        const $$createField2_0 = $$createType304;
+        const $$createField1_0 = $$createType310;
+        const $$createField2_0 = $$createType310;
         const $$createField3_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
@@ -21643,8 +21852,8 @@ export class TallyMappingsBundle {
      * Creates a new TallyMappingsBundle instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyMappingsBundle {
-        const $$createField0_0 = $$createType306;
-        const $$createField1_0 = $$createType308;
+        const $$createField0_0 = $$createType312;
+        const $$createField1_0 = $$createType314;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("supplierMappings" in $$parsedSource) {
             $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
@@ -21679,8 +21888,8 @@ export class TallyMappingsInput {
      * Creates a new TallyMappingsInput instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyMappingsInput {
-        const $$createField0_0 = $$createType310;
-        const $$createField1_0 = $$createType312;
+        const $$createField0_0 = $$createType316;
+        const $$createField1_0 = $$createType318;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("supplierMappings" in $$parsedSource) {
             $$parsedSource["supplierMappings"] = $$createField0_0($$parsedSource["supplierMappings"]);
@@ -21717,8 +21926,8 @@ export class TallyPushBothResult {
      * Creates a new TallyPushBothResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushBothResult {
-        const $$createField0_0 = $$createType296;
-        const $$createField1_0 = $$createType296;
+        const $$createField0_0 = $$createType302;
+        const $$createField1_0 = $$createType302;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
             $$parsedSource["invoice"] = $$createField0_0($$parsedSource["invoice"]);
@@ -21866,7 +22075,7 @@ export class TallyPushQueueRow {
      * Creates a new TallyPushQueueRow instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushQueueRow {
-        const $$createField30_0 = $$createType300;
+        const $$createField30_0 = $$createType306;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("driftDiffs" in $$parsedSource) {
             $$parsedSource["driftDiffs"] = $$createField30_0($$parsedSource["driftDiffs"]);
@@ -21980,7 +22189,7 @@ export class TallyPushResult {
      * Creates a new TallyPushResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyPushResult {
-        const $$createField9_0 = $$createType313;
+        const $$createField9_0 = $$createType319;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("safetyReport" in $$parsedSource) {
             $$parsedSource["safetyReport"] = $$createField9_0($$parsedSource["safetyReport"]);
@@ -22085,7 +22294,7 @@ export class TallySafetyReport {
      * Creates a new TallySafetyReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TallySafetyReport {
-        const $$createField6_0 = $$createType315;
+        const $$createField6_0 = $$createType321;
         const $$createField7_0 = $$createType5;
         const $$createField8_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
@@ -22504,9 +22713,9 @@ export class TallyShipmentPreviews {
      * Creates a new TallyShipmentPreviews instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyShipmentPreviews {
-        const $$createField3_0 = $$createType293;
-        const $$createField4_0 = $$createType293;
-        const $$createField7_0 = $$createType316;
+        const $$createField3_0 = $$createType299;
+        const $$createField4_0 = $$createType299;
+        const $$createField7_0 = $$createType322;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("invoice" in $$parsedSource) {
             $$parsedSource["invoice"] = $$createField3_0($$parsedSource["invoice"]);
@@ -22627,7 +22836,7 @@ export class TallySyncResult {
      * Creates a new TallySyncResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallySyncResult {
-        const $$createField2_0 = $$createType279;
+        const $$createField2_0 = $$createType285;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("loadedCompanies" in $$parsedSource) {
             $$parsedSource["loadedCompanies"] = $$createField2_0($$parsedSource["loadedCompanies"]);
@@ -22790,7 +22999,7 @@ export class TallyVoucherLine {
      * Creates a new TallyVoucherLine instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyVoucherLine {
-        const $$createField10_0 = $$createType318;
+        const $$createField10_0 = $$createType324;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("billAllocations" in $$parsedSource) {
             $$parsedSource["billAllocations"] = $$createField10_0($$parsedSource["billAllocations"]);
@@ -23057,9 +23266,9 @@ export class TallyVoucherPreview {
      * Creates a new TallyVoucherPreview instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyVoucherPreview {
-        const $$createField27_0 = $$createType319;
-        const $$createField28_0 = $$createType321;
-        const $$createField29_0 = $$createType323;
+        const $$createField27_0 = $$createType325;
+        const $$createField28_0 = $$createType327;
+        const $$createField29_0 = $$createType329;
         const $$createField31_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("sourceInputs" in $$parsedSource) {
@@ -23221,7 +23430,7 @@ export class TallyXMLResult {
      * Creates a new TallyXMLResult instance from a string or object.
      */
     static createFrom($$source: any = {}): TallyXMLResult {
-        const $$createField8_0 = $$createType313;
+        const $$createField8_0 = $$createType319;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("safetyReport" in $$parsedSource) {
             $$parsedSource["safetyReport"] = $$createField8_0($$parsedSource["safetyReport"]);
@@ -23364,9 +23573,9 @@ export class TransitShipmentReport {
      * Creates a new TransitShipmentReport instance from a string or object.
      */
     static createFrom($$source: any = {}): TransitShipmentReport {
-        const $$createField0_0 = $$createType324;
-        const $$createField1_0 = $$createType326;
-        const $$createField2_0 = $$createType328;
+        const $$createField0_0 = $$createType330;
+        const $$createField1_0 = $$createType332;
+        const $$createField2_0 = $$createType334;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("summary" in $$parsedSource) {
             $$parsedSource["summary"] = $$createField0_0($$parsedSource["summary"]);
@@ -23699,7 +23908,7 @@ export class WarehouseDwellSummary {
      * Creates a new WarehouseDwellSummary instance from a string or object.
      */
     static createFrom($$source: any = {}): WarehouseDwellSummary {
-        const $$createField17_0 = $$createType240;
+        const $$createField17_0 = $$createType246;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField17_0($$parsedSource["items"]);
@@ -24440,236 +24649,242 @@ const $$createType92 = CopilotChartBlock.createFrom;
 const $$createType93 = $Create.Nullable($$createType92);
 const $$createType94 = CopilotEntityLink.createFrom;
 const $$createType95 = $Create.Array($$createType94);
-const $$createType96 = DashboardKPIs.createFrom;
-const $$createType97 = DashboardMonthlyTrend.createFrom;
-const $$createType98 = $Create.Array($$createType97);
-const $$createType99 = DashboardSupplierSummary.createFrom;
-const $$createType100 = $Create.Array($$createType99);
-const $$createType101 = DashboardStatusCount.createFrom;
-const $$createType102 = $Create.Array($$createType101);
-const $$createType103 = DashboardActivityItem.createFrom;
+const $$createType96 = DashboardArrivingShipmentItem.createFrom;
+const $$createType97 = $Create.Array($$createType96);
+const $$createType98 = DashboardDeliveredNoExpenseItem.createFrom;
+const $$createType99 = $Create.Array($$createType98);
+const $$createType100 = DashboardBOEDonePendingDeliveryItem.createFrom;
+const $$createType101 = $Create.Array($$createType100);
+const $$createType102 = DashboardKPIs.createFrom;
+const $$createType103 = DashboardMonthlyTrend.createFrom;
 const $$createType104 = $Create.Array($$createType103);
-const $$createType105 = DashboardAlertItem.createFrom;
+const $$createType105 = DashboardSupplierSummary.createFrom;
 const $$createType106 = $Create.Array($$createType105);
-const $$createType107 = $Create.Map($Create.Any, $Create.Any);
-const $$createType108 = CanaryRollbackThreshold.createFrom;
-const $$createType109 = RuleDeploymentHealth.createFrom;
+const $$createType107 = DashboardStatusCount.createFrom;
+const $$createType108 = $Create.Array($$createType107);
+const $$createType109 = DashboardActivityItem.createFrom;
 const $$createType110 = $Create.Array($$createType109);
-const $$createType111 = OperationalAlert.createFrom;
+const $$createType111 = DashboardAlertItem.createFrom;
 const $$createType112 = $Create.Array($$createType111);
-const $$createType113 = RollbackEventRecord.createFrom;
-const $$createType114 = $Create.Array($$createType113);
-const $$createType115 = ExceptionCase.createFrom;
-const $$createType116 = ExceptionNote.createFrom;
-const $$createType117 = $Create.Array($$createType116);
-const $$createType118 = ExceptionLifecycleEvent.createFrom;
-const $$createType119 = $Create.Array($$createType118);
-const $$createType120 = ExceptionEscalationRecord.createFrom;
-const $$createType121 = $Create.Array($$createType120);
-const $$createType122 = ExpenseLine.createFrom;
+const $$createType113 = $Create.Map($Create.Any, $Create.Any);
+const $$createType114 = CanaryRollbackThreshold.createFrom;
+const $$createType115 = RuleDeploymentHealth.createFrom;
+const $$createType116 = $Create.Array($$createType115);
+const $$createType117 = OperationalAlert.createFrom;
+const $$createType118 = $Create.Array($$createType117);
+const $$createType119 = RollbackEventRecord.createFrom;
+const $$createType120 = $Create.Array($$createType119);
+const $$createType121 = ExceptionCase.createFrom;
+const $$createType122 = ExceptionNote.createFrom;
 const $$createType123 = $Create.Array($$createType122);
-const $$createType124 = ExpenseLineCalculation.createFrom;
+const $$createType124 = ExceptionLifecycleEvent.createFrom;
 const $$createType125 = $Create.Array($$createType124);
-const $$createType126 = ExpenseLineInput.createFrom;
+const $$createType126 = ExceptionEscalationRecord.createFrom;
 const $$createType127 = $Create.Array($$createType126);
-const $$createType128 = ExpenseReportDetailedRow.createFrom;
+const $$createType128 = ExpenseLine.createFrom;
 const $$createType129 = $Create.Array($$createType128);
-const $$createType130 = ExpenseReportGroup.createFrom;
+const $$createType130 = ExpenseLineCalculation.createFrom;
 const $$createType131 = $Create.Array($$createType130);
-const $$createType132 = ResolvedTaxRates.createFrom;
-const $$createType133 = $Create.Map($Create.Any, $$createType132);
-const $$createType134 = WizardActivityState.createFrom;
+const $$createType132 = ExpenseLineInput.createFrom;
+const $$createType133 = $Create.Array($$createType132);
+const $$createType134 = ExpenseReportDetailedRow.createFrom;
 const $$createType135 = $Create.Array($$createType134);
-const $$createType136 = GmailExtractedLine.createFrom;
+const $$createType136 = ExpenseReportGroup.createFrom;
 const $$createType137 = $Create.Array($$createType136);
-const $$createType138 = GmailMissingPartInfo.createFrom;
-const $$createType139 = $Create.Array($$createType138);
-const $$createType140 = GmailProposalSummary.createFrom;
-const $$createType141 = GmailExtractedPayload.createFrom;
-const $$createType142 = GmailProposalDiff.createFrom;
-const $$createType143 = GmailMissingMastersAlert.createFrom;
-const $$createType144 = GmailEmailAttachmentInfo.createFrom;
+const $$createType138 = ResolvedTaxRates.createFrom;
+const $$createType139 = $Create.Map($Create.Any, $$createType138);
+const $$createType140 = WizardActivityState.createFrom;
+const $$createType141 = $Create.Array($$createType140);
+const $$createType142 = GmailExtractedLine.createFrom;
+const $$createType143 = $Create.Array($$createType142);
+const $$createType144 = GmailMissingPartInfo.createFrom;
 const $$createType145 = $Create.Array($$createType144);
-const $$createType146 = AppliedVendorRuleRef.createFrom;
-const $$createType147 = $Create.Array($$createType146);
-const $$createType148 = GmailDiffField.createFrom;
-const $$createType149 = $Create.Array($$createType148);
-const $$createType150 = WorkflowIncident.createFrom;
-const $$createType151 = IncidentHistoryEvent.createFrom;
-const $$createType152 = $Create.Array($$createType151);
-const $$createType153 = InvoiceSummary.createFrom;
-const $$createType154 = InvoiceLineItem.createFrom;
+const $$createType146 = GmailProposalSummary.createFrom;
+const $$createType147 = GmailExtractedPayload.createFrom;
+const $$createType148 = GmailProposalDiff.createFrom;
+const $$createType149 = GmailMissingMastersAlert.createFrom;
+const $$createType150 = GmailEmailAttachmentInfo.createFrom;
+const $$createType151 = $Create.Array($$createType150);
+const $$createType152 = AppliedVendorRuleRef.createFrom;
+const $$createType153 = $Create.Array($$createType152);
+const $$createType154 = GmailDiffField.createFrom;
 const $$createType155 = $Create.Array($$createType154);
-const $$createType156 = Item.createFrom;
-const $$createType157 = $Create.Array($$createType156);
-const $$createType158 = LandedCostRow.createFrom;
-const $$createType159 = $Create.Array($$createType158);
-const $$createType160 = LandedCostSummary.createFrom;
-const $$createType161 = LegacyTableInspect.createFrom;
-const $$createType162 = $Create.Array($$createType161);
-const $$createType163 = LegacyFinancialSummary.createFrom;
-const $$createType164 = SaveShipmentInsuranceInput.createFrom;
-const $$createType165 = $Create.Nullable($$createType164);
-const $$createType166 = BackgroundJob.createFrom;
-const $$createType167 = $Create.Array($$createType166);
-const $$createType168 = FailureForecast.createFrom;
-const $$createType169 = $Create.Array($$createType168);
-const $$createType170 = $Create.Array($$createType150);
-const $$createType171 = FailureBurstRecord.createFrom;
-const $$createType172 = $Create.Array($$createType171);
-const $$createType173 = IncidentSuppressionRecord.createFrom;
-const $$createType174 = $Create.Array($$createType173);
-const $$createType175 = ParsedBOEInvoiceSection.createFrom;
-const $$createType176 = $Create.Array($$createType175);
-const $$createType177 = ParsedBOELicenceDebit.createFrom;
+const $$createType156 = WorkflowIncident.createFrom;
+const $$createType157 = IncidentHistoryEvent.createFrom;
+const $$createType158 = $Create.Array($$createType157);
+const $$createType159 = InvoiceSummary.createFrom;
+const $$createType160 = InvoiceLineItem.createFrom;
+const $$createType161 = $Create.Array($$createType160);
+const $$createType162 = Item.createFrom;
+const $$createType163 = $Create.Array($$createType162);
+const $$createType164 = LandedCostRow.createFrom;
+const $$createType165 = $Create.Array($$createType164);
+const $$createType166 = LandedCostSummary.createFrom;
+const $$createType167 = LegacyTableInspect.createFrom;
+const $$createType168 = $Create.Array($$createType167);
+const $$createType169 = LegacyFinancialSummary.createFrom;
+const $$createType170 = SaveShipmentInsuranceInput.createFrom;
+const $$createType171 = $Create.Nullable($$createType170);
+const $$createType172 = BackgroundJob.createFrom;
+const $$createType173 = $Create.Array($$createType172);
+const $$createType174 = FailureForecast.createFrom;
+const $$createType175 = $Create.Array($$createType174);
+const $$createType176 = $Create.Array($$createType156);
+const $$createType177 = FailureBurstRecord.createFrom;
 const $$createType178 = $Create.Array($$createType177);
-const $$createType179 = ParsedBOEItem.createFrom;
+const $$createType179 = IncidentSuppressionRecord.createFrom;
 const $$createType180 = $Create.Array($$createType179);
-const $$createType181 = PartItemMasterInfo.createFrom;
-const $$createType182 = PartPeriodSummary.createFrom;
-const $$createType183 = PartShipmentRow.createFrom;
+const $$createType181 = ParsedBOEInvoiceSection.createFrom;
+const $$createType182 = $Create.Array($$createType181);
+const $$createType183 = ParsedBOELicenceDebit.createFrom;
 const $$createType184 = $Create.Array($$createType183);
-const $$createType185 = PartBOERow.createFrom;
+const $$createType185 = ParsedBOEItem.createFrom;
 const $$createType186 = $Create.Array($$createType185);
-const $$createType187 = PartExpenseRow.createFrom;
-const $$createType188 = $Create.Array($$createType187);
-const $$createType189 = PartTrendPoint.createFrom;
+const $$createType187 = PartItemMasterInfo.createFrom;
+const $$createType188 = PartPeriodSummary.createFrom;
+const $$createType189 = PartShipmentRow.createFrom;
 const $$createType190 = $Create.Array($$createType189);
-const $$createType191 = PartLookupItem.createFrom;
+const $$createType191 = PartBOERow.createFrom;
 const $$createType192 = $Create.Array($$createType191);
-const $$createType193 = PaymentAllocation.createFrom;
+const $$createType193 = PartExpenseRow.createFrom;
 const $$createType194 = $Create.Array($$createType193);
-const $$createType195 = PaymentAnnexureItem.createFrom;
+const $$createType195 = PartTrendPoint.createFrom;
 const $$createType196 = $Create.Array($$createType195);
-const $$createType197 = PaymentAllocationInput.createFrom;
+const $$createType197 = PartLookupItem.createFrom;
 const $$createType198 = $Create.Array($$createType197);
-const $$createType199 = Payment.createFrom;
+const $$createType199 = PaymentAllocation.createFrom;
 const $$createType200 = $Create.Array($$createType199);
-const $$createType201 = POLineItem.createFrom;
+const $$createType201 = PaymentAnnexureItem.createFrom;
 const $$createType202 = $Create.Array($$createType201);
-const $$createType203 = POPaymentMilestone.createFrom;
+const $$createType203 = PaymentAllocationInput.createFrom;
 const $$createType204 = $Create.Array($$createType203);
-const $$createType205 = POLineItemInput.createFrom;
+const $$createType205 = Payment.createFrom;
 const $$createType206 = $Create.Array($$createType205);
-const $$createType207 = POMilestoneInput.createFrom;
+const $$createType207 = POLineItem.createFrom;
 const $$createType208 = $Create.Array($$createType207);
-const $$createType209 = PurchaseOrder.createFrom;
+const $$createType209 = POPaymentMilestone.createFrom;
 const $$createType210 = $Create.Array($$createType209);
-const $$createType211 = MissingParentGroup.createFrom;
+const $$createType211 = POLineItemInput.createFrom;
 const $$createType212 = $Create.Array($$createType211);
-const $$createType213 = RecycleBinConflict.createFrom;
+const $$createType213 = POMilestoneInput.createFrom;
 const $$createType214 = $Create.Array($$createType213);
-const $$createType215 = RecycleBinBatchItemOutcome.createFrom;
+const $$createType215 = PurchaseOrder.createFrom;
 const $$createType216 = $Create.Array($$createType215);
-const $$createType217 = RecycleBinRecord.createFrom;
-const $$createType218 = RecycleBinField.createFrom;
-const $$createType219 = $Create.Array($$createType218);
-const $$createType220 = RecycleBinParentNode.createFrom;
-const $$createType221 = $Create.Array($$createType220);
-const $$createType222 = RecycleBinChildRef.createFrom;
-const $$createType223 = $Create.Array($$createType222);
-const $$createType224 = $Create.Array($$createType217);
-const $$createType225 = RecycleBinRetentionPolicy.createFrom;
-const $$createType226 = RoDTEPDebitLedger.createFrom;
+const $$createType217 = MissingParentGroup.createFrom;
+const $$createType218 = $Create.Array($$createType217);
+const $$createType219 = RecycleBinConflict.createFrom;
+const $$createType220 = $Create.Array($$createType219);
+const $$createType221 = RecycleBinBatchItemOutcome.createFrom;
+const $$createType222 = $Create.Array($$createType221);
+const $$createType223 = RecycleBinRecord.createFrom;
+const $$createType224 = RecycleBinField.createFrom;
+const $$createType225 = $Create.Array($$createType224);
+const $$createType226 = RecycleBinParentNode.createFrom;
 const $$createType227 = $Create.Array($$createType226);
-const $$createType228 = RuleRiskAssessment.createFrom;
-const $$createType229 = RuleDryRunMatch.createFrom;
-const $$createType230 = $Create.Array($$createType229);
-const $$createType231 = RuleVersionSummary.createFrom;
-const $$createType232 = RuleVersionFieldDiff.createFrom;
+const $$createType228 = RecycleBinChildRef.createFrom;
+const $$createType229 = $Create.Array($$createType228);
+const $$createType230 = $Create.Array($$createType223);
+const $$createType231 = RecycleBinRetentionPolicy.createFrom;
+const $$createType232 = RoDTEPDebitLedger.createFrom;
 const $$createType233 = $Create.Array($$createType232);
-const $$createType234 = DryRunComparisonDelta.createFrom;
-const $$createType235 = InvoiceLineInput.createFrom;
+const $$createType234 = RuleRiskAssessment.createFrom;
+const $$createType235 = RuleDryRunMatch.createFrom;
 const $$createType236 = $Create.Array($$createType235);
-const $$createType237 = ShipmentContainerInput.createFrom;
-const $$createType238 = $Create.Array($$createType237);
-const $$createType239 = ContainerItemSummary.createFrom;
-const $$createType240 = $Create.Array($$createType239);
-const $$createType241 = $Create.Array($$createType153);
-const $$createType242 = ShipmentLinkedBOE.createFrom;
-const $$createType243 = $Create.Array($$createType242);
-const $$createType244 = ShipmentLinkedExpense.createFrom;
-const $$createType245 = $Create.Array($$createType244);
-const $$createType246 = ShipmentContainer.createFrom;
-const $$createType247 = $Create.Array($$createType246);
-const $$createType248 = ShipmentExpenseChecklistItem.createFrom;
+const $$createType237 = RuleVersionSummary.createFrom;
+const $$createType238 = RuleVersionFieldDiff.createFrom;
+const $$createType239 = $Create.Array($$createType238);
+const $$createType240 = DryRunComparisonDelta.createFrom;
+const $$createType241 = InvoiceLineInput.createFrom;
+const $$createType242 = $Create.Array($$createType241);
+const $$createType243 = ShipmentContainerInput.createFrom;
+const $$createType244 = $Create.Array($$createType243);
+const $$createType245 = ContainerItemSummary.createFrom;
+const $$createType246 = $Create.Array($$createType245);
+const $$createType247 = $Create.Array($$createType159);
+const $$createType248 = ShipmentLinkedBOE.createFrom;
 const $$createType249 = $Create.Array($$createType248);
-const $$createType250 = $Create.Array($$createType35);
-const $$createType251 = WizardMilestoneSummary.createFrom;
-const $$createType252 = $Create.Array($$createType251);
-const $$createType253 = WizardInvoiceRef.createFrom;
-const $$createType254 = $Create.Array($$createType253);
-const $$createType255 = WizardPaymentRef.createFrom;
-const $$createType256 = $Create.Array($$createType255);
-const $$createType257 = WizardBOERef.createFrom;
-const $$createType258 = $Create.Nullable($$createType257);
-const $$createType259 = WizardExpenseRef.createFrom;
+const $$createType250 = ShipmentLinkedExpense.createFrom;
+const $$createType251 = $Create.Array($$createType250);
+const $$createType252 = ShipmentContainer.createFrom;
+const $$createType253 = $Create.Array($$createType252);
+const $$createType254 = ShipmentExpenseChecklistItem.createFrom;
+const $$createType255 = $Create.Array($$createType254);
+const $$createType256 = $Create.Array($$createType35);
+const $$createType257 = WizardMilestoneSummary.createFrom;
+const $$createType258 = $Create.Array($$createType257);
+const $$createType259 = WizardInvoiceRef.createFrom;
 const $$createType260 = $Create.Array($$createType259);
-const $$createType261 = ShipmentExpenseChecklist.createFrom;
-const $$createType262 = $Create.Nullable($$createType261);
-const $$createType263 = FreezeReadinessReport.createFrom;
-const $$createType264 = StandardRulePreviewItem.createFrom;
-const $$createType265 = $Create.Array($$createType264);
-const $$createType266 = ExpenseConditionRule.createFrom;
-const $$createType267 = $Create.Array($$createType266);
-const $$createType268 = SupplierHistoryItem.createFrom;
-const $$createType269 = $Create.Array($$createType268);
-const $$createType270 = Supplier.createFrom;
+const $$createType261 = WizardPaymentRef.createFrom;
+const $$createType262 = $Create.Array($$createType261);
+const $$createType263 = WizardBOERef.createFrom;
+const $$createType264 = $Create.Nullable($$createType263);
+const $$createType265 = WizardExpenseRef.createFrom;
+const $$createType266 = $Create.Array($$createType265);
+const $$createType267 = ShipmentExpenseChecklist.createFrom;
+const $$createType268 = $Create.Nullable($$createType267);
+const $$createType269 = FreezeReadinessReport.createFrom;
+const $$createType270 = StandardRulePreviewItem.createFrom;
 const $$createType271 = $Create.Array($$createType270);
-const $$createType272 = TallyAIAuditFinding.createFrom;
+const $$createType272 = ExpenseConditionRule.createFrom;
 const $$createType273 = $Create.Array($$createType272);
-const $$createType274 = TallyLedger.createFrom;
+const $$createType274 = SupplierHistoryItem.createFrom;
 const $$createType275 = $Create.Array($$createType274);
-const $$createType276 = TallyVoucherType.createFrom;
+const $$createType276 = Supplier.createFrom;
 const $$createType277 = $Create.Array($$createType276);
-const $$createType278 = TallyLoadedCompany.createFrom;
+const $$createType278 = TallyAIAuditFinding.createFrom;
 const $$createType279 = $Create.Array($$createType278);
-const $$createType280 = TallyExpenseManualDoneResult.createFrom;
+const $$createType280 = TallyLedger.createFrom;
 const $$createType281 = $Create.Array($$createType280);
-const $$createType282 = TallyExpenseLog.createFrom;
-const $$createType283 = $Create.Nullable($$createType282);
-const $$createType284 = TallyServiceProviderMapping.createFrom;
+const $$createType282 = TallyVoucherType.createFrom;
+const $$createType283 = $Create.Array($$createType282);
+const $$createType284 = TallyLoadedCompany.createFrom;
 const $$createType285 = $Create.Array($$createType284);
-const $$createType286 = TallyExpenseTypeMapping.createFrom;
+const $$createType286 = TallyExpenseManualDoneResult.createFrom;
 const $$createType287 = $Create.Array($$createType286);
-const $$createType288 = TallyServiceProviderMappingInput.createFrom;
-const $$createType289 = $Create.Array($$createType288);
-const $$createType290 = TallyExpenseTypeMappingInput.createFrom;
+const $$createType288 = TallyExpenseLog.createFrom;
+const $$createType289 = $Create.Nullable($$createType288);
+const $$createType290 = TallyServiceProviderMapping.createFrom;
 const $$createType291 = $Create.Array($$createType290);
-const $$createType292 = TallyVoucherPreview.createFrom;
-const $$createType293 = $Create.Nullable($$createType292);
-const $$createType294 = $Create.Array($$createType282);
-const $$createType295 = TallyPushResult.createFrom;
-const $$createType296 = $Create.Nullable($$createType295);
-const $$createType297 = TallyExpenseBillAllocOverride.createFrom;
-const $$createType298 = $Create.Array($$createType297);
-const $$createType299 = TallyDriftDiff.createFrom;
-const $$createType300 = $Create.Array($$createType299);
-const $$createType301 = TallyExpenseSourceLine.createFrom;
-const $$createType302 = $Create.Array($$createType301);
-const $$createType303 = TallyVoucherLog.createFrom;
-const $$createType304 = $Create.Nullable($$createType303);
-const $$createType305 = TallySupplierMapping.createFrom;
+const $$createType292 = TallyExpenseTypeMapping.createFrom;
+const $$createType293 = $Create.Array($$createType292);
+const $$createType294 = TallyServiceProviderMappingInput.createFrom;
+const $$createType295 = $Create.Array($$createType294);
+const $$createType296 = TallyExpenseTypeMappingInput.createFrom;
+const $$createType297 = $Create.Array($$createType296);
+const $$createType298 = TallyVoucherPreview.createFrom;
+const $$createType299 = $Create.Nullable($$createType298);
+const $$createType300 = $Create.Array($$createType288);
+const $$createType301 = TallyPushResult.createFrom;
+const $$createType302 = $Create.Nullable($$createType301);
+const $$createType303 = TallyExpenseBillAllocOverride.createFrom;
+const $$createType304 = $Create.Array($$createType303);
+const $$createType305 = TallyDriftDiff.createFrom;
 const $$createType306 = $Create.Array($$createType305);
-const $$createType307 = TallyCategoryMapping.createFrom;
+const $$createType307 = TallyExpenseSourceLine.createFrom;
 const $$createType308 = $Create.Array($$createType307);
-const $$createType309 = TallySupplierMappingInput.createFrom;
-const $$createType310 = $Create.Array($$createType309);
-const $$createType311 = TallyCategoryMappingInput.createFrom;
+const $$createType309 = TallyVoucherLog.createFrom;
+const $$createType310 = $Create.Nullable($$createType309);
+const $$createType311 = TallySupplierMapping.createFrom;
 const $$createType312 = $Create.Array($$createType311);
-const $$createType313 = TallySafetyReport.createFrom;
-const $$createType314 = TallySafetyCheck.createFrom;
-const $$createType315 = $Create.Array($$createType314);
-const $$createType316 = $Create.Array($$createType303);
-const $$createType317 = TallyVoucherBillAllocation.createFrom;
+const $$createType313 = TallyCategoryMapping.createFrom;
+const $$createType314 = $Create.Array($$createType313);
+const $$createType315 = TallySupplierMappingInput.createFrom;
+const $$createType316 = $Create.Array($$createType315);
+const $$createType317 = TallyCategoryMappingInput.createFrom;
 const $$createType318 = $Create.Array($$createType317);
-const $$createType319 = TallyVoucherSourceInputs.createFrom;
-const $$createType320 = TallyExpenseSourceInputs.createFrom;
-const $$createType321 = $Create.Nullable($$createType320);
-const $$createType322 = TallyVoucherLine.createFrom;
-const $$createType323 = $Create.Array($$createType322);
-const $$createType324 = TransitShipmentSummary.createFrom;
-const $$createType325 = TransitStatusCount.createFrom;
-const $$createType326 = $Create.Array($$createType325);
-const $$createType327 = TransitShipmentItem.createFrom;
-const $$createType328 = $Create.Array($$createType327);
+const $$createType319 = TallySafetyReport.createFrom;
+const $$createType320 = TallySafetyCheck.createFrom;
+const $$createType321 = $Create.Array($$createType320);
+const $$createType322 = $Create.Array($$createType309);
+const $$createType323 = TallyVoucherBillAllocation.createFrom;
+const $$createType324 = $Create.Array($$createType323);
+const $$createType325 = TallyVoucherSourceInputs.createFrom;
+const $$createType326 = TallyExpenseSourceInputs.createFrom;
+const $$createType327 = $Create.Nullable($$createType326);
+const $$createType328 = TallyVoucherLine.createFrom;
+const $$createType329 = $Create.Array($$createType328);
+const $$createType330 = TransitShipmentSummary.createFrom;
+const $$createType331 = TransitStatusCount.createFrom;
+const $$createType332 = $Create.Array($$createType331);
+const $$createType333 = TransitShipmentItem.createFrom;
+const $$createType334 = $Create.Array($$createType333);

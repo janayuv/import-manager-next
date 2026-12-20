@@ -32,9 +32,17 @@ import {
 import { CopilotRichBlocks } from './CopilotRichBlocks';
 import { cn } from '@/lib/utils';
 
+interface CopilotLaunchRequest {
+  id: number;
+  prompt: string;
+  autoSend?: boolean;
+}
+
 interface CopilotDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  launchRequest?: CopilotLaunchRequest | null;
+  onLaunchRequestHandled?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -66,7 +74,12 @@ function makeRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
+export function CopilotDrawer({
+  open,
+  onOpenChange,
+  launchRequest,
+  onLaunchRequestHandled,
+}: CopilotDrawerProps) {
   const navigate = useNavigate();
   const { currentCompany } = useCompany();
   const companyId = currentCompany?.id ?? '';
@@ -85,6 +98,7 @@ export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
   const [editingConvId, setEditingConvId] = React.useState<string | null>(null);
   const [editingTitle, setEditingTitle] = React.useState('');
   const scrollEndRef = React.useRef<HTMLDivElement | null>(null);
+  const lastLaunchIdRef = React.useRef<number | null>(null);
 
   const loadConversations = React.useCallback(async () => {
     if (typeof copilotService?.listConversations !== 'function') return;
@@ -199,10 +213,11 @@ export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
   }, [messages, streamingText, liveTraces]);
 
   const handleSend = React.useCallback(
-    async (textOverride?: string) => {
+    async (textOverride?: string, forceNewConversation = false) => {
       const text = (textOverride ?? draft).trim();
       if (!text || sending) return;
       const runId = makeRunId();
+      const targetConvId = forceNewConversation ? '' : activeConvId;
       setDraft('');
       setSending(true);
       setActiveRunId(runId);
@@ -212,7 +227,7 @@ export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
 
       const tempUserMsg: CopilotMessage = {
         id: `temp_${runId}`,
-        conversationId: activeConvId,
+        conversationId: targetConvId,
         role: 'user',
         contentMarkdown: text,
         toolCalls: [],
@@ -222,11 +237,11 @@ export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
         completionTokens: 0,
         createdAt: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, tempUserMsg]);
+      setMessages((prev) => (forceNewConversation ? [tempUserMsg] : [...prev, tempUserMsg]));
 
       try {
         const res = await copilotService.sendMessage({
-          conversationId: activeConvId,
+          conversationId: targetConvId,
           message: text,
           runId,
         });
@@ -256,6 +271,26 @@ export function CopilotDrawer({ open, onOpenChange }: CopilotDrawerProps) {
     },
     [activeConvId, draft, loadConversations, sending],
   );
+
+  React.useEffect(() => {
+    if (!open || !launchRequest || !launchRequest.prompt.trim()) return;
+    if (lastLaunchIdRef.current === launchRequest.id) return;
+    lastLaunchIdRef.current = launchRequest.id;
+
+    const promptText = launchRequest.prompt.trim();
+    setActiveConvId('');
+    setMessages([]);
+    setStreamingText('');
+    setLiveTraces([]);
+    setLiveBlocks([]);
+
+    if (launchRequest.autoSend && !sending) {
+      void handleSend(promptText, true);
+    } else {
+      setDraft(promptText);
+    }
+    onLaunchRequestHandled?.();
+  }, [open, launchRequest, sending, handleSend, onLaunchRequestHandled]);
 
   const handleStop = React.useCallback(async () => {
     if (!activeRunId) return;

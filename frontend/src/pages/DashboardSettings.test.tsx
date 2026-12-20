@@ -127,7 +127,7 @@ describe('Stage 8: Real-Data Dashboard & Settings', () => {
     vi.mocked(dashboardService.rebuildDailySnapshot).mockResolvedValue('2026-11-12');
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?tab=analytics']}>
         <AuthProvider>
           <DashboardPage />
         </AuthProvider>
@@ -229,7 +229,7 @@ describe('Stage 8: Real-Data Dashboard & Settings', () => {
     });
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/?tab=analytics']}>
         <AuthProvider>
           <DashboardPage />
         </AuthProvider>

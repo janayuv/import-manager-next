@@ -27,12 +27,13 @@ import { useDateFormat } from '@/contexts/ThemeContext';
 import { emitAppAction } from '@/lib/app-events';
 import { formatDateTimeIST } from '@/lib/format';
 import type { DashboardOverview } from '@/services/dashboard-settings-service';
-import { resolveAlertTarget } from './dashboard-utils';
+import { formatAuditTableLabel, resolveAlertTarget } from './dashboard-utils';
 
 interface CommunicationHubRowProps {
   overview: DashboardOverview;
   canViewAudit: boolean;
   canOpsCenter: boolean;
+  canWrite?: boolean;
   scanningExceptions: boolean;
   onScanExceptions: () => void;
 }
@@ -41,6 +42,7 @@ export function CommunicationHubRow({
   overview,
   canViewAudit,
   canOpsCenter,
+  canWrite = true,
   scanningExceptions,
   onScanExceptions,
 }: CommunicationHubRowProps) {
@@ -159,8 +161,15 @@ export function CommunicationHubRow({
                           {act.action}
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {act.tableName} ({act.rowId})
+                      <TableCell className="text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="text-[10px]">
+                            {formatAuditTableLabel(act.tableName)}
+                          </Badge>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {act.tableName} ({act.rowId})
+                          </span>
+                        </div>
                       </TableCell>
                       <TableCell className="text-xs">{act.userId}</TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
@@ -210,10 +219,10 @@ export function CommunicationHubRow({
               size="sm"
               variant="outline"
               className="h-8 gap-1.5 bg-card text-xs"
-              onClick={() => navigate('/boe-entry')}
+              onClick={() => navigate(canWrite ? '/boe-entry' : '/boe')}
             >
               <FileCheck2 className="h-3.5 w-3.5 text-success" strokeWidth={ICON_STROKE_WIDTH} />
-              BOE Entry
+              {canWrite ? 'BOE Entry' : 'BOE Registry'}
             </Button>
             <Button
               type="button"

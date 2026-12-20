@@ -31,6 +31,7 @@ interface ExecutiveHeroBannerProps {
   derived: DashboardDerivedMetrics;
   backupHealth: BackupHealthStatus | null;
   transitReport: TransitShipmentReport | null;
+  canWrite?: boolean;
 }
 
 export function ExecutiveHeroBanner({
@@ -40,6 +41,7 @@ export function ExecutiveHeroBanner({
   derived,
   backupHealth,
   transitReport,
+  canWrite = true,
 }: ExecutiveHeroBannerProps) {
   const navigate = useNavigate();
   const k = overview.kpis;
@@ -114,10 +116,10 @@ export function ExecutiveHeroBanner({
                 size="sm"
                 variant="outline"
                 className="h-7 gap-1.5 text-xs"
-                onClick={() => navigate('/boe-entry')}
+                onClick={() => navigate(canWrite ? '/boe-entry' : '/boe')}
               >
                 <FileCheck2 className="h-3.5 w-3.5 text-success" strokeWidth={ICON_STROKE_WIDTH} />
-                BOE Entry
+                {canWrite ? 'BOE Entry' : 'BOE Registry'}
               </Button>
               <Button
                 type="button"
@@ -183,7 +185,7 @@ export function ExecutiveHeroBanner({
                   {healthTone.label}
                 </Badge>
                 <span className="font-mono text-sm font-bold text-primary tabular-nums">
-                  {k.workflowHealthScore.toFixed(1)}%
+                  {k.workflowHealthScore.toFixed(1)} / 100
                 </span>
               </div>
             </div>

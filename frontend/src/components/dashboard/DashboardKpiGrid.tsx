@@ -6,7 +6,7 @@ import {
   FileCheck2,
   Landmark,
   Package,
-  ShieldCheck,
+  Send,
   Ship,
   Users,
 } from 'lucide-react';
@@ -21,9 +21,20 @@ import type { DashboardDerivedMetrics } from './dashboard-utils';
 interface DashboardKpiGridProps {
   overview: DashboardOverview;
   derived: DashboardDerivedMetrics;
+  canWrite?: boolean;
+  canSystemHealth?: boolean;
+  tallyPendingCount?: number;
+  gmailPendingCount?: number;
 }
 
-export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
+export function DashboardKpiGrid({
+  overview,
+  derived,
+  canWrite = true,
+  canSystemHealth = false,
+  tallyPendingCount = 0,
+  gmailPendingCount = 0,
+}: DashboardKpiGridProps) {
   const navigate = useNavigate();
   const k = overview.kpis;
   const missingDocsTotal = k.shipmentsMissingBoe + k.shipmentsMissingExpense;
@@ -213,25 +224,31 @@ export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
         </Card>
       </button>
 
-      {/* 6. Workflow Health Score */}
+      {/* 6. Tally & Email AI Queue */}
       <button
         type="button"
-        onClick={() => navigate('/admin/operations-center')}
+        onClick={() => navigate('/tally-push')}
         className="group block w-full text-left cursor-pointer rounded-lg focus-visible:outline-none"
       >
         <Card className="h-full transition-all hover:border-primary/40 hover:shadow-md">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription className="font-medium">Workflow Health</CardDescription>
+            <CardDescription className="font-medium">Tally &amp; Email AI Queue</CardDescription>
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <ShieldCheck className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
+              <Send className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
             </div>
           </CardHeader>
           <CardContent className="space-y-2">
-            <div className="text-2xl font-bold tracking-tight text-primary tabular-nums">
-              {k.workflowHealthScore.toFixed(1)} / 100
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="ui-kpi-value">{tallyPendingCount + gmailPendingCount}</div>
+              <Badge
+                variant={tallyPendingCount + gmailPendingCount > 0 ? 'info' : 'success'}
+                className="text-[10px]"
+              >
+                {tallyPendingCount + gmailPendingCount > 0 ? 'Pending' : 'Clear'}
+              </Badge>
             </div>
             <p className="text-xs text-muted-foreground tabular-nums">
-              {k.openExceptionCount} exceptions · {k.slaBreachCount} SLA breaches
+              {tallyPendingCount} Tally push · {gmailPendingCount} AI emails
             </p>
           </CardContent>
         </Card>
@@ -240,7 +257,9 @@ export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
       {/* 7. Missing Documentation */}
       <button
         type="button"
-        onClick={() => navigate(k.shipmentsMissingBoe > 0 ? '/boe-entry' : '/expenses')}
+        onClick={() =>
+          navigate(k.shipmentsMissingBoe > 0 ? (canWrite ? '/boe-entry' : '/boe') : '/expenses')
+        }
         className="group block w-full text-left cursor-pointer rounded-lg focus-visible:outline-none"
       >
         <Card
@@ -279,8 +298,14 @@ export function DashboardKpiGrid({ overview, derived }: DashboardKpiGridProps) {
       {/* 8. Active System Incidents */}
       <button
         type="button"
-        onClick={() => navigate('/admin/system-health')}
-        className="group block w-full text-left cursor-pointer rounded-lg focus-visible:outline-none"
+        onClick={() => {
+          if (canSystemHealth) navigate('/admin/system-health');
+        }}
+        disabled={!canSystemHealth}
+        className={cn(
+          'group block w-full text-left rounded-lg focus-visible:outline-none',
+          canSystemHealth ? 'cursor-pointer' : 'cursor-default',
+        )}
       >
         <Card className="h-full transition-all hover:border-primary/40 hover:shadow-md">
           <CardHeader className="flex flex-row items-center justify-between pb-2">

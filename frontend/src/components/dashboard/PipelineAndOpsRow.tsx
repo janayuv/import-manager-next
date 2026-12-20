@@ -261,8 +261,8 @@ export function PipelineAndOpsRow({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {canBackup && (
+          {canBackup && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <Button
                 type="button"
                 size="sm"
@@ -274,11 +274,11 @@ export function PipelineAndOpsRow({
                 <RefreshCw className={cn('h-3 w-3', runningBackup && 'animate-spin')} />
                 {runningBackup ? 'Creating Backup...' : 'Run Verified Backup'}
               </Button>
-            )}
-            <Button size="sm" variant="outline" className="h-7 flex-1 text-xs" asChild>
-              <Link to="/database">Backups Console</Link>
-            </Button>
-          </div>
+              <Button size="sm" variant="outline" className="h-7 flex-1 text-xs" asChild>
+                <Link to="/database">Backups Console</Link>
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

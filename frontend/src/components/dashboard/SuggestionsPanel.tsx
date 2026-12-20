@@ -63,6 +63,7 @@ export function SuggestionsPanel({
 }: SuggestionsPanelProps) {
   const [filter, setFilter] = React.useState<'all' | 'urgent' | 'optimization'>('all');
   const [dismissedIds, setDismissedIds] = React.useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = React.useState(false);
 
   const activeSuggestions = React.useMemo(
     () => suggestions.filter((s) => !dismissedIds[s.id]),
@@ -180,63 +181,78 @@ export function SuggestionsPanel({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {visible.slice(0, 6).map((item) => {
-              const style = PRIORITY_STYLE[item.priority];
-              const Icon = style.icon;
-              return (
-                <div
-                  key={item.id}
-                  className={cn(
-                    'group relative flex flex-col justify-between gap-3 rounded-lg border border-border border-l-4 bg-surface-elevated/40 p-3.5 transition-colors hover:bg-surface-elevated/80',
-                    style.accent,
-                  )}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={style.badge} className="text-[10px]">
-                          <Icon className="h-3 w-3" strokeWidth={ICON_STROKE_WIDTH} />
-                          {style.label}
-                        </Badge>
-                        <span className="text-[11px] font-medium text-muted-foreground">
-                          {item.category}
-                        </span>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {(expanded ? visible : visible.slice(0, 6)).map((item) => {
+                const style = PRIORITY_STYLE[item.priority];
+                const Icon = style.icon;
+                return (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      'group relative flex flex-col justify-between gap-3 rounded-lg border border-border border-l-4 bg-surface-elevated/40 p-3.5 transition-colors hover:bg-surface-elevated/80',
+                      style.accent,
+                    )}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={style.badge} className="text-[10px]">
+                            <Icon className="h-3 w-3" strokeWidth={ICON_STROKE_WIDTH} />
+                            {style.label}
+                          </Badge>
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {item.category}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDismissedIds((prev) => ({ ...prev, [item.id]: true }))
+                          }
+                          title="Dismiss for this session"
+                          aria-label={`Dismiss ${item.title}`}
+                          className="rounded p-0.5 text-muted-foreground/70 opacity-70 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDismissedIds((prev) => ({ ...prev, [item.id]: true }))
-                        }
-                        title="Dismiss for this session"
-                        aria-label={`Dismiss ${item.title}`}
-                        className="rounded p-0.5 text-muted-foreground/70 opacity-70 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+
+                      <h4 className="text-sm font-semibold leading-snug text-foreground">
+                        {item.title}
+                      </h4>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {item.description}
+                      </p>
                     </div>
 
-                    <h4 className="text-sm font-semibold leading-snug text-foreground">
-                      {item.title}
-                    </h4>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {item.description}
-                    </p>
+                    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                      {item.metricBadge ? (
+                        <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums">
+                          {item.metricBadge}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {renderCta(item)}
+                    </div>
                   </div>
-
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-                    {item.metricBadge ? (
-                      <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums">
-                        {item.metricBadge}
-                      </span>
-                    ) : (
-                      <span />
-                    )}
-                    {renderCta(item)}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            {visible.length > 6 && (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => setExpanded((prev) => !prev)}
+                >
+                  {expanded ? 'Show fewer' : `Show all ${visible.length} suggestions`}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </CardContent>

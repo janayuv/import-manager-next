@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { DatabaseBackup, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { BarChart3, DatabaseBackup, LayoutList, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { AIInsightBriefCard } from '@/components/ai/AIInsightBriefCard';
 import { CommunicationHubRow } from '@/components/dashboard/CommunicationHubRow';
+import { DailyActionDesk } from '@/components/dashboard/DailyActionDesk';
 import { DashboardAnalyticsCharts } from '@/components/dashboard/DashboardAnalyticsCharts';
 import { DashboardKpiGrid } from '@/components/dashboard/DashboardKpiGrid';
 import { ExecutiveHeroBanner } from '@/components/dashboard/ExecutiveHeroBanner';
@@ -12,6 +13,11 @@ import { SuggestionsPanel } from '@/components/dashboard/SuggestionsPanel';
 import {
   buildDashboardSuggestions,
   computeDerivedMetrics,
+  getCurrentIndianFY,
+  getPendingTallyExpenseRows,
+  getPendingTallyShipmentRows,
+  isTallyBOEVoucherPending,
+  isTallyPurchaseInvoicePending,
   type DashboardSuggestion,
 } from '@/components/dashboard/dashboard-utils';
 import { Button } from '@/components/ui/button';
@@ -26,24 +32,39 @@ import {
 } from '@/components/ui/select';
 import { SkeletonCard, SkeletonChart } from '@/components/ui/skeleton';
 import { ErrorState } from '@/components/ui/state-view';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { aiService, type AIInsightBriefResult } from '@/services/ai-service';
+import { aiService, type AIInsightBriefResult, type AISettings } from '@/services/ai-service';
 import { cepaService } from '@/services/cepa-service';
 import {
   dashboardService,
+  type DashboardActionQueues,
   type DashboardOverview,
 } from '@/services/dashboard-settings-service';
 import { backupService, type BackupHealthStatus } from '@/services/data-ops-service';
-import { fetchSystemHealthSummary, runVerifiedBackup, type SystemHealthSummary } from '@/services/health-service';
+import { gmailAgentService } from '@/services/gmail-agent-service';
+import {
+  fetchSystemHealthSummary,
+  runVerifiedBackup,
+  type SystemHealthSummary,
+} from '@/services/health-service';
 import { rodtepService } from '@/services/rodtep-service';
 import { shipmentService, type TransitShipmentReport } from '@/services/shipment-invoice-service';
+import {
+  tallyService,
+  type TallyExpenseQueueRow,
+  type TallyPushQueueRow,
+} from '@/services/tally-service';
 import { workflowService, type OperationsOverview } from '@/services/workflow-service';
 import type { CEPASavingsReport } from '@/types/cepa';
 import type { RoDTEPScrip } from '@/types/rodtep';
 
+type DashboardTab = 'action-desk' | 'analytics';
+
 export function DashboardPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { session, hasPermission } = useAuth();
   const { currentCompany } = useCompany();
 
@@ -53,8 +74,17 @@ export function DashboardPage() {
   const canOpsCenter = hasPermission('automation.ops_center');
   const canSystemHealth = hasPermission('admin.system_health');
 
+  const initialTab: DashboardTab =
+    searchParams.get('tab') === 'analytics' ? 'analytics' : 'action-desk';
+  const [activeTab, setActiveTab] = React.useState<DashboardTab>(initialTab);
   const [financialYear, setFinancialYear] = React.useState('all');
+
   const [overview, setOverview] = React.useState<DashboardOverview | null>(null);
+  const [actionQueues, setActionQueues] = React.useState<DashboardActionQueues | null>(null);
+  const [tallyShipments, setTallyShipments] = React.useState<TallyPushQueueRow[]>([]);
+  const [tallyExpenses, setTallyExpenses] = React.useState<TallyExpenseQueueRow[]>([]);
+  const [gmailPendingCount, setGmailPendingCount] = React.useState(0);
+  const [aiSettings, setAiSettings] = React.useState<AISettings | null>(null);
   const [backupHealth, setBackupHealth] = React.useState<BackupHealthStatus | null>(null);
   const [transitReport, setTransitReport] = React.useState<TransitShipmentReport | null>(null);
   const [rodtepScrips, setRodtepScrips] = React.useState<RoDTEPScrip[]>([]);
@@ -70,6 +100,33 @@ export function DashboardPage() {
   const [aiBrief, setAiBrief] = React.useState<AIInsightBriefResult | null>(null);
   const [generatingBrief, setGeneratingBrief] = React.useState(false);
 
+  // Sync tab changes from URL query params if user navigates directly.
+  React.useEffect(() => {
+    const param = searchParams.get('tab');
+    if (param === 'analytics' && activeTab !== 'analytics') {
+      setActiveTab('analytics');
+    } else if (param !== 'analytics' && activeTab !== 'action-desk' && param !== null) {
+      setActiveTab('action-desk');
+    }
+  }, [searchParams, activeTab]);
+
+  // Clear stale AI briefing whenever financial year filter changes.
+  React.useEffect(() => {
+    setAiBrief(null);
+  }, [financialYear]);
+
+  const handleTabChange = (nextTab: string) => {
+    const resolved: DashboardTab = nextTab === 'analytics' ? 'analytics' : 'action-desk';
+    setActiveTab(resolved);
+    const next = new URLSearchParams(searchParams);
+    if (resolved === 'analytics') {
+      next.set('tab', 'analytics');
+    } else {
+      next.delete('tab');
+    }
+    setSearchParams(next, { replace: true });
+  };
+
   const load = React.useCallback(
     async (forceRefresh = false) => {
       setLoading(true);
@@ -82,28 +139,81 @@ export function DashboardPage() {
             endDate: '',
             forceRefresh,
           }),
-          backupService.getBackupHealth().catch(() => null),
+          typeof backupService?.getBackupHealth === 'function'
+            ? Promise.resolve(backupService.getBackupHealth()).catch(() => null)
+            : Promise.resolve(null),
         ]);
         setOverview(data);
         if (bh) setBackupHealth(bh);
 
-        // Non-blocking cross-module enrichment for deeper insights and smart suggestions
-        const [transitRes, rodtepRes, cepaRes, opsRes, healthRes] = await Promise.allSettled([
-          shipmentService.getTransitShipmentReport({}),
-          rodtepService.listScrips('ALL', 'ACTIVE', ''),
-          cepaService.getSavingsReport({
-            startDate: data.startDate || '',
-            endDate: data.endDate || '',
-            tradeAgreement: '',
-            supplierId: '',
-            countryOfOrigin: '',
-            onlyReconciled: false,
-            search: '',
-          }),
-          canOpsCenter ? workflowService.getOperationsOverview() : Promise.resolve(null),
-          canSystemHealth ? fetchSystemHealthSummary() : Promise.resolve(null),
+        // Non-blocking enrichment for the 5 Action Desk queues, AI status, and analytics modules.
+        const [
+          queuesRes,
+          tallyShipRes,
+          tallyExpRes,
+          gmailRes,
+          aiCfgRes,
+          transitRes,
+          rodtepRes,
+          cepaRes,
+          opsRes,
+          healthRes,
+        ] = await Promise.allSettled([
+          typeof dashboardService?.getActionQueues === 'function'
+            ? dashboardService.getActionQueues()
+            : Promise.resolve(null),
+          typeof tallyService?.listEligibleShipments === 'function'
+            ? tallyService.listEligibleShipments('')
+            : Promise.resolve([]),
+          typeof tallyService?.listEligibleExpenseInvoices === 'function'
+            ? tallyService.listEligibleExpenseInvoices('')
+            : Promise.resolve([]),
+          typeof gmailAgentService?.getPendingCount === 'function'
+            ? gmailAgentService.getPendingCount()
+            : Promise.resolve(null),
+          typeof aiService?.getSettings === 'function'
+            ? aiService.getSettings()
+            : Promise.resolve(null),
+          typeof shipmentService?.getTransitShipmentReport === 'function'
+            ? shipmentService.getTransitShipmentReport({})
+            : Promise.resolve(null),
+          typeof rodtepService?.listScrips === 'function'
+            ? rodtepService.listScrips('ALL', 'ACTIVE', '')
+            : Promise.resolve([]),
+          typeof cepaService?.getSavingsReport === 'function'
+            ? cepaService.getSavingsReport({
+                startDate: data.startDate || '',
+                endDate: data.endDate || '',
+                tradeAgreement: '',
+                supplierId: '',
+                countryOfOrigin: '',
+                onlyReconciled: false,
+                search: '',
+              })
+            : Promise.resolve(null),
+          canOpsCenter && typeof workflowService?.getOperationsOverview === 'function'
+            ? workflowService.getOperationsOverview()
+            : Promise.resolve(null),
+          canSystemHealth && typeof fetchSystemHealthSummary === 'function'
+            ? fetchSystemHealthSummary()
+            : Promise.resolve(null),
         ]);
 
+        if (queuesRes.status === 'fulfilled' && queuesRes.value) {
+          setActionQueues(queuesRes.value);
+        }
+        if (tallyShipRes.status === 'fulfilled' && Array.isArray(tallyShipRes.value)) {
+          setTallyShipments(tallyShipRes.value);
+        }
+        if (tallyExpRes.status === 'fulfilled' && Array.isArray(tallyExpRes.value)) {
+          setTallyExpenses(tallyExpRes.value);
+        }
+        if (gmailRes.status === 'fulfilled' && gmailRes.value) {
+          setGmailPendingCount(gmailRes.value.needsActionTotal ?? 0);
+        }
+        if (aiCfgRes.status === 'fulfilled' && aiCfgRes.value) {
+          setAiSettings(aiCfgRes.value);
+        }
         if (transitRes.status === 'fulfilled' && transitRes.value) {
           setTransitReport(transitRes.value);
         }
@@ -197,17 +307,89 @@ export function DashboardPage() {
     [navigate, handleRunBackup, handleScanExceptions, handleRebuildSnapshot],
   );
 
+  const pendingExpenseRows = React.useMemo(
+    () => getPendingTallyExpenseRows(tallyExpenses),
+    [tallyExpenses],
+  );
+  const pendingTallyShipments = React.useMemo(
+    () => getPendingTallyShipmentRows(tallyShipments, 'all'),
+    [tallyShipments],
+  );
+  const boeVoucherPendingCount = React.useMemo(
+    () => pendingTallyShipments.filter(isTallyBOEVoucherPending).length,
+    [pendingTallyShipments],
+  );
+  const purchaseInvPendingCount = React.useMemo(
+    () => pendingTallyShipments.filter(isTallyPurchaseInvoicePending).length,
+    [pendingTallyShipments],
+  );
+
+  const currentFY = React.useMemo(() => getCurrentIndianFY(), []);
+  const scopedTransitReport =
+    financialYear === 'all' || financialYear === currentFY ? transitReport : null;
+
+  const derived = React.useMemo(
+    () => (overview ? computeDerivedMetrics(overview, rodtepScrips) : null),
+    [overview, rodtepScrips],
+  );
+
   const handleGenerateAIBrief = async () => {
-    if (!overview) return;
+    if (!overview || !derived) return;
+    if (aiSettings && !aiSettings.enabled) {
+      toast.info('AI assistance is disabled. Enable a provider in Settings to generate briefings.', {
+        action: {
+          label: 'Open Settings',
+          onClick: () => navigate('/settings'),
+        },
+      });
+      return;
+    }
     setGeneratingBrief(true);
     try {
       const payload = {
         financialYear: overview.financialYear || 'all',
         kpis: overview.kpis,
-        alerts: overview.alerts.map((a) => ({ kind: a.kind, severity: a.severity, title: a.title, count: a.count })),
+        actionQueues: {
+          arrivingThisWeekCount: actionQueues?.arrivingThisWeek.length ?? 0,
+          overdueEtaCount: actionQueues?.overdueEtaCount ?? overview.kpis.overdueEtaCount,
+          deliveredMissingExpensesCount: actionQueues?.deliveredMissingExpenses.length ?? 0,
+          tallyExpenseBillsPendingCount: pendingExpenseRows.length,
+          tallyBoeAndInvoicePendingCount: pendingTallyShipments.length,
+          tallyBoeVoucherPendingCount: boeVoucherPendingCount,
+          tallyPurchaseInvoicePendingCount: purchaseInvPendingCount,
+          boeDoneDeliveryPendingCount: actionQueues?.boeDoneDeliveryPending.length ?? 0,
+          topArriving: (actionQueues?.arrivingThisWeek ?? []).slice(0, 3).map((s) => ({
+            invoiceNumber: s.invoiceNumber,
+            eta: s.eta,
+            daysUntilEta: s.daysUntilEta,
+            isOverdue: s.isOverdue,
+          })),
+          oldestDeliveredNoExpense: (actionQueues?.deliveredMissingExpenses ?? [])
+            .slice(0, 3)
+            .map((s) => ({
+              invoiceNumber: s.invoiceNumber,
+              daysSinceDelivery: s.daysSinceDelivery,
+            })),
+          oldestBoeNoDelivery: (actionQueues?.boeDoneDeliveryPending ?? []).slice(0, 3).map((s) => ({
+            invoiceNumber: s.invoiceNumber,
+            beNumber: s.beNumber,
+            daysSinceBoe: s.daysSinceBoe,
+          })),
+        },
+        gmailPendingCount,
+        alerts: overview.alerts.map((a) => ({
+          kind: a.kind,
+          severity: a.severity,
+          title: a.title,
+          count: a.count,
+        })),
         topSuppliers: overview.supplierBreakdown.slice(0, 5),
         activeRodtepScrips: rodtepScrips.length,
+        rodtepAvailableInr: derived.rodtepAvailableInr,
+        rodtepExpiringSoonCount: derived.rodtepExpiringSoonCount,
         cepaSavingsInr: cepaReport?.kpis?.totalSavings ?? 0,
+        cepaMissedSavingsInr: cepaReport?.kpis?.missedOpportunityValueInr ?? 0,
+        backupStatus: backupHealth?.status ?? overview.kpis.backupHealthStatus ?? 'UNKNOWN',
       };
       const res = await aiService.generateExecutiveBriefing(JSON.stringify(payload));
       setAiBrief(res);
@@ -223,18 +405,13 @@ export function DashboardPage() {
     }
   };
 
-  const derived = React.useMemo(
-    () => (overview ? computeDerivedMetrics(overview, rodtepScrips) : null),
-    [overview, rodtepScrips],
-  );
-
   const suggestions = React.useMemo(() => {
     if (!overview || !derived) return [];
     return buildDashboardSuggestions({
       overview,
       derived,
       backupHealth,
-      transitReport,
+      transitReport: scopedTransitReport,
       cepaReport,
       opsOverview,
       systemHealth,
@@ -247,7 +424,7 @@ export function DashboardPage() {
     overview,
     derived,
     backupHealth,
-    transitReport,
+    scopedTransitReport,
     cepaReport,
     opsOverview,
     systemHealth,
@@ -257,11 +434,18 @@ export function DashboardPage() {
     canOpsCenter,
   ]);
 
+  const totalActionItems =
+    (actionQueues?.arrivingThisWeek.length ?? 0) +
+    (actionQueues?.deliveredMissingExpenses.length ?? 0) +
+    pendingExpenseRows.length +
+    pendingTallyShipments.length +
+    (actionQueues?.boeDoneDeliveryPending.length ?? 0);
+
   return (
     <div className="ui-page-stack">
       <PageHeader
         title="ERP Executive Dashboard"
-        description="Real-time operational analytics, intelligent recommendations, and cross-module telemetry sourced from encrypted SQLite records."
+        description="Daily action queues, AI-assisted prioritization, and real-time FY analytics sourced from encrypted SQLite records."
         actions={
           <>
             <Select value={financialYear} onValueChange={setFinancialYear}>
@@ -332,54 +516,105 @@ export function DashboardPage() {
       )}
 
       {overview && derived && (
-        <>
-          <ExecutiveHeroBanner
-            username={session?.username}
-            currentCompany={currentCompany}
-            overview={overview}
-            derived={derived}
-            backupHealth={backupHealth}
-            transitReport={transitReport}
-          />
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
+          <TabsList className="grid w-full max-w-md grid-cols-2">
+            <TabsTrigger value="action-desk" className="gap-1.5 text-xs sm:text-sm">
+              <LayoutList className="h-3.5 w-3.5" />
+              Daily Action Desk
+              {totalActionItems > 0 && (
+                <span className="ml-1 rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary tabular-nums">
+                  {totalActionItems}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="analytics" className="gap-1.5 text-xs sm:text-sm">
+              <BarChart3 className="h-3.5 w-3.5" />
+              Executive Analytics
+            </TabsTrigger>
+          </TabsList>
 
-          {aiBrief && (
-            <AIInsightBriefCard
-              brief={aiBrief}
-              fallbackTitle="AI Executive Briefing"
-              onDismiss={() => setAiBrief(null)}
+          <TabsContent value="action-desk" className="mt-0 space-y-4">
+            <DailyActionDesk
+              username={session?.username}
+              currentCompany={currentCompany}
+              overview={overview}
+              derived={derived}
+              actionQueues={actionQueues}
+              tallyShipments={tallyShipments}
+              tallyExpenses={tallyExpenses}
+              gmailPendingCount={gmailPendingCount}
+              backupHealth={backupHealth}
+              aiSettings={aiSettings}
+              aiBrief={aiBrief}
+              generatingBrief={generatingBrief}
+              canBackup={canBackup}
+              canWrite={canRebuild}
+              runningBackup={runningBackup}
+              onGenerateBrief={() => void handleGenerateAIBrief()}
+              onDismissBrief={() => setAiBrief(null)}
+              onRunBackup={() => void handleRunBackup()}
+              onSwitchToAnalytics={() => handleTabChange('analytics')}
             />
-          )}
+          </TabsContent>
 
-          <SuggestionsPanel
-            suggestions={suggestions}
-            busyActionId={busyActionId}
-            onExecuteAction={(s) => void handleExecuteSuggestion(s)}
-          />
+          <TabsContent value="analytics" className="mt-0 space-y-6">
+            <ExecutiveHeroBanner
+              username={session?.username}
+              currentCompany={currentCompany}
+              overview={overview}
+              derived={derived}
+              backupHealth={backupHealth}
+              transitReport={scopedTransitReport}
+              canWrite={canRebuild}
+            />
 
-          <DashboardKpiGrid overview={overview} derived={derived} />
+            {aiBrief && (
+              <AIInsightBriefCard
+                brief={aiBrief}
+                fallbackTitle="AI Executive Briefing"
+                onDismiss={() => setAiBrief(null)}
+              />
+            )}
 
-          <DashboardAnalyticsCharts overview={overview} />
+            <SuggestionsPanel
+              suggestions={suggestions}
+              busyActionId={busyActionId}
+              onExecuteAction={(s) => void handleExecuteSuggestion(s)}
+            />
 
-          <PipelineAndOpsRow
-            overview={overview}
-            derived={derived}
-            backupHealth={backupHealth}
-            transitReport={transitReport}
-            cepaReport={cepaReport}
-            systemHealth={systemHealth}
-            canBackup={canBackup}
-            runningBackup={runningBackup}
-            onRunBackup={() => void handleRunBackup()}
-          />
+            <DashboardKpiGrid
+              overview={overview}
+              derived={derived}
+              canWrite={canRebuild}
+              canSystemHealth={canSystemHealth}
+              tallyPendingCount={pendingExpenseRows.length + pendingTallyShipments.length}
+              gmailPendingCount={gmailPendingCount}
+            />
 
-          <CommunicationHubRow
-            overview={overview}
-            canViewAudit={canViewAudit}
-            canOpsCenter={canOpsCenter}
-            scanningExceptions={scanningExceptions}
-            onScanExceptions={() => void handleScanExceptions()}
-          />
-        </>
+            <DashboardAnalyticsCharts overview={overview} />
+
+            <PipelineAndOpsRow
+              overview={overview}
+              derived={derived}
+              backupHealth={backupHealth}
+              transitReport={scopedTransitReport}
+              cepaReport={cepaReport}
+              systemHealth={systemHealth}
+              canBackup={canBackup}
+              runningBackup={runningBackup}
+              onRunBackup={() => void handleRunBackup()}
+            />
+
+            <CommunicationHubRow
+              overview={overview}
+              canViewAudit={canViewAudit}
+              canOpsCenter={canOpsCenter}
+              canWrite={canRebuild}
+              scanningExceptions={scanningExceptions}
+              onScanExceptions={() => void handleScanExceptions()}
+            />
+          </TabsContent>
+        </Tabs>
       )}
     </div>
   );

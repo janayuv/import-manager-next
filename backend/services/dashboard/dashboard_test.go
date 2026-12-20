@@ -254,3 +254,196 @@ func TestDashboardExcludesWarehouseShipmentsFromOverdueETA(t *testing.T) {
 		t.Fatalf("expected OverdueETACount == 0 for warehouse/partially-delivered shipments, got %d", overview.KPIs.OverdueETACount)
 	}
 }
+
+func TestDashboardGetActionQueues(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Queue Sup", Country: "Japan", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	today := time.Now()
+	dayOffset := func(days int) string {
+		return today.AddDate(0, 0, days).Format("2006-01-02")
+	}
+
+	// Queue 1: Arriving this week + overdue (should include INV-ARR-OVERDUE & INV-ARR-3D, exclude INV-ARR-14D & delivered/warehouse)
+	if _, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-ARR-OVERDUE", InvoiceDate: dayOffset(-20),
+		GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+		ShipmentMode: "SEA", BLAWBNumber: "BL-OVD", ETA: dayOffset(-2), Status: "in-transit",
+	}); err != nil {
+		t.Fatalf("create INV-ARR-OVERDUE: %v", err)
+	}
+	if _, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-ARR-3D", InvoiceDate: dayOffset(-15),
+		GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+		ShipmentMode: "AIR", BLAWBNumber: "AWB-3D", ETA: dayOffset(3), Status: "in-transit",
+	}); err != nil {
+		t.Fatalf("create INV-ARR-3D: %v", err)
+	}
+	if _, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-ARR-14D", InvoiceDate: dayOffset(-5),
+		GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+		ETA: dayOffset(14), Status: "in-transit",
+	}); err != nil {
+		t.Fatalf("create INV-ARR-14D: %v", err)
+	}
+
+	// Queue 2: Delivered missing expenses (include INV-DEL-NOEXP, exclude INV-DEL-WITHEXP)
+	delNoExp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-DEL-NOEXP", InvoiceDate: dayOffset(-30),
+		GoodsCategory: "Parts", InvoiceValue: 200, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "delivered", DateOfDelivery: dayOffset(-5),
+	})
+	if err != nil {
+		t.Fatalf("create INV-DEL-NOEXP: %v", err)
+	}
+	delWithExp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-DEL-WITHEXP", InvoiceDate: dayOffset(-30),
+		GoodsCategory: "Parts", InvoiceValue: 200, InvoiceCurrency: "USD", Incoterm: "CIF",
+		Status: "delivered", DateOfDelivery: dayOffset(-6),
+	})
+	if err != nil {
+		t.Fatalf("create INV-DEL-WITHEXP: %v", err)
+	}
+	sp, _ := rt.Expenses.CreateServiceProvider(models.ServiceProviderInput{Name: "CHA One"})
+	et, _ := rt.Expenses.CreateExpenseType(models.ExpenseTypeInput{Name: "CHA Fee", IsActive: true})
+	if _, err := rt.Expenses.CreateExpenseInvoice(models.ExpenseInvoiceRequest{
+		ShipmentID: delWithExp.ID, ServiceProviderID: sp.ID, InvoiceNo: "EXP-1", InvoiceDate: dayOffset(-4),
+		Lines: []models.ExpenseLineInput{{ExpenseTypeID: et.ID, AmountPaise: 250000}},
+	}); err != nil {
+		t.Fatalf("create expense invoice: %v", err)
+	}
+
+	// Queue 3: BOE done delivery pending (include INV-BOE-OOC & INV-BOE-RECON, exclude INV-DEL-NOEXP)
+	boeOOC, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BOE-OOC", InvoiceDate: dayOffset(-25),
+		GoodsCategory: "Parts", InvoiceValue: 300, InvoiceCurrency: "USD", Incoterm: "CIF",
+		ETA: dayOffset(-10), Status: "in-warehouse", CustomsOOCDate: dayOffset(-4),
+	})
+	if err != nil {
+		t.Fatalf("create INV-BOE-OOC: %v", err)
+	}
+	boeRecon, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-BOE-RECON", InvoiceDate: dayOffset(-25),
+		GoodsCategory: "Parts", InvoiceValue: 400, InvoiceCurrency: "USD", Incoterm: "CIF",
+		ETA: dayOffset(12), Status: "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create INV-BOE-RECON: %v", err)
+	}
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, boe_stage, ooc_date)
+		VALUES ('boe-recon-1', '1234567', ?, 'INMAA1', 10000, 1000, 'FINAL_COPY', ?)`,
+		dayOffset(-7), dayOffset(-6),
+	); err != nil {
+		t.Fatalf("insert boe_details: %v", err)
+	}
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('bc-recon-1', ?, 'boe-recon-1', 'Queue Sup', 'INV-BOE-RECON', 'Reconciled', '{}', '[]', '{}')`,
+		boeRecon.ID,
+	); err != nil {
+		t.Fatalf("insert boe_calculations: %v", err)
+	}
+
+	queues, err := rt.Dashboard.GetActionQueues()
+	if err != nil {
+		t.Fatalf("GetActionQueues failed: %v", err)
+	}
+
+	// Verify Queue 1
+	arrMap := map[string]models.DashboardArrivingShipmentItem{}
+	for _, it := range queues.ArrivingThisWeek {
+		arrMap[it.InvoiceNumber] = it
+	}
+	if len(queues.ArrivingThisWeek) != 2 {
+		t.Fatalf("expected 2 arriving shipments (overdue + 3d), got %d: %+v", len(queues.ArrivingThisWeek), queues.ArrivingThisWeek)
+	}
+	if queues.OverdueETACount != 1 || !arrMap["INV-ARR-OVERDUE"].IsOverdue || arrMap["INV-ARR-OVERDUE"].DaysUntilETA != -2 {
+		t.Fatalf("unexpected overdue ETA item: %+v", queues)
+	}
+	if arrMap["INV-ARR-3D"].IsOverdue || arrMap["INV-ARR-3D"].DaysUntilETA != 3 {
+		t.Fatalf("unexpected 3-day ETA item: %+v", arrMap["INV-ARR-3D"])
+	}
+	if _, ok := arrMap["INV-ARR-14D"]; ok {
+		t.Fatalf("INV-ARR-14D should not be in arriving this week")
+	}
+
+	// Verify Queue 2
+	if len(queues.DeliveredMissingExpenses) != 1 || queues.DeliveredMissingExpenses[0].ShipmentID != delNoExp.ID {
+		t.Fatalf("expected only INV-DEL-NOEXP in DeliveredMissingExpenses, got %+v", queues.DeliveredMissingExpenses)
+	}
+	if queues.DeliveredMissingExpenses[0].DaysSinceDelivery != 5 {
+		t.Fatalf("expected DaysSinceDelivery=5, got %d", queues.DeliveredMissingExpenses[0].DaysSinceDelivery)
+	}
+
+	// Verify Queue 3
+	if len(queues.BOEDoneDeliveryPending) != 2 {
+		t.Fatalf("expected 2 items in BOEDoneDeliveryPending, got %d: %+v", len(queues.BOEDoneDeliveryPending), queues.BOEDoneDeliveryPending)
+	}
+	// Oldest BOE date first: boeRecon (-6d) before boeOOC (-4d)
+	if queues.BOEDoneDeliveryPending[0].ShipmentID != boeRecon.ID || queues.BOEDoneDeliveryPending[0].BENumber != "1234567" {
+		t.Fatalf("expected boeRecon first with BE# 1234567, got %+v", queues.BOEDoneDeliveryPending[0])
+	}
+	if queues.BOEDoneDeliveryPending[1].ShipmentID != boeOOC.ID || queues.BOEDoneDeliveryPending[1].DaysSinceBOE != 4 {
+		t.Fatalf("expected boeOOC second with DaysSinceBOE=4, got %+v", queues.BOEDoneDeliveryPending[1])
+	}
+}
+
+func TestDashboardDynamicInsuranceReminderDays(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO app_settings (key, value) VALUES ('open_cover_insurance_config', '{"policyReminderDays":10}')
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+	); err != nil {
+		t.Fatalf("insert insurance config failed: %v", err)
+	}
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Ins Dyn Sup", Country: "Germany", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	sh, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "INV-INS-10D", InvoiceDate: time.Now().Format("2006-01-02"),
+		GoodsCategory: "Machinery", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "FOB",
+		Status: "in-transit",
+	})
+	if err != nil {
+		t.Fatalf("create shipment failed: %v", err)
+	}
+
+	elevenDaysAgo := time.Now().AddDate(0, 0, -11).Format("2006-01-02")
+	if _, err := rt.DB.DB().Exec(`
+		INSERT INTO shipment_insurance_intimations (id, shipment_id, incoterm, is_buyer_scope, decision, email_sent_at, policy_number)
+		VALUES ('sii-overdue-10d', ?, 'FOB', 1, 'APPLY', ?, '')`,
+		sh.ID, elevenDaysAgo,
+	); err != nil {
+		t.Fatalf("insert shipment_insurance_intimations failed: %v", err)
+	}
+
+	overview, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "all", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if overview.KPIs.OverdueInsuranceReminderDays != 10 {
+		t.Fatalf("expected OverdueInsuranceReminderDays == 10, got %d", overview.KPIs.OverdueInsuranceReminderDays)
+	}
+	if overview.KPIs.OverdueInsurancePolicyCount != 1 {
+		t.Fatalf("expected OverdueInsurancePolicyCount == 1, got %d", overview.KPIs.OverdueInsurancePolicyCount)
+	}
+	var found bool
+	for _, a := range overview.Alerts {
+		if a.Kind == "INSURANCE_POLICY_OVERDUE" {
+			found = true
+			if a.Title != "Open Cover Insurance Policy No. Overdue (>10 days)" {
+				t.Fatalf("expected dynamic title (>10 days), got %q", a.Title)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected INSURANCE_POLICY_OVERDUE alert")
+	}
+}

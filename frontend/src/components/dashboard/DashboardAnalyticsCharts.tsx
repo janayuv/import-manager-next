@@ -5,6 +5,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -106,6 +108,10 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
     (sum, s) => sum + (s.totalAssessableInr || 0),
     0,
   );
+  const supplierShareDenominator =
+    overview.kpis.totalImportValueInr > 0
+      ? overview.kpis.totalImportValueInr
+      : totalSupplierValue;
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -163,39 +169,33 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={overview.monthlyTrends} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="dashAssessableGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--primary)" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="var(--primary)" stopOpacity={0.02} />
-                  </linearGradient>
-                  <linearGradient id="dashDutyGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--warning)" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="var(--warning)" stopOpacity={0.02} />
-                  </linearGradient>
-                  <linearGradient id="dashExpenseGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--info)" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="var(--info)" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                <XAxis
-                  dataKey="period"
-                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={68}
-                  tickFormatter={(val) =>
-                    trendMode === 'expenses' ? formatCompactINR(Number(val)) : formatCompactINR(Number(val))
-                  }
-                />
-                <Tooltip content={<ChartTooltip isVolumeMode={trendMode === 'expenses'} />} />
-                {trendMode === 'value_duty' && (
+              {trendMode === 'value_duty' ? (
+                <AreaChart data={overview.monthlyTrends} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="dashAssessableGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--primary)" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="var(--primary)" stopOpacity={0.02} />
+                    </linearGradient>
+                    <linearGradient id="dashDutyGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--warning)" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="var(--warning)" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <XAxis
+                    dataKey="period"
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={68}
+                    tickFormatter={(val) => formatCompactINR(Number(val))}
+                  />
+                  <Tooltip content={<ChartTooltip />} />
                   <Area
                     key="importValueInr"
                     type="monotone"
@@ -206,8 +206,6 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
                     fill="url(#dashAssessableGrad)"
                     isAnimationActive={false}
                   />
-                )}
-                {trendMode === 'value_duty' && (
                   <Area
                     key="customsDutyInr"
                     type="monotone"
@@ -218,10 +216,43 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
                     fill="url(#dashDutyGrad)"
                     isAnimationActive={false}
                   />
-                )}
-                {trendMode !== 'value_duty' && (
+                </AreaChart>
+              ) : (
+                <ComposedChart data={overview.monthlyTrends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="dashExpenseGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--info)" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="var(--info)" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <XAxis
+                    dataKey="period"
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="inr"
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={68}
+                    tickFormatter={(val) => formatCompactINR(Number(val))}
+                  />
+                  <YAxis
+                    yAxisId="count"
+                    orientation="right"
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={36}
+                  />
+                  <Tooltip content={<ChartTooltip isVolumeMode />} />
                   <Area
                     key="basicExpensesInr"
+                    yAxisId="inr"
                     type="monotone"
                     dataKey="basicExpensesInr"
                     name="Basic Expenses"
@@ -230,20 +261,19 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
                     fill="url(#dashExpenseGrad)"
                     isAnimationActive={false}
                   />
-                )}
-                {trendMode !== 'value_duty' && (
-                  <Area
+                  <Line
                     key="shipments"
+                    yAxisId="count"
                     type="monotone"
                     dataKey="shipments"
                     name="Shipments"
                     stroke="var(--success)"
                     strokeWidth={2}
-                    fillOpacity={0}
+                    dot={{ r: 3, fill: 'var(--success)' }}
                     isAnimationActive={false}
                   />
-                )}
-              </AreaChart>
+                </ComposedChart>
+              )}
             </ResponsiveContainer>
           )}
         </CardContent>
@@ -326,7 +356,9 @@ export function DashboardAnalyticsCharts({ overview }: DashboardAnalyticsChartsP
             <div className="space-y-1.5 border-t border-border/70 pt-3">
               {topSuppliers.slice(0, 3).map((sup) => {
                 const share =
-                  totalSupplierValue > 0 ? (sup.totalAssessableInr / totalSupplierValue) * 100 : 0;
+                  supplierShareDenominator > 0
+                    ? (sup.totalAssessableInr / supplierShareDenominator) * 100
+                    : 0;
                 return (
                   <div
                     key={sup.supplierId || sup.supplierName}

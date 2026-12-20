@@ -104,4 +104,68 @@ describe('CopilotDrawer', () => {
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByText('get_dashboard_overview')).toBeInTheDocument();
   });
+
+  it('auto-sends prompt from launchRequest when opened and calls onLaunchRequestHandled', async () => {
+    const onHandled = vi.fn();
+    mockSendMessage.mockResolvedValue({
+      runId: 'run_launch',
+      conversation: {
+        id: 'conv_launch',
+        userId: 'u1',
+        title: 'Arrivals check',
+        pinned: false,
+        createdAt: '',
+        updatedAt: '',
+      },
+      userMessage: {
+        id: 'm1',
+        conversationId: 'conv_launch',
+        role: 'user',
+        contentMarkdown: 'Check this week arrivals',
+        toolCalls: [],
+        blocks: [],
+        modelUsed: '',
+        promptTokens: 0,
+        completionTokens: 0,
+        createdAt: '',
+      },
+      assistantMessage: {
+        id: 'm2',
+        conversationId: 'conv_launch',
+        role: 'assistant',
+        contentMarkdown: '2 shipments arriving this week.',
+        toolCalls: [],
+        blocks: [],
+        modelUsed: 'qwen2.5:14b',
+        promptTokens: 50,
+        completionTokens: 12,
+        createdAt: '',
+      },
+      usedFallback: false,
+      toolCallsCount: 0,
+    });
+
+    render(
+      <MemoryRouter>
+        <CopilotDrawer
+          open={true}
+          onOpenChange={() => {}}
+          launchRequest={{ id: 42, prompt: 'Check this week arrivals', autoSend: true }}
+          onLaunchRequestHandled={onHandled}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mockSendMessage).toHaveBeenCalledTimes(1));
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: '',
+        message: 'Check this week arrivals',
+      }),
+    );
+    expect(onHandled).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByText('2 shipments arriving this week.')).toBeInTheDocument(),
+    );
+  });
 });

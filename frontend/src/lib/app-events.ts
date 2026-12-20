@@ -2,6 +2,7 @@ export type AppActionEvent =
   | { type: 'open-command-palette' }
   | { type: 'open-shortcuts' }
   | { type: 'open-updates' }
+  | { type: 'open-copilot'; prompt?: string; autoSend?: boolean }
   | { type: 'security-policy-updated' }
   | { type: 'insurance-updated' };
 

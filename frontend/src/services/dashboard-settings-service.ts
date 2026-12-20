@@ -3,8 +3,12 @@ import * as RawSettingsBindings from '../../bindings/github.com/janayuv/import-m
 import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   AppSettingsProfile,
+  DashboardActionQueues,
   DashboardActivityItem,
   DashboardAlertItem,
+  DashboardArrivingShipmentItem,
+  DashboardBOEDonePendingDeliveryItem,
+  DashboardDeliveredNoExpenseItem,
   DashboardFilter,
   DashboardKPIs,
   DashboardMonthlyTrend,
@@ -16,8 +20,12 @@ import type {
 
 export type {
   AppSettingsProfile,
+  DashboardActionQueues,
   DashboardActivityItem,
   DashboardAlertItem,
+  DashboardArrivingShipmentItem,
+  DashboardBOEDonePendingDeliveryItem,
+  DashboardDeliveredNoExpenseItem,
   DashboardFilter,
   DashboardKPIs,
   DashboardMonthlyTrend,
@@ -33,6 +41,9 @@ const SettingsBindings = wrapServiceBindings(RawSettingsBindings);
 export const dashboardService = {
   getOverview(filter: DashboardFilter): Promise<DashboardOverview> {
     return DashboardBindings.GetOverview(filter);
+  },
+  getActionQueues(): Promise<DashboardActionQueues> {
+    return DashboardBindings.GetActionQueues();
   },
   invalidateCache(): Promise<void> {
     return DashboardBindings.InvalidateCache();

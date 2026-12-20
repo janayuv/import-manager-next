@@ -19,11 +19,20 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 import * as models$0 from "../../models/models.js";
 
 /**
+ * GetActionQueues returns real SQL-backed daily operational queues without pagination truncation.
+ */
+export function GetActionQueues(): $CancellablePromise<models$0.DashboardActionQueues> {
+    return $Call.ByID(1132232820).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * GetOverview returns cached (within 180s) or freshly computed real-database ERP metrics.
  */
 export function GetOverview(filter: models$0.DashboardFilter): $CancellablePromise<models$0.DashboardOverview> {
     return $Call.ByID(3183432689, filter).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType1($result);
     });
 }
 
@@ -49,4 +58,5 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
 }
 
 // Private type creation functions
-const $$createType0 = models$0.DashboardOverview.createFrom;
+const $$createType0 = models$0.DashboardActionQueues.createFrom;
+const $$createType1 = models$0.DashboardOverview.createFrom;
