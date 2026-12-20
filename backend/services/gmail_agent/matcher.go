@@ -161,18 +161,23 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 		return models.GmailProposalDetail{}, gmailErr("load staged email", err)
 	}
 
-	var existingPropID, existingApproval string
-	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
-	if err == nil && existingPropID != "" {
-		if existingApproval == approvalApproved {
+	var totalProps, approvedProps int
+	var firstPropID string
+	_ = db.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
+		       COALESCE(MIN(id), '')
+		FROM gmail_agent_proposals
+		WHERE email_id = ? AND approval_status <> ?`,
+		approvalApproved, cleanEmailID, approvalObsolete,
+	).Scan(&totalProps, &approvedProps, &firstPropID)
+	if totalProps > 0 {
+		if approvedProps == totalProps {
 			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
 		}
-		if currentStatus == emailStatusProcessed {
-			return loadProposalDetail(ctx, db, existingPropID)
+		if currentStatus == emailStatusProcessed && firstPropID != "" {
+			return loadProposalDetail(ctx, db, firstPropID)
 		}
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
 	}
 
 	if !s.tryAcquireEmailAI(cleanEmailID) {
@@ -185,17 +190,22 @@ func (s *Service) SubmitPreparedEmail(emailID string, prepared []models.GmailPre
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return models.GmailProposalDetail{}, gmailErr("reload staged email", err)
 	}
-	err = db.QueryRowContext(ctx, `SELECT id, approval_status FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, cleanEmailID).Scan(&existingPropID, &existingApproval)
-	if err == nil && existingPropID != "" {
-		if existingApproval == approvalApproved {
+	totalProps, approvedProps, firstPropID = 0, 0, ""
+	_ = db.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
+		       COALESCE(MIN(id), '')
+		FROM gmail_agent_proposals
+		WHERE email_id = ? AND approval_status <> ?`,
+		approvalApproved, cleanEmailID, approvalObsolete,
+	).Scan(&totalProps, &approvedProps, &firstPropID)
+	if totalProps > 0 {
+		if approvedProps == totalProps {
 			return models.GmailProposalDetail{}, gmailErr("proposal for this email is already approved", nil)
 		}
-		if currentStatus == emailStatusProcessed {
-			return loadProposalDetail(ctx, db, existingPropID)
+		if currentStatus == emailStatusProcessed && firstPropID != "" {
+			return loadProposalDetail(ctx, db, firstPropID)
 		}
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return models.GmailProposalDetail{}, gmailErr("check existing proposal", err)
 	}
 
 	if err := persistPreparedAttachmentsTx(ctx, db, cleanEmailID, prepared); err != nil {
@@ -361,15 +371,12 @@ func (s *Service) processSinglePendingAIEmail(
 }
 
 func ensureExistingProposalProcessed(ctx context.Context, db *sql.DB, emailID string) (bool, error) {
-	var existingPropID string
-	qErr := db.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ? LIMIT 1`, emailID).Scan(&existingPropID)
-	if errors.Is(qErr, sql.ErrNoRows) {
-		return false, nil
-	}
+	var activeCount int
+	qErr := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gmail_agent_proposals WHERE email_id = ? AND approval_status <> ?`, emailID, approvalObsolete).Scan(&activeCount)
 	if qErr != nil {
-		return false, gmailErr("check existing proposal", qErr)
+		return false, gmailErr("check existing proposals", qErr)
 	}
-	if existingPropID != "" {
+	if activeCount > 0 {
 		_, _ = db.ExecContext(ctx, `
 			UPDATE gmail_agent_emails
 			SET processing_status = ?, error_message = '', updated_at = ?
@@ -815,8 +822,30 @@ func (s *Service) extractAndStageProposal(
 		return models.GmailProposalDetail{}, gmailErr("load email for AI extraction", err)
 	}
 
+	// Two-stage router:
+	//  - Case A (pure v2 email or attachment-less customs query/payment): handle directly via v2 router.
+	//  - Case B (mixed bundle: commercial invoice/BL + v2 doc like CHA bill/COO): run shipment extractor
+	//    on ONLY shipment attachments AND also stage each v2 attachment as an independent sibling!
+	//  - Case C (normal shipment email): run standard shipment extractor unchanged.
+	v2Targets, shipmentAttIDs, _, tErr := partitionEmailAttachments(ctx, db, emailID, subject, bodyText)
+	if tErr != nil {
+		return models.GmailProposalDetail{}, gmailErr("triage email attachments", tErr)
+	}
+	if len(v2Targets) > 0 && len(shipmentAttIDs) == 0 {
+		firstPropID, _, sErr := s.stageV2AttachmentProposals(ctx, db, emailID, subject, fromHeader, bodyText, v2Targets, 1, false)
+		if sErr != nil {
+			return models.GmailProposalDetail{}, sErr
+		}
+		return loadProposalDetail(ctx, db, firstPropID)
+	}
+
+	shipAttFilter := make(map[string]bool, len(shipmentAttIDs))
+	for _, id := range shipmentAttIDs {
+		shipAttFilter[id] = true
+	}
+
 	attRows, err := db.QueryContext(ctx, `
-		SELECT filename, mime_type, extracted_text
+		SELECT id, filename, mime_type, extracted_text
 		FROM gmail_agent_attachments
 		WHERE email_id = ? AND prep_status = ? AND TRIM(extracted_text) != ''
 		ORDER BY created_at ASC, id ASC`,
@@ -826,12 +855,19 @@ func (s *Service) extractAndStageProposal(
 		return models.GmailProposalDetail{}, gmailErr("load ready attachments", err)
 	}
 	var aiAtts []models.AIExtractedLogisticsAttachment
+	var usedShipAttIDs []string
 	for attRows.Next() {
+		var attID string
 		var a models.AIExtractedLogisticsAttachment
-		if scanErr := attRows.Scan(&a.Filename, &a.MimeType, &a.ExtractedText); scanErr != nil {
+		if scanErr := attRows.Scan(&attID, &a.Filename, &a.MimeType, &a.ExtractedText); scanErr != nil {
 			_ = attRows.Close()
 			return models.GmailProposalDetail{}, gmailErr("scan ready attachment", scanErr)
 		}
+		// In a mixed bundle, pass ONLY shipment/invoice attachments to ExtractLogisticsEmail.
+		if len(v2Targets) > 0 && !shipAttFilter[attID] {
+			continue
+		}
+		usedShipAttIDs = append(usedShipAttIDs, attID)
 		aiAtts = append(aiAtts, a)
 	}
 	if rowsErr := attRows.Err(); rowsErr != nil {
@@ -912,36 +948,48 @@ func (s *Service) extractAndStageProposal(
 		return models.GmailProposalDetail{}, gmailErr("marshal missing masters alert", err)
 	}
 
+	shipAttIDsBytes, _ := json.Marshal(usedShipAttIDs)
+	if len(usedShipAttIDs) == 0 {
+		shipAttIDsBytes = []byte("[]")
+	}
 	proposalID := "PRP-" + uuid.NewString()
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	if err := transactions.WithinTx(ctx, db, func(tx *sql.Tx) error {
 		if _, insErr := tx.ExecContext(ctx, `
 			INSERT INTO gmail_agent_proposals (
-				id, email_id, proposal_action, doc_category,
+				id, email_id, proposal_seq, source_attachment_key, source_attachment_ids_json,
+				proposal_action, doc_category,
 				matched_shipment_id, match_reason, resolved_supplier_id,
-				extracted_json, diff_json, missing_masters_json,
+				extracted_json, raw_extracted_json, diff_json, missing_masters_json,
 				approval_status, model_used, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(email_id) DO UPDATE SET
+			) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(email_id, source_attachment_key) DO UPDATE SET
+				proposal_seq = excluded.proposal_seq,
+				source_attachment_ids_json = excluded.source_attachment_ids_json,
 				proposal_action = excluded.proposal_action,
 				doc_category = excluded.doc_category,
 				matched_shipment_id = excluded.matched_shipment_id,
 				match_reason = excluded.match_reason,
 				resolved_supplier_id = excluded.resolved_supplier_id,
 				extracted_json = excluded.extracted_json,
+				raw_extracted_json = excluded.raw_extracted_json,
 				diff_json = excluded.diff_json,
 				missing_masters_json = excluded.missing_masters_json,
 				approval_status = excluded.approval_status,
 				model_used = excluded.model_used,
-				updated_at = excluded.updated_at`,
+				updated_at = excluded.updated_at
+			WHERE gmail_agent_proposals.approval_status <> 'APPROVED'`,
 			proposalID,
 			emailID,
+			sourceKeyEmailShipment,
+			string(shipAttIDsBytes),
 			proposalAction,
 			extracted.DocCategory,
 			nullIfEmpty(matchedShipmentIDVal(matched)),
 			matchReason,
 			nullIfEmpty(resolvedSupplierID),
+			string(extractedBytes),
 			string(extractedBytes),
 			string(diffBytes),
 			string(missingBytes),
@@ -953,7 +1001,7 @@ func (s *Service) extractAndStageProposal(
 			return fmt.Errorf("upsert proposal: %w", insErr)
 		}
 
-		if scanErr := tx.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ?`, emailID).Scan(&proposalID); scanErr != nil {
+		if scanErr := tx.QueryRowContext(ctx, `SELECT id FROM gmail_agent_proposals WHERE email_id = ? AND source_attachment_key = ?`, emailID, sourceKeyEmailShipment).Scan(&proposalID); scanErr != nil {
 			return fmt.Errorf("resolve persisted proposal id: %w", scanErr)
 		}
 
@@ -968,6 +1016,12 @@ func (s *Service) extractAndStageProposal(
 		return nil
 	}); err != nil {
 		return models.GmailProposalDetail{}, gmailErr("stage proposal", err)
+	}
+
+	if len(v2Targets) > 0 {
+		if _, _, v2Err := s.stageV2AttachmentProposals(ctx, db, emailID, subject, fromHeader, bodyText, v2Targets, 2, true); v2Err != nil {
+			return models.GmailProposalDetail{}, v2Err
+		}
 	}
 
 	if s.audit != nil {
@@ -2367,6 +2421,8 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		extractedRaw       string
 		diffRaw            string
 		missingRaw         string
+		srcAttRaw          string
+		appliedRulesRaw    string
 	)
 
 	err := db.QueryRowContext(ctx, `
@@ -2378,7 +2434,14 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		       p.model_used, p.created_at, p.updated_at,
 		       e.snippet, e.body_text, e.processing_status, e.error_message,
 		       p.extracted_json, p.diff_json, p.missing_masters_json,
-		       p.approved_shipment_id, p.approved_invoice_id, p.reviewed_by, p.reviewed_at, p.rejection_reason
+		       p.approved_shipment_id, p.approved_invoice_id, p.reviewed_by, p.reviewed_at, p.rejection_reason,
+		       p.proposal_seq,
+		       (SELECT COUNT(*) FROM gmail_agent_proposals ps WHERE ps.email_id = p.email_id AND ps.approval_status <> 'OBSOLETE') AS sibling_count,
+		       COALESCE(p.source_attachment_ids_json, '[]'),
+		       COALESCE(p.sub_payload_json, '{}'),
+		       COALESCE(p.applied_vendor_rules_json, '[]'),
+		       COALESCE(p.approved_entity_type, ''),
+		       COALESCE(p.approved_entity_id, '')
 		FROM gmail_agent_proposals p
 		INNER JOIN gmail_agent_emails e ON e.id = p.email_id
 		LEFT JOIN suppliers sup ON sup.id = p.resolved_supplier_id AND sup.deleted_at IS NULL
@@ -2395,7 +2458,19 @@ func loadProposalDetail(ctx context.Context, db *sql.DB, proposalID string) (mod
 		&detail.Snippet, &detail.BodyText, &detail.ProcessingStatus, &detail.ErrorMessage,
 		&extractedRaw, &diffRaw, &missingRaw,
 		&detail.ApprovedShipmentID, &detail.ApprovedInvoiceID, &detail.ReviewedBy, &detail.ReviewedAt, &detail.RejectionReason,
+		&detail.Summary.ProposalSeq, &detail.Summary.SiblingCount, &srcAttRaw,
+		&detail.SubPayloadJSON, &appliedRulesRaw,
+		&detail.ApprovedEntityType, &detail.ApprovedEntityID,
 	)
+	if strings.TrimSpace(srcAttRaw) != "" {
+		_ = json.Unmarshal([]byte(srcAttRaw), &detail.Summary.SourceAttachmentIDs)
+	}
+	if strings.TrimSpace(appliedRulesRaw) != "" {
+		_ = json.Unmarshal([]byte(appliedRulesRaw), &detail.AppliedVendorRules)
+		detail.Summary.AppliedRuleCount = len(detail.AppliedVendorRules)
+	}
+	detail.Summary.ApprovedEntityType = detail.ApprovedEntityType
+	detail.Summary.ApprovedEntityID = detail.ApprovedEntityID
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.GmailProposalDetail{}, gmailErr("proposal not found", nil)
 	}

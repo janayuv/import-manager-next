@@ -109,6 +109,7 @@ const defaultSettings = {
   writeTimeoutSec: 15,
   livePushEnabled: false,
   requireDeliveryForPush: true,
+  aiFirewallStrictBlock: false,
   expenseVoucherType: 'Expenses Journal',
   expenseCgstLedger: 'CGST Receivable',
   expenseSgstLedger: 'SGST Receivable',

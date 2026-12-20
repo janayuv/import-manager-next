@@ -44,8 +44,16 @@ var readOnlyAllowedMethods = map[string]bool{
 	"main.AppService.ListSchemaMigrations":   true,
 	"main.AppService.ReportActivity":         true,
 
-	// AI Service (local settings/key-hint read only; ListFreeModels/ListProviderModels contact external APIs)
-	"github.com/janayuv/import-manager-next/backend/services/ai.Service.GetSettings": true,
+	// AI Service (local settings/key-hint/usage/vendor-memory read only; ListFreeModels/ListProviderModels contact external APIs)
+	"github.com/janayuv/import-manager-next/backend/services/ai.Service.GetSettings":        true,
+	"github.com/janayuv/import-manager-next/backend/services/ai.Service.GetUsageSummary":    true,
+	"github.com/janayuv/import-manager-next/backend/services/ai.Service.ListVendorProfiles": true,
+	"github.com/janayuv/import-manager-next/backend/services/ai.Service.ListVendorRules":    true,
+
+	// AI Copilot ControlService (read-only history & run cancellation; SendMessage/Rename/Pin/Delete excluded)
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot.ControlService.CancelRun":               true,
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot.ControlService.GetConversationMessages": true,
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot.ControlService.ListConversations":       true,
 
 	// Audit QueryService
 	"github.com/janayuv/import-manager-next/backend/services/audit.QueryService.QueryAuditLogs":        true,
@@ -235,12 +243,14 @@ var readOnlyAllowedMethods = map[string]bool{
 	// Tally ControlService (read-only queries; live Tally HTTP mutations & local DB writes excluded)
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetCachedMasters":            true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetExpenseMappings":          true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetLatestPrePushAudit":       true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetMappings":                 true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.GetSettings":                 true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.IsPushInProgress":            true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListEligibleExpenseInvoices": true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListEligibleShipments":       true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListExpensePushLogs":         true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListMappingSuggestions":      true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListPushLogs":                true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewExpenseVouchers":      true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewShipmentVouchers":     true,

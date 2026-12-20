@@ -1,7 +1,10 @@
 import * as React from 'react';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -37,7 +40,16 @@ import {
   type AIConnectionTestResult,
   type AIFreeModelOption,
   type AISettings,
+  type AITaskRoute,
+  type AIUsageSummary,
 } from '@/services/ai-service';
+
+const TASK_ROUTE_OPTIONS: Array<{ key: string; label: string; hint: string }> = [
+  { key: 'tally_audit', label: 'Tally Audit', hint: 'Pre-push compliance firewall & error doctor' },
+  { key: 'classification', label: 'Classification', hint: 'CSV headers, HSN suggestions, email triage' },
+  { key: 'extraction', label: 'Extraction', hint: 'Invoices, BOEs, expense bills, CBIC tables' },
+  { key: 'copilot', label: 'AI Copilot', hint: 'Tool-calling conversational BI assistant' },
+];
 
 export function OpenRouterAISettingsCard() {
   const { hasPermission } = useAuth();
@@ -54,6 +66,11 @@ export function OpenRouterAISettingsCard() {
   const [dailyLimit, setDailyLimit] = React.useState('45');
   const [enabled, setEnabled] = React.useState(false);
   const [redactSensitive, setRedactSensitive] = React.useState(true);
+  const [localBaseUrl, setLocalBaseUrl] = React.useState('http://localhost:11434/v1');
+  const [copilotDailyTurnLimit, setCopilotDailyTurnLimit] = React.useState('50');
+  const [taskRoutes, setTaskRoutes] = React.useState<Record<string, AITaskRoute | undefined>>({});
+  const [showAdvancedRouting, setShowAdvancedRouting] = React.useState(false);
+  const [usageSummary, setUsageSummary] = React.useState<AIUsageSummary | null>(null);
 
   const [freeModels, setFreeModels] = React.useState<AIFreeModelOption[]>(DEFAULT_FREE_MODEL_PRESETS);
   const [loadingModels, setLoadingModels] = React.useState(false);
@@ -74,6 +91,9 @@ export function OpenRouterAISettingsCard() {
     setFallbackModelsText((loaded.fallbackModels || []).join(', '));
     setDailyLimit(String(loaded.dailyCallLimit || 45));
     setRedactSensitive(loaded.redactSensitiveData);
+    setLocalBaseUrl(loaded.localBaseUrl || 'http://localhost:11434/v1');
+    setCopilotDailyTurnLimit(String(loaded.copilotDailyTurnLimit || 50));
+    setTaskRoutes(loaded.taskRoutes || {});
     setFreeModels(PROVIDER_META[nextProvider].presets);
     setModelsLoadedFromLive(false);
   }, []);
@@ -90,6 +110,20 @@ export function OpenRouterAISettingsCard() {
       .catch(() => {
         // Optional service in isolated unit tests without AI mocks.
       });
+    if (typeof aiService?.getUsageSummary === 'function') {
+      const maybePromise = aiService.getUsageSummary(30);
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        void maybePromise
+          .then((sum) => {
+            if (active && sum) {
+              setUsageSummary(sum);
+            }
+          })
+          .catch(() => {
+            // Optional telemetry summary in partial test mocks.
+          });
+      }
+    }
     return () => {
       active = false;
     };
@@ -108,8 +142,13 @@ export function OpenRouterAISettingsCard() {
     settings.configuredProviders?.[provider] ??
     (provider === savedActiveProvider ? settings.apiKeyHint : '');
   const activeHasKey =
+    provider === 'local' ||
     Boolean(configuredHintForProvider) ||
     (provider === savedActiveProvider && settings.hasApiKey);
+  const localProviderSelected = provider === 'local';
+  const savedHasOptionalKey = Boolean(
+    configuredHintForProvider || (provider === savedActiveProvider && settings.apiKeyHint),
+  );
 
   const handleSelectProvider = (nextId: AIProviderId) => {
     if (nextId === provider) return;
@@ -184,10 +223,23 @@ export function OpenRouterAISettingsCard() {
     setSavingConfig(true);
     try {
       const parsedLimit = Number.parseInt(dailyLimit, 10);
+      const parsedCopilotLimit = Number.parseInt(copilotDailyTurnLimit, 10);
       const fallbacks = fallbackModelsText
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+
+      const cleanRoutes: Record<string, AITaskRoute> = {};
+      for (const [k, v] of Object.entries(taskRoutes)) {
+        const prov = (v?.provider || '').trim();
+        const mod = (v?.model || '').trim();
+        if (prov || mod) {
+          cleanRoutes[k] = {
+            ...(prov ? { provider: prov } : {}),
+            ...(mod ? { model: mod } : {}),
+          };
+        }
+      }
 
       const payload = {
         enabled,
@@ -196,6 +248,11 @@ export function OpenRouterAISettingsCard() {
         fallbackModels: fallbacks,
         dailyCallLimit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 45,
         redactSensitiveData: redactSensitive,
+        ...(localBaseUrl.trim() ? { localBaseUrl: localBaseUrl.trim() } : {}),
+        ...(Number.isFinite(parsedCopilotLimit) && parsedCopilotLimit > 0
+          ? { copilotDailyTurnLimit: parsedCopilotLimit }
+          : {}),
+        ...(Object.keys(cleanRoutes).length > 0 ? { taskRoutes: cleanRoutes } : {}),
       };
       const updated = await aiService.saveSettings(payload);
       applyLoadedSettings(updated);
@@ -368,6 +425,25 @@ export function OpenRouterAISettingsCard() {
           </div>
         </div>
 
+        {/* Local Server URL (only for Local AI / Ollama / LM Studio) */}
+        {localProviderSelected && (
+          <div className="space-y-1.5">
+            <Label htmlFor="ai-local-base-url">Local Server Base URL (OpenAI-compatible)</Label>
+            <Input
+              id="ai-local-base-url"
+              value={localBaseUrl}
+              onChange={(e) => setLocalBaseUrl(e.target.value)}
+              placeholder="http://localhost:11434/v1"
+              disabled={!canManageAI}
+              className="font-mono text-xs"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Ollama default: <code>http://localhost:11434/v1</code> · LM Studio default:{' '}
+              <code>http://localhost:1234/v1</code>
+            </p>
+          </div>
+        )}
+
         {/* API Key Section */}
         <form onSubmit={(e) => void handleSaveKey(e)} className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -375,7 +451,13 @@ export function OpenRouterAISettingsCard() {
               <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
               {meta.keyLabel}
             </Label>
-            {activeHasKey ? (
+            {localProviderSelected ? (
+              <Badge variant="outline" className="font-mono text-xs text-emerald-700 dark:text-emerald-300">
+                {savedHasOptionalKey
+                  ? `Token Saved: ${configuredHintForProvider || settings.apiKeyHint}`
+                  : 'Optional (Keyless Local)'}
+              </Badge>
+            ) : activeHasKey ? (
               <Badge variant="outline" className="font-mono text-xs text-emerald-700 dark:text-emerald-300">
                 Saved: {configuredHintForProvider || 'Configured'}
               </Badge>
@@ -392,7 +474,7 @@ export function OpenRouterAISettingsCard() {
               value={apiKeyInput}
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={
-                activeHasKey
+                activeHasKey && !localProviderSelected
                   ? `Enter new key to replace saved ${meta.shortLabel} key (${meta.placeholder})`
                   : meta.placeholder
               }
@@ -405,7 +487,7 @@ export function OpenRouterAISettingsCard() {
                   {savingKey ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
                   Save Key
                 </Button>
-                {activeHasKey && (
+                {(localProviderSelected ? savedHasOptionalKey : activeHasKey) && (
                   <Button
                     type="button"
                     size="sm"
@@ -555,7 +637,14 @@ export function OpenRouterAISettingsCard() {
                   className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5 text-xs"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{m.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-medium">{m.name}</span>
+                      {m.supportsTools && (
+                        <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                          Tools
+                        </Badge>
+                      )}
+                    </div>
                     <div className="truncate font-mono text-[11px] text-muted-foreground">
                       {m.id}
                       {m.contextLength > 0 ? ` • ${Math.round(m.contextLength / 1000)}k ctx` : ''}
@@ -602,6 +691,140 @@ export function OpenRouterAISettingsCard() {
             className="font-mono text-xs"
           />
         </div>
+
+        {/* Collapsible Task-Based Model Routing & Copilot Budget */}
+        <div className="rounded-lg border border-border/80">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium hover:bg-muted/40"
+            onClick={() => setShowAdvancedRouting((v) => !v)}
+            aria-expanded={showAdvancedRouting}
+          >
+            <span>Task-Based Model Routing &amp; Copilot Budget</span>
+            {showAdvancedRouting ? (
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+          </button>
+          {showAdvancedRouting && (
+            <div className="space-y-3 border-t border-border/70 p-3">
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="ai-copilot-turn-limit" className="text-xs">
+                    Copilot Daily Turn Limit (UTC)
+                  </Label>
+                  <Input
+                    id="ai-copilot-turn-limit"
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={copilotDailyTurnLimit}
+                    onChange={(e) => setCopilotDailyTurnLimit(e.target.value)}
+                    disabled={!canManageAI}
+                    className="h-8 text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Counted per user question, isolated from background Gmail/extraction calls (used:{' '}
+                    {settings.copilotTurnsUsedToday ?? 0}).
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <p className="text-[11px] text-muted-foreground">
+                  Optional overrides per workflow. Leave blank to inherit the active global provider &amp; primary model.
+                </p>
+                {TASK_ROUTE_OPTIONS.map((task) => {
+                  const route = taskRoutes[task.key] || {};
+                  return (
+                    <div
+                      key={task.key}
+                      className="grid gap-2 rounded border bg-muted/20 p-2 md:grid-cols-[160px_160px_1fr] md:items-center"
+                    >
+                      <div>
+                        <div className="text-xs font-medium">{task.label}</div>
+                        <div className="text-[10px] text-muted-foreground">{task.hint}</div>
+                      </div>
+                      <Select
+                        value={route.provider || '__global__'}
+                        onValueChange={(val) =>
+                          setTaskRoutes((prev) => ({
+                            ...prev,
+                            [task.key]: {
+                              ...prev[task.key],
+                              provider: val === '__global__' ? '' : val,
+                            },
+                          }))
+                        }
+                        disabled={!canManageAI}
+                      >
+                        <SelectTrigger className="h-8 text-xs" aria-label={`${task.label} provider`}>
+                          <SelectValue placeholder="Global Default" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__global__">Global Default</SelectItem>
+                          {PROVIDER_ORDER.map((pid) => (
+                            <SelectItem key={pid} value={pid}>
+                              {PROVIDER_META[pid].shortLabel}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        aria-label={`${task.label} model`}
+                        value={route.model || ''}
+                        onChange={(e) =>
+                          setTaskRoutes((prev) => ({
+                            ...prev,
+                            [task.key]: {
+                              ...prev[task.key],
+                              model: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder="Inherit provider default model"
+                        disabled={!canManageAI}
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* AI Usage Telemetry Strip (30-day rolling ledger) */}
+        {usageSummary && (
+          <div className="rounded-lg border border-border/80 bg-muted/20 p-3">
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium">
+              <Activity className="h-3.5 w-3.5 text-primary" />
+              <span>AI Usage Telemetry (Last {usageSummary.days} Days)</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div>
+                <div className="text-[10px] text-muted-foreground">Total Calls</div>
+                <div className="font-mono font-semibold">{usageSummary.totalCalls}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-muted-foreground">Success / Errors</div>
+                <div className="font-mono font-semibold">
+                  {usageSummary.successCalls} / {usageSummary.errorCalls}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-muted-foreground">Tokens (In / Out)</div>
+                <div className="font-mono font-semibold">
+                  {usageSummary.promptTokens} / {usageSummary.completionTokens}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-muted-foreground">Avg Latency</div>
+                <div className="font-mono font-semibold">{usageSummary.avgLatencyMs}ms</div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           {canManageAI ? (

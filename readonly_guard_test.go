@@ -15,6 +15,7 @@ import (
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/app/lifecycle"
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
 	"github.com/janayuv/import-manager-next/backend/services/tally"
@@ -66,6 +67,7 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		application.NewService(rt.Dashboard),
 		application.NewService(rt.Settings),
 		application.NewService(rt.AI),
+		application.NewService(ai_copilot.NewControlService(rt.Copilot)),
 		application.NewService(rt.GmailAgent),
 		application.NewService(rt.Backup),
 		application.NewService(rt.GoogleDrive),
@@ -105,6 +107,12 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		tallyPkgPrefix + "MarkExpenseManualDone":       true,
 		tallyPkgPrefix + "BulkMarkExpenseManualDone":   true,
 		tallyPkgPrefix + "UndoExpenseManualDone":       true,
+		tallyPkgPrefix + "SuggestUnmappedMappings":     true,
+		tallyPkgPrefix + "ApplyMappingSuggestions":     true,
+		tallyPkgPrefix + "RejectMappingSuggestions":    true,
+		tallyPkgPrefix + "RunPrePushAudit":             true,
+		tallyPkgPrefix + "AcknowledgeAuditFinding":     true,
+		tallyPkgPrefix + "DiagnoseLogError":            true,
 	}
 	tallyType := reflect.TypeOf(tally.NewControlService(rt.Tally))
 	if tallyType == nil {

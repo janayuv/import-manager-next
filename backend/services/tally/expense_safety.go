@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/expenses"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
 
@@ -190,6 +191,26 @@ func CheckExpenseMathInputsAndBooksPeriod(
 	loadedCompany *models.TallyLoadedCompany,
 	offlineOnly bool,
 ) (models.TallySafetyCheck, []string, []string) {
+	coState, _ := expenses.StateFromGSTIN(companyGSTIN)
+	return checkExpenseMathInputsAndBooksPeriodWithState(
+		preview, inv, sp, companyGSTIN, coState,
+		chaDateNorm, billVoucherDate, settings, voucherTypes, loadedCompany, offlineOnly,
+	)
+}
+
+func checkExpenseMathInputsAndBooksPeriodWithState(
+	preview *models.TallyVoucherPreview,
+	inv models.ExpenseInvoice,
+	sp models.ServiceProvider,
+	companyGSTIN string,
+	companyState string,
+	chaDateNorm string,
+	billVoucherDate string,
+	settings models.TallySettings,
+	voucherTypes []models.TallyVoucherType,
+	loadedCompany *models.TallyLoadedCompany,
+	offlineOnly bool,
+) (models.TallySafetyCheck, []string, []string) {
 	check := models.TallySafetyCheck{
 		ID:     "math_inputs_and_books_period",
 		Name:   "Math, Inputs & Books Period",
@@ -279,18 +300,28 @@ func CheckExpenseMathInputsAndBooksPeriod(
 		}
 	}
 
-	// Check 2 GST state-code sanity warning (non-blocking) for EXPENSE_BILL
+	// Check 2 GST supply-type sanity warning (non-blocking) for EXPENSE_BILL via expenses.ResolveSupplyType
 	if preview.EntryKind == EntryKindExpenseBill {
+		hasCGSTSGST, hasIGST := expenseInvoiceTaxFlags(inv)
 		spGSTIN := strings.ToUpper(strings.TrimSpace(sp.GSTIN))
 		coGSTIN := strings.ToUpper(strings.TrimSpace(companyGSTIN))
+		codeHint := ""
 		if len(spGSTIN) >= 2 && len(coGSTIN) >= 2 {
-			hasCGSTSGST, hasIGST := expenseInvoiceTaxFlags(inv)
-			sameState := spGSTIN[:2] == coGSTIN[:2]
-			if sameState && hasIGST {
-				addWarn(fmt.Sprintf("GST state sanity check: service provider GSTIN state (%s) matches company GSTIN state (%s), but IGST is booked instead of CGST+SGST", spGSTIN[:2], coGSTIN[:2]))
+			codeHint = fmt.Sprintf(" (provider %s vs company %s)", spGSTIN[:2], coGSTIN[:2])
+		}
+		supplyType := expenses.ResolveSupplyType(companyGSTIN, companyState, sp.GSTIN, sp.State, sp.GSTTreatment)
+		switch supplyType {
+		case "intra":
+			if hasIGST {
+				addWarn(fmt.Sprintf("GST supply mismatch: intra-state supply%s detected, but IGST is booked instead of CGST+SGST", codeHint))
 			}
-			if !sameState && hasCGSTSGST {
-				addWarn(fmt.Sprintf("GST state sanity check: service provider GSTIN state (%s) differs from company GSTIN state (%s), but CGST/SGST is booked instead of IGST", spGSTIN[:2], coGSTIN[:2]))
+		case "inter":
+			if hasCGSTSGST {
+				addWarn(fmt.Sprintf("GST supply mismatch: inter-state supply%s detected, but CGST/SGST is booked instead of IGST", codeHint))
+			}
+		case "exempt", "overseas", "rcm":
+			if hasCGSTSGST || hasIGST {
+				addWarn(fmt.Sprintf("GST supply mismatch: provider gst_treatment is %s (0%% GST expected on vendor bill), but GST tax lines are booked", strings.ToUpper(strings.TrimSpace(sp.GSTTreatment))))
 			}
 		}
 	}

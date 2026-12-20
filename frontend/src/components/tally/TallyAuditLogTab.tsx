@@ -9,8 +9,10 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Stethoscope,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { TallyAIDiagnosisDialog } from '@/components/tally/TallyAIDiagnosisDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -118,6 +120,7 @@ export function TallyAuditLogTab({
   const [resetTarget, setResetTarget] = React.useState<AuditLogEntry | null>(null);
   const [resetReason, setResetReason] = React.useState('');
   const [resetting, setResetting] = React.useState(false);
+  const [diagTarget, setDiagTarget] = React.useState<{ logKind: 'SHIPMENT' | 'EXPENSE'; logId: string } | null>(null);
   const [undoTarget, setUndoTarget] = React.useState<AuditLogEntry | null>(null);
   const [undoReason, setUndoReason] = React.useState('');
   const [undoing, setUndoing] = React.useState(false);
@@ -498,6 +501,24 @@ export function TallyAuditLogTab({
                             <Code2 className="h-3.5 w-3.5" />
                             View XML
                           </Button>
+                          {(log.status === 'FAILED' || log.status === 'INCIDENT' || log.status === 'UNKNOWN') &&
+                            typeof tallyService?.diagnoseLogError === 'function' && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  setDiagTarget({
+                                    logKind: entry.scope === 'expense' ? 'EXPENSE' : 'SHIPMENT',
+                                    logId: log.id,
+                                  })
+                                }
+                                className="h-7 gap-1 px-2 text-xs"
+                              >
+                                <Stethoscope className="h-3.5 w-3.5 text-primary" />
+                                Diagnose
+                              </Button>
+                            )}
                           {canVerify && (
                             <Button
                               type="button"
@@ -737,6 +758,15 @@ export function TallyAuditLogTab({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <TallyAIDiagnosisDialog
+        open={Boolean(diagTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDiagTarget(null);
+        }}
+        logKind={diagTarget?.logKind ?? 'SHIPMENT'}
+        logId={diagTarget?.logId ?? ''}
+      />
     </Card>
   );
 }

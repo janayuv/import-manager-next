@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { TallyAIFirewallPanel } from '@/components/tally/TallyAIFirewallPanel';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -1158,6 +1159,15 @@ export function TallyVoucherPreviewDialog({
             </div>
           )}
         </div>
+
+        <TallyAIFirewallPanel
+          targetKind="SHIPMENT_VOUCHER"
+          targetId={shipmentId || ''}
+          entryKind={kind}
+          sourceHash={preview.sourceHash || ''}
+          canPushPerm={canPushPerm}
+          onChanged={() => void handleRunSafetyCheck()}
+        />
       </div>
     );
   };

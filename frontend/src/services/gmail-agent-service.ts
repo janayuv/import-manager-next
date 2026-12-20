@@ -3,6 +3,8 @@ import { wrapServiceBindings } from '@/lib/rpc';
 import type {
   ApproveGmailInvoiceLineInput,
   ApproveGmailProposalInput,
+  ApproveGmailSubProposalInput,
+  ApproveGmailSubProposalResult,
   GmailAgentConfig,
   GmailAttachmentPayload,
   GmailDiffField,
@@ -27,6 +29,8 @@ import type {
 export type {
   ApproveGmailInvoiceLineInput,
   ApproveGmailProposalInput,
+  ApproveGmailSubProposalInput,
+  ApproveGmailSubProposalResult,
   GmailAgentConfig,
   GmailAttachmentPayload,
   GmailDiffField,
@@ -95,6 +99,9 @@ export const gmailAgentService = {
     GmailAgentBindings.ReAnalyzeProposalWithInstruction(proposalId, instruction),
   approveProposal: (input: ApproveGmailProposalInput): Promise<GmailProposalDetail> =>
     GmailAgentBindings.ApproveProposal(input),
+  approveSubProposal: (
+    input: ApproveGmailSubProposalInput,
+  ): Promise<ApproveGmailSubProposalResult> => GmailAgentBindings.ApproveSubProposal(input),
   rejectProposal: (proposalId: string, reason: string): Promise<GmailProposalDetail> =>
     GmailAgentBindings.RejectProposal(proposalId, reason),
   ignoreProposal: (proposalId: string): Promise<GmailProposalDetail> =>

@@ -1764,6 +1764,7 @@ type expenseSafetyContext struct {
 	billwiseMap     map[string]bool
 	cachedVTypes    []models.TallyVoucherType
 	companyGSTIN    string
+	companyState    string
 	chaDateValid    bool
 	chaDateNorm     string
 	hasLocalCHARef  bool
@@ -1834,8 +1835,8 @@ func (s *Service) evaluateExpenseSafety(
 	chaRef := buildCHARefFallback(ctxData.inv)
 
 	if offlineOnly {
-		chk2, blk2, warn2 := CheckExpenseMathInputsAndBooksPeriod(
-			previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN,
+		chk2, blk2, warn2 := checkExpenseMathInputsAndBooksPeriodWithState(
+			previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN, ctxData.companyState,
 			ctxData.chaDateNorm, effectiveBillDate, ctxData.settings, ctxData.cachedVTypes, nil, true,
 		)
 		if previewErr != nil && len(blk2) == 0 {
@@ -1845,17 +1846,23 @@ func (s *Service) evaluateExpenseSafety(
 			chk2.Message = previewErr.Error()
 		}
 
+		detChk6 := runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+		chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindExpenseVoucher, ctxData.inv.ID, kind, ctxData.settings, previewPtr, detChk6)
+
 		report.Checks = []models.TallySafetyCheck{
 			chk1,
 			chk2,
 			{ID: "loaded_company_guid", Name: "Loaded Tally Company Match", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
 			{ID: "live_masters_and_billwise", Name: "Live Masters & Bill-wise Check", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
 			{ID: "live_duplicate_check", Name: "Live Tally Duplicate Check", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
+			chk6,
 		}
 		report.BlockingReasons = append(report.BlockingReasons, blk1...)
 		report.BlockingReasons = append(report.BlockingReasons, blk2...)
+		report.BlockingReasons = append(report.BlockingReasons, blk6...)
 		report.Warnings = append(report.Warnings, warn1...)
 		report.Warnings = append(report.Warnings, warn2...)
+		report.Warnings = append(report.Warnings, warn6...)
 		report.Warnings = append(report.Warnings, "Books period not verified (offline XML export)")
 		report.CanExportXML = len(report.BlockingReasons) == 0 && previewPtr != nil
 		report.CanPush = false
@@ -1974,8 +1981,8 @@ func (s *Service) evaluateExpenseSafety(
 	if len(liveVTypes) > 0 {
 		vTypesForCheck2 = liveVTypes
 	}
-	chk2, blk2, warn2 := CheckExpenseMathInputsAndBooksPeriod(
-		previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN,
+	chk2, blk2, warn2 := checkExpenseMathInputsAndBooksPeriodWithState(
+		previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN, ctxData.companyState,
 		ctxData.chaDateNorm, effectiveBillDate, ctxData.settings, vTypesForCheck2, matchedCo, false,
 	)
 	if previewErr != nil && len(blk2) == 0 {
@@ -1990,8 +1997,8 @@ func (s *Service) evaluateExpenseSafety(
 		db, ctxData.inv, ctxData.chaDateValid, kind, previewPtr, req.ExpectedSourceHash, true,
 	)
 	_ = offlineChk1LogID
-	_, offlineBlk2, _ := CheckExpenseMathInputsAndBooksPeriod(
-		previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN,
+	_, offlineBlk2, _ := checkExpenseMathInputsAndBooksPeriodWithState(
+		previewPtr, ctxData.inv, ctxData.sp, ctxData.companyGSTIN, ctxData.companyState,
 		ctxData.chaDateNorm, firstNonEmpty(offlineBillDate, req.BillVoucherDate), ctxData.settings, ctxData.cachedVTypes, nil, true,
 	)
 	report.CanExportXML = len(offlineBlk1) == 0 && len(offlineBlk2) == 0 && previewPtr != nil
@@ -2000,7 +2007,10 @@ func (s *Service) evaluateExpenseSafety(
 		report.BooksPeriodVerified = true
 	}
 
-	report.Checks = []models.TallySafetyCheck{chk1, chk2, chk3, chk4, chk5}
+	detChk6 := runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+	chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindExpenseVoucher, ctxData.inv.ID, kind, ctxData.settings, previewPtr, detChk6)
+
+	report.Checks = []models.TallySafetyCheck{chk1, chk2, chk3, chk4, chk5, chk6}
 	if !ctxData.settings.LivePushEnabled {
 		gateMsg := "Live Tally push is disabled (Phase 1a mode) — Administrator must enable Live Push in Tally Name Mapping"
 		report.Checks = append(report.Checks, models.TallySafetyCheck{
@@ -2013,10 +2023,10 @@ func (s *Service) evaluateExpenseSafety(
 		report.BlockingReasons = append(report.BlockingReasons, gateMsg)
 	}
 
-	for _, b := range [][]string{blk1, blk2, blk3, blk4, blk5} {
+	for _, b := range [][]string{blk1, blk2, blk3, blk4, blk5, blk6} {
 		report.BlockingReasons = append(report.BlockingReasons, b...)
 	}
-	for _, w := range [][]string{warn1, warn2, warn3, warn4, warn5} {
+	for _, w := range [][]string{warn1, warn2, warn3, warn4, warn5, warn6} {
 		report.Warnings = append(report.Warnings, w...)
 	}
 	report.CanPush = ctxData.settings.LivePushEnabled && len(report.BlockingReasons) == 0 && previewPtr != nil && matchedCo != nil
@@ -2089,6 +2099,7 @@ func loadExpenseSafetyContext(db *sql.DB, compID, expenseInvoiceID string) (expe
 
 	hasLocalCHARef, hasLocalCHATDS := queryLocalCHARefLogs(db, rec.Invoice, chaDateNorm)
 
+	coGSTIN, coState := loadActiveCompanyTaxIdentity(db, compID)
 	return expenseSafetyContext{
 		inv:             rec.Invoice,
 		sh:              rec.Shipment,
@@ -2103,7 +2114,8 @@ func loadExpenseSafetyContext(db *sql.DB, compID, expenseInvoiceID string) (expe
 		chaMapping:      spMap[rec.Invoice.ClearingAgentID],
 		billwiseMap:     loadLedgerBillwiseMap(db),
 		cachedVTypes:    func() []models.TallyVoucherType { vt, _ := loadCachedVoucherTypes(db); return vt }(),
-		companyGSTIN:    loadActiveCompanyGSTIN(db, compID),
+		companyGSTIN:    coGSTIN,
+		companyState:    coState,
 		chaDateValid:    chaDateValid,
 		chaDateNorm:     chaDateNorm,
 		hasLocalCHARef:  hasLocalCHARef,
@@ -2192,29 +2204,29 @@ func queryLocalCHARefLogs(db *sql.DB, inv models.ExpenseInvoice, chaDateNorm str
 	return true, tdsCnt > 0
 }
 
-func loadActiveCompanyGSTIN(db *sql.DB, compID string) string {
-	var gstin string
+func loadActiveCompanyTaxIdentity(db *sql.DB, compID string) (string, string) {
+	var gstin, state string
 	err := db.QueryRow(`
-		SELECT COALESCE(gstin, '')
+		SELECT COALESCE(gstin, ''), COALESCE(state, '')
 		FROM company_profile
 		WHERE id = ? OR ? = ''
 		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, created_at DESC
 		LIMIT 1`, compID, compID, compID,
-	).Scan(&gstin)
+	).Scan(&gstin, &state)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(compID) != "" {
-		_ = db.QueryRow(`SELECT COALESCE(gstin, '') FROM company_profile ORDER BY created_at DESC LIMIT 1`).Scan(&gstin)
+		_ = db.QueryRow(`SELECT COALESCE(gstin, ''), COALESCE(state, '') FROM company_profile ORDER BY created_at DESC LIMIT 1`).Scan(&gstin, &state)
 	}
-	return strings.TrimSpace(gstin)
+	return strings.TrimSpace(gstin), strings.TrimSpace(state)
 }
 
 func loadServiceProviderByID(db *sql.DB, id string) (models.ServiceProvider, error) {
 	var sp models.ServiceProvider
 	err := db.QueryRow(`
-		SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(contact_person,''),
-		       COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
+		SELECT id, name, COALESCE(gstin,''), COALESCE(state,''), COALESCE(gst_treatment,'AUTO'),
+		       COALESCE(contact_person,''), COALESCE(contact_email,''), COALESCE(contact_phone,''), COALESCE(created_at,'')
 		FROM service_providers
 		WHERE id = ? AND deleted_at IS NULL`, strings.TrimSpace(id),
-	).Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt)
+	).Scan(&sp.ID, &sp.Name, &sp.GSTIN, &sp.State, &sp.GSTTreatment, &sp.ContactPerson, &sp.ContactEmail, &sp.ContactPhone, &sp.CreatedAt)
 	return sp, err
 }
 

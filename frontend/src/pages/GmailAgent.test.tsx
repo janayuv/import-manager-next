@@ -187,6 +187,7 @@ describe('GmailAgentBridge & Navigation', () => {
       approvedCount: 0,
       rejectedCount: 0,
       ignoredCount: 0,
+      obsoleteCount: 0,
     });
     vi.mocked(extractTextFromPdf).mockResolvedValue('');
     vi.mocked(renderPdfPagesToDataUrls).mockResolvedValue([]);
@@ -410,6 +411,7 @@ describe('GmailAgentBridge & Navigation', () => {
         approvedCount: 0,
         rejectedCount: 0,
         ignoredCount: 0,
+        obsoleteCount: 0,
       })
       .mockResolvedValueOnce({
         pendingReview: 4,
@@ -419,6 +421,7 @@ describe('GmailAgentBridge & Navigation', () => {
         approvedCount: 0,
         rejectedCount: 0,
         ignoredCount: 0,
+        obsoleteCount: 0,
       });
 
     render(
@@ -664,6 +667,9 @@ function makeSummary(overrides: Partial<GmailProposalSummary> = {}): GmailPropos
     proposalAction: 'CREATE_SHIPMENT',
     docCategory: 'COMMERCIAL_INVOICE',
     approvalStatus: 'PENDING_REVIEW',
+    proposalSeq: 1,
+    siblingCount: 1,
+    appliedRuleCount: 0,
     matchedShipmentId: '',
     matchReason: '',
     resolvedSupplierId: 'SUP-001',
@@ -848,6 +854,7 @@ describe('GmailAgentPage Verify & Approve UI & Settings Drawer', () => {
       approvedCount: 0,
       rejectedCount: 0,
       ignoredCount: 0,
+      obsoleteCount: 0,
     });
     vi.mocked(gmailAgentService.listProposals).mockResolvedValue([]);
     vi.mocked(gmailAgentService.getProposalDetail).mockResolvedValue(makeDetail());

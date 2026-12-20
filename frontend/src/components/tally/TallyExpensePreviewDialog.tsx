@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { TallyAIFirewallPanel } from '@/components/tally/TallyAIFirewallPanel';
 import { TallyExpenseVoucherEditor } from '@/components/tally/TallyExpenseVoucherEditor';
 import {
   downloadXmlText,
@@ -1034,6 +1035,16 @@ export function TallyExpensePreviewDialog({
           onResetToDefault={handleResetToDefault}
           onRunSafetyCheck={() => void handleRunSafetyCheck()}
         />
+        {preview && (
+          <TallyAIFirewallPanel
+            targetKind="EXPENSE_VOUCHER"
+            targetId={expenseInvoiceId || ''}
+            entryKind={kind}
+            sourceHash={preview.sourceHash || ''}
+            canPushPerm={canPushPerm}
+            onChanged={() => void handleRunSafetyCheck()}
+          />
+        )}
       </div>
     );
   };

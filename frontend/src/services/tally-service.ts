@@ -1,6 +1,10 @@
 import * as RawTallyBindings from '../../bindings/github.com/janayuv/import-manager-next/backend/services/tally/controlservice.js';
 import { wrapServiceBindings } from '@/lib/rpc';
 import type {
+  TallyAIAuditFinding,
+  TallyAIAuditReport,
+  TallyAIDiagnosisResult,
+  TallyAIMappingSuggestion,
   TallyCachedMasters,
   TallyCategoryMapping,
   TallyCategoryMappingInput,
@@ -53,6 +57,10 @@ import type {
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
+  TallyAIAuditFinding,
+  TallyAIAuditReport,
+  TallyAIDiagnosisResult,
+  TallyAIMappingSuggestion,
   TallyCachedMasters,
   TallyCategoryMapping,
   TallyCategoryMappingInput,
@@ -228,5 +236,43 @@ export const tallyService = {
     expenseInvoiceIds: string[] | null = null,
   ): Promise<TallyExpenseScanMatch[]> {
     return TallyBindings.ScanTallyExpenseMatches(expenseInvoiceIds as string[]).then((r) => r ?? []);
+  },
+
+  // AI Autopilot (Auto-Mapping, Check 6 Compliance Firewall, Incident Doctor)
+  suggestUnmappedMappings(mappingKind = 'ALL'): Promise<TallyAIMappingSuggestion[]> {
+    return TallyBindings.SuggestUnmappedMappings(mappingKind).then((r) => r ?? []);
+  },
+  listMappingSuggestions(status = 'PENDING'): Promise<TallyAIMappingSuggestion[]> {
+    return TallyBindings.ListMappingSuggestions(status).then((r) => r ?? []);
+  },
+  applyMappingSuggestions(ids: string[]): Promise<number> {
+    return TallyBindings.ApplyMappingSuggestions(ids);
+  },
+  rejectMappingSuggestions(ids: string[]): Promise<number> {
+    return TallyBindings.RejectMappingSuggestions(ids);
+  },
+  runPrePushAudit(
+    targetKind: 'SHIPMENT_VOUCHER' | 'EXPENSE_VOUCHER',
+    targetId: string,
+    entryKind: string,
+  ): Promise<TallyAIAuditReport> {
+    return TallyBindings.RunPrePushAudit(targetKind, targetId, entryKind);
+  },
+  getLatestPrePushAudit(
+    targetKind: 'SHIPMENT_VOUCHER' | 'EXPENSE_VOUCHER',
+    targetId: string,
+    entryKind: string,
+    sourceHash: string,
+  ): Promise<TallyAIAuditReport | null> {
+    return TallyBindings.GetLatestPrePushAudit(targetKind, targetId, entryKind, sourceHash);
+  },
+  acknowledgeAuditFinding(findingId: string, reason: string): Promise<TallyAIAuditFinding> {
+    return TallyBindings.AcknowledgeAuditFinding(findingId, reason);
+  },
+  diagnoseLogError(
+    logKind: 'SHIPMENT' | 'EXPENSE',
+    logId: string,
+  ): Promise<TallyAIDiagnosisResult> {
+    return TallyBindings.DiagnoseLogError(logKind, logId);
   },
 };
