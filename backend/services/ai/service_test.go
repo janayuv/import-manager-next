@@ -1178,3 +1178,47 @@ func TestExtractLogisticsEmail_ProviderOverrideAndIsolation(t *testing.T) {
 		t.Fatalf("expected missing Anthropic API key error, got %v", err)
 	}
 }
+
+func TestGenerateExecutiveBriefingRepairsRawNewlines(t *testing.T) {
+	rt := setupAIEnv(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Intentionally embed literal unescaped newlines and a trailing comma inside the LLM content string.
+		llmText := "```json\n{\n  \"title\": \"Executive Daily Digest\",\n  \"summary\": \"27 BOEs pending.\n220 expense bills queued.\",\n  \"bullets\": [\n    \"Expenses pending Tally: 220\nTotal: 2.04 Cr\",\n    \"BOE done, no delivery: 19\",\n  ],\n  \"focusAction\": \"Push pending BOE vouchers first.\"\n}\n```"
+		resp := map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": llmText}},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	rt.AI.ProviderBaseURLs = map[string]string{ai.ProviderOpenRouter: srv.URL}
+	if _, err := rt.AI.SaveProviderAPIKey("openrouter", "sk-or-brief-test123"); err != nil {
+		t.Fatalf("SaveProviderAPIKey: %v", err)
+	}
+	if _, err := rt.AI.SaveSettings(models.SaveAISettingsInput{
+		Enabled:      true,
+		Provider:     "openrouter",
+		PrimaryModel: "openrouter/free",
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	brief, err := rt.AI.GenerateExecutiveBriefing(`{"kpis":{"totalShipments":40}}`)
+	if err != nil {
+		t.Fatalf("expected GenerateExecutiveBriefing to succeed despite raw newlines, got %v", err)
+	}
+	if brief.Title != "Executive Daily Digest" {
+		t.Fatalf("unexpected title: %+v", brief)
+	}
+	if !strings.Contains(brief.Summary, "27 BOEs pending.") || !strings.Contains(brief.Summary, "220 expense bills queued.") {
+		t.Fatalf("unexpected summary: %q", brief.Summary)
+	}
+	if len(brief.Bullets) != 2 {
+		t.Fatalf("expected 2 bullets, got %+v", brief.Bullets)
+	}
+}

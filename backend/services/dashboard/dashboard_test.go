@@ -67,6 +67,15 @@ func TestRealDashboardKPIsFYFilteringCacheAndSettings(t *testing.T) {
 		ShipmentID: sh26.ID, Finalize: true, LineTotalDecimals: 2, InvoiceTotalDecimals: 2,
 		Lines: []models.InvoiceLineInput{{ItemID: item.ID, Quantity: 2, UnitPrice: 100, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18}},
 	})
+	// While sh26 is still in-transit with ETA in the past, it counts as overdue ETA.
+	ov26PreBOE, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "2026-27", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview 2026-27 pre-BOE failed: %v", err)
+	}
+	if ov26PreBOE.KPIs.TotalShipments != 1 || ov26PreBOE.KPIs.PendingShipments != 1 || ov26PreBOE.KPIs.OverdueETACount != 1 {
+		t.Fatalf("unexpected pre-BOE FY 2026-27 shipment counts: %+v", ov26PreBOE.KPIs)
+	}
+
 	ctx26, _ := rt.BOEEntry.LoadShipmentContext(sh26.ID)
 	ctx26.Params.ExchangeRate = 90
 	_, _ = rt.BOEEntry.SaveCalculation(ctx26.Params)
@@ -87,7 +96,8 @@ func TestRealDashboardKPIsFYFilteringCacheAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOverview 2026-27 failed: %v", err)
 	}
-	if ov26.KPIs.TotalShipments != 1 || ov26.KPIs.PendingShipments != 1 || ov26.KPIs.OverdueETACount != 1 {
+	// After SaveCalculation transitions sh26 to customs-clearance, it is no longer counted as overdue pre-arrival ETA.
+	if ov26.KPIs.TotalShipments != 1 || ov26.KPIs.PendingShipments != 1 || ov26.KPIs.OverdueETACount != 0 {
 		t.Fatalf("unexpected FY 2026-27 shipment counts: %+v", ov26.KPIs)
 	}
 	if math.Abs(ov26.KPIs.TotalImportValueINR-18000.0) > 0.01 || math.Abs(ov26.KPIs.TotalBasicExpensesINR-5000.0) > 0.01 {
@@ -445,5 +455,62 @@ func TestDashboardDynamicInsuranceReminderDays(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected INSURANCE_POLICY_OVERDUE alert")
+	}
+}
+
+func TestDashboardExcludesPostArrivalStatusesFromArrivingAndOverdueETA(t *testing.T) {
+	rt := setupDashEnv(t)
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{SupplierName: "Post Arrival Sup", Country: "Korea", IsActive: true})
+	if err != nil {
+		t.Fatalf("create supplier failed: %v", err)
+	}
+	pastETA := time.Now().AddDate(0, 0, -15).Format("2006-01-02")
+	invDate := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+
+	for _, tc := range []models.ShipmentInput{
+		{
+			SupplierID: sup.ID, InvoiceNumber: "INV-PA-RDY", InvoiceDate: invDate,
+			GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+			ETA: pastETA, Status: "ready-dly",
+		},
+		{
+			SupplierID: sup.ID, InvoiceNumber: "INV-PA-CLR", InvoiceDate: invDate,
+			GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+			ETA: pastETA, Status: "customs-clearance",
+		},
+		{
+			SupplierID: sup.ID, InvoiceNumber: "INV-PA-DIS", InvoiceDate: invDate,
+			GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+			ETA: pastETA, Status: "in-transit", VesselDischargeDate: time.Now().AddDate(0, 0, -10).Format("2006-01-02"),
+		},
+		{
+			SupplierID: sup.ID, InvoiceNumber: "INV-PA-DEL", InvoiceDate: invDate,
+			GoodsCategory: "Parts", InvoiceValue: 100, InvoiceCurrency: "USD", Incoterm: "CIF",
+			ETA: pastETA, Status: "in-transit", DateOfDelivery: time.Now().AddDate(0, 0, -5).Format("2006-01-02"),
+		},
+	} {
+		if _, err := rt.Shipments.Create(tc); err != nil {
+			t.Fatalf("create shipment %s failed: %v", tc.InvoiceNumber, err)
+		}
+	}
+
+	overview, err := rt.Dashboard.GetOverview(models.DashboardFilter{FinancialYear: "all", ForceRefresh: true})
+	if err != nil {
+		t.Fatalf("GetOverview failed: %v", err)
+	}
+	if overview.KPIs.OverdueETACount != 0 {
+		t.Fatalf("expected OverdueETACount == 0 for post-arrival shipments, got %d", overview.KPIs.OverdueETACount)
+	}
+
+	queues, err := rt.Dashboard.GetActionQueues()
+	if err != nil {
+		t.Fatalf("GetActionQueues failed: %v", err)
+	}
+	if len(queues.ArrivingThisWeek) != 0 {
+		t.Fatalf("expected 0 arriving shipments for post-arrival statuses/dates, got %+v", queues.ArrivingThisWeek)
+	}
+	if queues.OverdueETACount != 0 {
+		t.Fatalf("expected queues.OverdueETACount == 0, got %d", queues.OverdueETACount)
 	}
 }

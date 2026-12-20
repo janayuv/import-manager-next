@@ -187,6 +187,9 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 	shipRows, err := s.db.Query(`
 		SELECT s.id, s.supplier_id, COALESCE(sup.supplier_name,''), COALESCE(s.invoice_date,''),
 		       LOWER(COALESCE(s.status,'docs-rcvd')), COALESCE(s.eta,''),
+		       COALESCE(NULLIF(TRIM(s.factory_delivery_date),''), NULLIF(TRIM(s.date_of_delivery),''), ''),
+		       COALESCE(TRIM(s.vessel_discharge_date),''),
+		       COALESCE(TRIM(s.customs_ooc_date),''),
 		       EXISTS(SELECT 1 FROM boe_calculations bc WHERE bc.shipment_id = s.id AND bc.deleted_at IS NULL),
 		       EXISTS(SELECT 1 FROM expense_invoices ei WHERE ei.shipment_id = s.id AND ei.deleted_at IS NULL)
 		FROM shipments s
@@ -205,9 +208,9 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 	shipMonth := make(map[string]string)
 
 	for shipRows.Next() {
-		var sid, supID, supName, invDate, st, eta string
+		var sid, supID, supName, invDate, st, eta, deliveryDate, dischargeDate, oocDate string
 		var hasBOE, hasExp bool
-		if err := shipRows.Scan(&sid, &supID, &supName, &invDate, &st, &eta, &hasBOE, &hasExp); err != nil {
+		if err := shipRows.Scan(&sid, &supID, &supName, &invDate, &st, &eta, &deliveryDate, &dischargeDate, &oocDate, &hasBOE, &hasExp); err != nil {
 			return models.DashboardOverview{}, err
 		}
 		kpis.TotalShipments++
@@ -215,7 +218,7 @@ func (s *Service) computeLive(fy, startDate, endDate string) (models.DashboardOv
 			kpis.CompletedShipments++
 		} else {
 			kpis.PendingShipments++
-			if eta != "" && eta < today && st != "in-warehouse" && st != "partially-delivered" {
+			if isPreArrivalStatus(st) && deliveryDate == "" && dischargeDate == "" && oocDate == "" && eta != "" && eta < today {
 				kpis.OverdueETACount++
 			}
 		}
@@ -583,6 +586,15 @@ func isTerminalStatus(st string) bool {
 	}
 }
 
+func isPreArrivalStatus(st string) bool {
+	switch st {
+	case "docs-rcvd", "docu-received", "in-transit":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildAlerts(kpis models.DashboardKPIs) []models.DashboardAlertItem {
 	alerts := make([]models.DashboardAlertItem, 0)
 	if kpis.OverdueETACount > 0 {
@@ -659,7 +671,11 @@ func (s *Service) GetActionQueues() (models.DashboardActionQueues, error) {
 		FROM shipments s
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
 		WHERE s.deleted_at IS NULL
-		  AND LOWER(COALESCE(s.status,'docs-rcvd')) NOT IN ('delivered','completed','finalized','closed','cancelled','in-warehouse','partially-delivered')
+		  AND LOWER(COALESCE(s.status,'docs-rcvd')) IN ('docs-rcvd','docu-received','in-transit')
+		  AND TRIM(COALESCE(s.date_of_delivery,'')) = ''
+		  AND TRIM(COALESCE(s.factory_delivery_date,'')) = ''
+		  AND TRIM(COALESCE(s.vessel_discharge_date,'')) = ''
+		  AND TRIM(COALESCE(s.customs_ooc_date,'')) = ''
 		  AND TRIM(COALESCE(s.eta,'')) != ''
 		  AND substr(TRIM(s.eta), 1, 10) <= ?
 		ORDER BY substr(TRIM(s.eta), 1, 10) ASC, s.id ASC`,

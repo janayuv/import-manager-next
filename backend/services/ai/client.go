@@ -1069,36 +1069,146 @@ func fetchProviderModels(
 	return out, nil
 }
 
-// extractJSONPayload strips optional markdown code fences and extracts the first JSON object or array.
+// extractJSONPayload strips optional markdown code fences, isolates the first balanced JSON object
+// or array, and repairs common LLM formatting quirks (raw control chars in strings, trailing commas).
 func extractJSONPayload(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "```") {
-		lines := strings.Split(trimmed, "\n")
-		if len(lines) >= 3 {
-			lines = lines[1:]
-			if strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "```") {
-				lines = lines[:len(lines)-1]
+
+	// Prefer content inside a markdown code fence even when preceded by prose.
+	if fenceStart := strings.Index(trimmed, "```"); fenceStart >= 0 {
+		afterFence := trimmed[fenceStart+3:]
+		if nl := strings.IndexByte(afterFence, '\n'); nl >= 0 {
+			inner := afterFence[nl+1:]
+			if fenceEnd := strings.Index(inner, "```"); fenceEnd >= 0 {
+				candidate := strings.TrimSpace(inner[:fenceEnd])
+				if strings.ContainsAny(candidate, "{[") {
+					trimmed = candidate
+				}
 			}
-			trimmed = strings.TrimSpace(strings.Join(lines, "\n"))
 		}
 	}
+
 	startObj := strings.IndexByte(trimmed, '{')
 	startArr := strings.IndexByte(trimmed, '[')
 	start := -1
-	endChar := byte('}')
+	openChar := byte('{')
+	closeChar := byte('}')
 	if startObj >= 0 && (startArr < 0 || startObj < startArr) {
 		start = startObj
-		endChar = '}'
+		openChar = '{'
+		closeChar = '}'
 	} else if startArr >= 0 {
 		start = startArr
-		endChar = ']'
+		openChar = '['
+		closeChar = ']'
 	}
 	if start < 0 {
 		return trimmed
 	}
-	end := strings.LastIndexByte(trimmed, endChar)
-	if end <= start {
-		return trimmed[start:]
+
+	// Scan for the matching closing delimiter while respecting JSON strings and escapes.
+	end := -1
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			continue
+		}
+		if c == openChar {
+			depth++
+		} else if c == closeChar {
+			depth--
+			if depth == 0 {
+				end = i
+				break
+			}
+		}
 	}
-	return trimmed[start : end+1]
+
+	var extracted string
+	if end >= start {
+		extracted = trimmed[start : end+1]
+	} else {
+		fallbackEnd := strings.LastIndexByte(trimmed, closeChar)
+		if fallbackEnd <= start {
+			extracted = trimmed[start:]
+		} else {
+			extracted = trimmed[start : fallbackEnd+1]
+		}
+	}
+
+	return sanitizeJSONPayload(extracted)
+}
+
+// sanitizeJSONPayload escapes raw control bytes inside JSON string literals and removes
+// trailing commas before '}' or ']' outside strings while leaving valid RFC 8259 JSON unchanged.
+func sanitizeJSONPayload(in string) string {
+	var b strings.Builder
+	b.Grow(len(in))
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(in); i++ {
+		c := in[i]
+		if inString {
+			if escaped {
+				b.WriteByte(c)
+				escaped = false
+				continue
+			}
+			switch {
+			case c == '\\':
+				b.WriteByte(c)
+				escaped = true
+			case c == '"':
+				b.WriteByte(c)
+				inString = false
+			case c == '\n':
+				b.WriteString(`\n`)
+			case c == '\r':
+				b.WriteString(`\r`)
+			case c == '\t':
+				b.WriteString(`\t`)
+			case c < 0x20:
+				fmt.Fprintf(&b, `\u%04x`, c)
+			default:
+				b.WriteByte(c)
+			}
+			continue
+		}
+
+		if c == '"' {
+			inString = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(in) && (in[j] == ' ' || in[j] == '\t' || in[j] == '\n' || in[j] == '\r') {
+				j++
+			}
+			if j < len(in) && (in[j] == '}' || in[j] == ']') {
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

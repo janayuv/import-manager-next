@@ -1572,7 +1572,7 @@ func (s *Service) generateInsightBrief(
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
 	defer cancel()
 
-	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "insight_brief", cfg, apiKey, systemPrompt, trimmed, 1024)
+	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "insight_brief", cfg, apiKey, systemPrompt, trimmed, 2048)
 	if err != nil {
 		return models.AIInsightBriefResult{}, err
 	}
@@ -1617,7 +1617,8 @@ func (s *Service) GenerateExecutiveBriefing(metricsJSON string) (models.AIInsigh
 	systemPrompt := "You are an operations analyst for Import Manager ERP. " +
 		"Summarize the provided pre-computed import KPIs and alerts into strict JSON: " +
 		"{\"title\":string,\"summary\":string,\"bullets\":[string],\"focusAction\":string}. " +
-		"Include 3-5 concise bullets citing exact figures from the input only. Never invent numbers."
+		"Include 3-5 concise bullets citing exact figures from the input only. Never invent numbers. " +
+		"Return a single valid RFC 8259 JSON object only, with no markdown code fences and no raw newlines inside string values."
 	return s.generateInsightBrief(
 		"AI_DASHBOARD_BRIEFING",
 		"dashboard",
