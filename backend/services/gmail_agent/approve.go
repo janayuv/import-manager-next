@@ -26,6 +26,7 @@ var allowedApprovalStatuses = map[string]bool{
 	approvalApproved:        true,
 	approvalRejected:        true,
 	approvalIgnored:         true,
+	approvalObsolete:        true,
 }
 
 var allowedShipmentStatuses = map[string]string{
@@ -79,6 +80,12 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 		       COALESCE(shp.invoice_number, ''), COALESCE(shp.bl_awb_number, ''),
 		       p.extracted_json, p.diff_json, p.missing_masters_json,
 		       (SELECT COUNT(*) FROM gmail_agent_attachments a WHERE a.email_id = p.email_id) AS attachment_count,
+		       p.proposal_seq,
+		       (SELECT COUNT(*) FROM gmail_agent_proposals ps WHERE ps.email_id = p.email_id AND ps.approval_status <> 'OBSOLETE') AS sibling_count,
+		       COALESCE(p.source_attachment_ids_json, '[]'),
+		       COALESCE(p.approved_entity_type, ''),
+		       COALESCE(p.approved_entity_id, ''),
+		       COALESCE(p.applied_vendor_rules_json, '[]'),
 		       p.model_used, p.created_at, p.updated_at
 		FROM gmail_agent_proposals p
 		INNER JOIN gmail_agent_emails e ON e.id = p.email_id
@@ -108,6 +115,8 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 			extractedRaw       string
 			diffRaw            string
 			missingRaw         string
+			srcAttRaw          string
+			appliedRulesRaw    string
 		)
 		if scanErr := rows.Scan(
 			&item.ID, &item.EmailID, &item.GmailMessageID, &item.Subject, &item.FromHeader, &item.ForwardedFrom, &item.ReceivedAt,
@@ -117,9 +126,20 @@ func (s *Service) ListProposals(statusFilter string) ([]models.GmailProposalSumm
 			&approvedInv, &approvedBL,
 			&extractedRaw, &diffRaw, &missingRaw,
 			&item.AttachmentCount,
+			&item.ProposalSeq, &item.SiblingCount, &srcAttRaw,
+			&item.ApprovedEntityType, &item.ApprovedEntityID, &appliedRulesRaw,
 			&item.ModelUsed, &item.CreatedAt, &item.UpdatedAt,
 		); scanErr != nil {
 			return nil, gmailErr("scan proposal summary", scanErr)
+		}
+		if strings.TrimSpace(srcAttRaw) != "" {
+			_ = json.Unmarshal([]byte(srcAttRaw), &item.SourceAttachmentIDs)
+		}
+		if strings.TrimSpace(appliedRulesRaw) != "" {
+			var refs []models.AppliedVendorRuleRef
+			if json.Unmarshal([]byte(appliedRulesRaw), &refs) == nil {
+				item.AppliedRuleCount = len(refs)
+			}
 		}
 		item.MatchedShipmentID = matchedShipmentID.String
 		item.ApprovedShipmentID = strings.TrimSpace(approvedShipmentID)
@@ -228,6 +248,7 @@ func (s *Service) GetPendingCount() (models.GmailSyncCounts, error) {
 			COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN approval_status = ? THEN 1 ELSE 0 END), 0)
 		FROM gmail_agent_proposals`,
 		approvalPendingReview,
@@ -235,12 +256,14 @@ func (s *Service) GetPendingCount() (models.GmailSyncCounts, error) {
 		approvalApproved,
 		approvalRejected,
 		approvalIgnored,
+		approvalObsolete,
 	).Scan(
 		&counts.PendingReview,
 		&counts.NeedsMasterData,
 		&counts.ApprovedCount,
 		&counts.RejectedCount,
 		&counts.IgnoredCount,
+		&counts.ObsoleteCount,
 	)
 	if err != nil {
 		return models.GmailSyncCounts{}, gmailErr("count proposals", err)
@@ -323,22 +346,12 @@ func (s *Service) markProposalTerminalStatus(proposalID, targetStatus, reason st
 		}
 
 		if targetStatus == approvalIgnored {
-			if _, eErr := tx.ExecContext(ctx, `
-				UPDATE gmail_agent_emails
-				SET processing_status = 'IGNORED', updated_at = ?
-				WHERE id = ?`,
-				now, emailID,
-			); eErr != nil {
-				return gmailErr("mark email ignored", eErr)
+			if eErr := recomputeEmailStatusTx(ctx, tx, emailID, now); eErr != nil {
+				return gmailErr("recompute email status", eErr)
 			}
 		}
 
-		if _, pErr := tx.ExecContext(ctx, `
-			UPDATE gmail_agent_attachments
-			SET encrypted_payload = NULL
-			WHERE email_id = ?`,
-			emailID,
-		); pErr != nil {
+		if pErr := clearAttachmentPayloadsIfTerminalTx(ctx, tx, emailID); pErr != nil {
 			return gmailErr("clear encrypted attachment payloads", pErr)
 		}
 
@@ -586,12 +599,7 @@ func (s *Service) ApproveProposal(in models.ApproveGmailProposalInput) (models.G
 			return gmailErr("mark proposal approved", uErr)
 		}
 
-		if _, cErr := tx.ExecContext(ctx, `
-			UPDATE gmail_agent_attachments
-			SET encrypted_payload = NULL
-			WHERE email_id = ?`,
-			emailID,
-		); cErr != nil {
+		if cErr := clearAttachmentPayloadsIfTerminalTx(ctx, tx, emailID); cErr != nil {
 			return gmailErr("clear encrypted attachment payloads", cErr)
 		}
 

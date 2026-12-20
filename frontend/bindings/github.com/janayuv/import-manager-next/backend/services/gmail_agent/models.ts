@@ -9,3 +9,23 @@ import { Create as $Create } from "@wailsio/runtime";
  * AIExtractor abstracts multimodal logistics email extraction (satisfied by *ai.Service).
  */
 export type AIExtractor = any;
+
+/**
+ * BOEStager delegates BOE creation & attachment storage to *boe.Service.
+ */
+export type BOEStager = any;
+
+/**
+ * ExpenseStager delegates expense invoice creation, server-side tax resolution, & attachment storage to *expenses.Service.
+ */
+export type ExpenseStager = any;
+
+/**
+ * PaymentStager delegates supplier payment creation & allocation to *payment_po.Service.
+ */
+export type PaymentStager = any;
+
+/**
+ * VendorMemory abstracts hardened self-learning vendor memory (satisfied by *ai.Service).
+ */
+export type VendorMemory = any;

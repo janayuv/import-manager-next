@@ -1,6 +1,6 @@
 import type { AIFreeModelOption } from '@/services/ai-service';
 
-export type AIProviderId = 'openrouter' | 'openai' | 'google' | 'deepseek' | 'anthropic';
+export type AIProviderId = 'openrouter' | 'openai' | 'google' | 'deepseek' | 'anthropic' | 'local';
 
 export interface AIProviderMeta {
   id: AIProviderId;
@@ -14,14 +14,15 @@ export interface AIProviderMeta {
   fetchLabel: string;
   catalogTitle: string;
   dailyLimitHint: string;
+  requiresKey?: boolean;
   presets: AIFreeModelOption[];
 }
 
 export const DEFAULT_FREE_MODEL_PRESETS: AIFreeModelOption[] = [
-  { id: 'openrouter/free', name: 'openrouter/free (Auto Free Router)', contextLength: 0, modality: 'text->text' },
-  { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Instruct (:free)', contextLength: 131072, modality: 'text->text' },
-  { id: 'qwen/qwen-2.5-72b-instruct:free', name: 'Qwen 2.5 72B Instruct (:free)', contextLength: 32768, modality: 'text->text' },
-  { id: 'google/gemma-3-27b-it:free', name: 'Gemma 3 27B IT (:free)', contextLength: 96000, modality: 'text+image->text' },
+  { id: 'openrouter/free', name: 'openrouter/free (Auto Free Router)', contextLength: 0, modality: 'text->text', supportsTools: false },
+  { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Instruct (:free)', contextLength: 131072, modality: 'text->text', supportsTools: false },
+  { id: 'qwen/qwen-2.5-72b-instruct:free', name: 'Qwen 2.5 72B Instruct (:free)', contextLength: 32768, modality: 'text->text', supportsTools: false },
+  { id: 'google/gemma-3-27b-it:free', name: 'Gemma 3 27B IT (:free)', contextLength: 96000, modality: 'text+image->text', supportsTools: false },
 ];
 
 export const PROVIDER_META: Record<AIProviderId, AIProviderMeta> = {
@@ -56,11 +57,11 @@ export const PROVIDER_META: Record<AIProviderId, AIProviderMeta> = {
     catalogTitle: 'Live OpenAI Chat Catalog',
     dailyLimitHint: 'Daily call limit (1–5000 UTC) across your OpenAI account.',
     presets: [
-      { id: 'gpt-4o-mini', name: 'GPT-4o mini (Fast + Vision)', contextLength: 128000, modality: 'text+image->text' },
-      { id: 'gpt-4o', name: 'GPT-4o (High Accuracy + Vision)', contextLength: 128000, modality: 'text+image->text' },
-      { id: 'gpt-4.1-mini', name: 'GPT-4.1 mini (1M Context + Vision)', contextLength: 1000000, modality: 'text+image->text' },
-      { id: 'gpt-4.1', name: 'GPT-4.1 (Flagship + Vision)', contextLength: 1000000, modality: 'text+image->text' },
-      { id: 'o4-mini', name: 'o4-mini (Reasoning + Vision)', contextLength: 200000, modality: 'text+image->text' },
+      { id: 'gpt-4o-mini', name: 'GPT-4o mini (Fast + Vision)', contextLength: 128000, modality: 'text+image->text', supportsTools: true },
+      { id: 'gpt-4o', name: 'GPT-4o (High Accuracy + Vision)', contextLength: 128000, modality: 'text+image->text', supportsTools: true },
+      { id: 'gpt-4.1-mini', name: 'GPT-4.1 mini (1M Context + Vision)', contextLength: 1000000, modality: 'text+image->text', supportsTools: true },
+      { id: 'gpt-4.1', name: 'GPT-4.1 (Flagship + Vision)', contextLength: 1000000, modality: 'text+image->text', supportsTools: true },
+      { id: 'o4-mini', name: 'o4-mini (Reasoning + Vision)', contextLength: 200000, modality: 'text+image->text', supportsTools: true },
     ],
   },
   google: {
@@ -78,9 +79,9 @@ export const PROVIDER_META: Record<AIProviderId, AIProviderMeta> = {
     catalogTitle: 'Live Google Gemini Catalog',
     dailyLimitHint: 'Daily call limit (1–5000 UTC) for your Gemini API key.',
     presets: [
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Recommended + Vision)', contextLength: 1048576, modality: 'text+image->text' },
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Complex Invoices + Vision)', contextLength: 1048576, modality: 'text+image->text' },
-      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (Vision)', contextLength: 1048576, modality: 'text+image->text' },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Recommended + Vision)', contextLength: 1048576, modality: 'text+image->text', supportsTools: true },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Complex Invoices + Vision)', contextLength: 1048576, modality: 'text+image->text', supportsTools: true },
+      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (Vision)', contextLength: 1048576, modality: 'text+image->text', supportsTools: true },
     ],
   },
   deepseek: {
@@ -98,8 +99,8 @@ export const PROVIDER_META: Record<AIProviderId, AIProviderMeta> = {
     catalogTitle: 'Live DeepSeek Catalog',
     dailyLimitHint: 'Daily call limit (1–5000 UTC) for your DeepSeek API key.',
     presets: [
-      { id: 'deepseek-chat', name: 'DeepSeek Chat (V3 — Excel & Text)', contextLength: 65536, modality: 'text->text' },
-      { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner (R1 — Complex Text)', contextLength: 65536, modality: 'text->text' },
+      { id: 'deepseek-chat', name: 'DeepSeek Chat (V3 — Excel & Text)', contextLength: 65536, modality: 'text->text', supportsTools: true },
+      { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner (R1 — Complex Text)', contextLength: 65536, modality: 'text->text', supportsTools: false },
     ],
   },
   anthropic: {
@@ -117,14 +118,36 @@ export const PROVIDER_META: Record<AIProviderId, AIProviderMeta> = {
     catalogTitle: 'Live Anthropic Claude Catalog',
     dailyLimitHint: 'Daily call limit (1–5000 UTC) for your Anthropic API key.',
     presets: [
-      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4 (Recommended + Vision)', contextLength: 200000, modality: 'text+image->text' },
-      { id: 'claude-3-7-sonnet-latest', name: 'Claude 3.7 Sonnet (Vision)', contextLength: 200000, modality: 'text+image->text' },
-      { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku (Fast + Vision)', contextLength: 200000, modality: 'text+image->text' },
+      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4 (Recommended + Vision)', contextLength: 200000, modality: 'text+image->text', supportsTools: true },
+      { id: 'claude-3-7-sonnet-latest', name: 'Claude 3.7 Sonnet (Vision)', contextLength: 200000, modality: 'text+image->text', supportsTools: true },
+      { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku (Fast + Vision)', contextLength: 200000, modality: 'text+image->text', supportsTools: true },
+    ],
+  },
+  local: {
+    id: 'local',
+    shortLabel: 'Local AI (Ollama)',
+    title: 'Local / Air-Gapped AI (Ollama / LM Studio)',
+    subtitle:
+      'Run OpenAI-compatible models locally on your machine or LAN server with zero external cloud calls.',
+    keyLabel: 'Optional Bearer Token',
+    placeholder: 'Leave blank for local Ollama / LM Studio',
+    defaultModel: 'qwen2.5:14b',
+    requiresKey: false,
+    guardrail:
+      'Zero-cloud air-gapped mode: prompts stay on your configured local server URL (e.g. http://localhost:11434/v1). An API key is optional and only needed if your local gateway enforces bearer authentication.',
+    fetchLabel: 'Fetch Local Models',
+    catalogTitle: 'Live Local Server Catalog',
+    dailyLimitHint: 'Local safety cap (1–5000 UTC) to prevent runaway background loops.',
+    presets: [
+      { id: 'qwen2.5:14b', name: 'Qwen 2.5 14B (Local + Tools)', contextLength: 32768, modality: 'text->text', supportsTools: true },
+      { id: 'llama3.1:8b', name: 'Llama 3.1 8B (Local Fast + Tools)', contextLength: 131072, modality: 'text->text', supportsTools: true },
+      { id: 'qwen2.5-vl:7b', name: 'Qwen 2.5 VL 7B (Local Vision)', contextLength: 32768, modality: 'text+image->text', supportsTools: false },
+      { id: 'mistral-nemo:12b', name: 'Mistral Nemo 12B (Local + Tools)', contextLength: 128000, modality: 'text->text', supportsTools: true },
     ],
   },
 };
 
-export const PROVIDER_ORDER: AIProviderId[] = ['openrouter', 'openai', 'google', 'deepseek', 'anthropic'];
+export const PROVIDER_ORDER: AIProviderId[] = ['openrouter', 'openai', 'google', 'deepseek', 'anthropic', 'local'];
 
 export function normalizeProviderId(raw?: string): AIProviderId {
   switch ((raw ?? '').trim().toLowerCase()) {
@@ -139,6 +162,11 @@ export function normalizeProviderId(raw?: string): AIProviderId {
     case 'anthropic':
     case 'claude':
       return 'anthropic';
+    case 'local':
+    case 'ollama':
+    case 'lmstudio':
+    case 'lm-studio':
+      return 'local';
     default:
       return 'openrouter';
   }

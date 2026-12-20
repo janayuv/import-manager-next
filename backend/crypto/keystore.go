@@ -25,6 +25,7 @@ const (
 	GoogleGeminiAPIKeyAccount     = "ImportManager_GoogleGeminiApiKey_v1"
 	DeepSeekAPIKeyAccount         = "ImportManager_DeepSeekApiKey_v1"
 	AnthropicAPIKeyAccount        = "ImportManager_AnthropicApiKey_v1"
+	LocalAIAPIKeyAccount          = "ImportManager_LocalAIApiKey_v1"
 )
 
 // ErrSecretNotFound is returned when a named secret is not present in the credential store.

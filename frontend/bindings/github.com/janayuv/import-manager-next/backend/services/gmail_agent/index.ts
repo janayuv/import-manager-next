@@ -7,5 +7,9 @@ export {
 };
 
 export type {
-    AIExtractor
+    AIExtractor,
+    BOEStager,
+    ExpenseStager,
+    PaymentStager,
+    VendorMemory
 } from "./models.js";

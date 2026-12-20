@@ -18,9 +18,15 @@ import type {
   AIParseExpenseLinesResult,
   AISettings,
   AISuggestHSNResult,
+  AITaskRoute,
   AITechnicalWriteUpInput,
   AITechnicalWriteUpResult,
+  AIUsageFeatureStat,
+  AIUsageSummary,
+  AIVendorProfile,
+  AIVendorRule,
   SaveAISettingsInput,
+  SaveAIVendorRuleInput,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -41,9 +47,15 @@ export type {
   AIParseExpenseLinesResult,
   AISettings,
   AISuggestHSNResult,
+  AITaskRoute,
   AITechnicalWriteUpInput,
   AITechnicalWriteUpResult,
+  AIUsageFeatureStat,
+  AIUsageSummary,
+  AIVendorProfile,
+  AIVendorRule,
   SaveAISettingsInput,
+  SaveAIVendorRuleInput,
 };
 
 const AIBindings = wrapServiceBindings(RawAIBindings);
@@ -101,4 +113,13 @@ export const aiService = {
   generateTechnicalWriteUp: (
     input: AITechnicalWriteUpInput,
   ): Promise<AITechnicalWriteUpResult> => AIBindings.GenerateTechnicalWriteUp(input),
+  getUsageSummary: (days = 30): Promise<AIUsageSummary> => AIBindings.GetUsageSummary(days),
+  listVendorProfiles: (): Promise<AIVendorProfile[]> => AIBindings.ListVendorProfiles(),
+  listVendorRules: (profileId = ''): Promise<AIVendorRule[]> =>
+    AIBindings.ListVendorRules(profileId),
+  saveVendorRule: (input: SaveAIVendorRuleInput): Promise<AIVendorRule> =>
+    AIBindings.SaveVendorRule(input),
+  toggleVendorRule: (ruleId: string, enabled: boolean): Promise<AIVendorRule> =>
+    AIBindings.ToggleVendorRule(ruleId, enabled),
+  deleteVendorRule: (ruleId: string): Promise<void> => AIBindings.DeleteVendorRule(ruleId),
 };

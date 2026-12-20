@@ -34,6 +34,32 @@ type AIExtractor interface {
 	ExtractLogisticsEmail(ctx context.Context, in models.AIExtractedLogisticsInput) (models.AIExtractedLogisticsResult, error)
 }
 
+// VendorMemory abstracts hardened self-learning vendor memory (satisfied by *ai.Service).
+type VendorMemory interface {
+	ResolveOrCreateVendorProfile(senderHeader, entityKind, entityID, displayName string) (models.AIVendorProfile, error)
+	ResolveExpenseTypeAlias(profileID, rawLabel string) (expenseTypeID, expenseTypeName string, applied *models.AppliedVendorRuleRef)
+	BuildSanitizedVendorPromptBlock(profileID string) (string, []models.AppliedVendorRuleRef)
+	RecordCorrectionEvent(in models.AICorrectionEventInput) (models.AICorrectionOutcome, error)
+}
+
+// ExpenseStager delegates expense invoice creation, server-side tax resolution, & attachment storage to *expenses.Service.
+type ExpenseStager interface {
+	ResolveExpenseTaxDefaults(serviceProviderID string, expenseTypeIDs []string) (models.ExpenseTaxResolution, error)
+	CreateExpenseInvoice(req models.ExpenseInvoiceRequest) (models.ExpenseInvoice, error)
+	UploadAttachment(expenseID, fileName, fileType, base64Data string) (models.ExpenseAttachment, error)
+}
+
+// BOEStager delegates BOE creation & attachment storage to *boe.Service.
+type BOEStager interface {
+	Create(in models.BOEDetailInput) (models.BOEDetail, error)
+	SaveAttachmentWithCategory(calcID, boeID, docCategory, fileName string, content []byte) (models.BOEAttachment, error)
+}
+
+// PaymentStager delegates supplier payment creation & allocation to *payment_po.Service.
+type PaymentStager interface {
+	CreatePayment(input models.PaymentInput) (models.Payment, error)
+}
+
 // Service manages per-company Gmail OAuth2 authorization, polling configuration, and staging workflows.
 type Service struct {
 	db                   *sql.DB
@@ -43,6 +69,10 @@ type Service struct {
 	restoreCtrl          *connection.RestoreControl
 	aiExtractor          AIExtractor
 	scheduledAIExtractor AIExtractor
+	vendorMemory         VendorMemory
+	expensesSvc          ExpenseStager
+	boeSvc               BOEStager
+	paymentPOSvc         PaymentStager
 	companyID            string
 	dbKey                string
 	httpClient           *http.Client
@@ -53,9 +83,11 @@ type Service struct {
 
 	mu           sync.Mutex
 	syncMu       sync.Mutex
-	aiInFlightMu sync.Mutex
-	aiInFlight   map[string]bool
-	pendingState string
+	aiInFlightMu       sync.Mutex
+	aiInFlight         map[string]bool
+	proposalInFlightMu sync.Mutex
+	proposalInFlight   map[string]bool
+	pendingState       string
 	oauthSrv     *http.Server
 	oauthLn      net.Listener
 	eventEmitter func(name string, data any)
@@ -78,6 +110,25 @@ func (s *Service) releaseEmailAI(emailID string) {
 	s.aiInFlightMu.Lock()
 	defer s.aiInFlightMu.Unlock()
 	delete(s.aiInFlight, emailID)
+}
+
+func (s *Service) tryAcquireProposalApproval(proposalID string) bool {
+	s.proposalInFlightMu.Lock()
+	defer s.proposalInFlightMu.Unlock()
+	if s.proposalInFlight == nil {
+		s.proposalInFlight = make(map[string]bool)
+	}
+	if s.proposalInFlight[proposalID] {
+		return false
+	}
+	s.proposalInFlight[proposalID] = true
+	return true
+}
+
+func (s *Service) releaseProposalApproval(proposalID string) {
+	s.proposalInFlightMu.Lock()
+	defer s.proposalInFlightMu.Unlock()
+	delete(s.proposalInFlight, proposalID)
 }
 
 // NewService creates a per-company Gmail AI Agent service.
@@ -152,6 +203,34 @@ func (s *Service) SetScheduledAIExtractor(ai AIExtractor) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.scheduledAIExtractor = ai
+}
+
+// SetVendorMemory wires hardened self-learning vendor memory into Gmail Agent 2.0.
+func (s *Service) SetVendorMemory(vm VendorMemory) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vendorMemory = vm
+}
+
+// SetExpensesService wires *expenses.Service so STAGE_EXPENSE_BILL uses canonical validation, tax math, idempotency, allocation, and attachment storage.
+func (s *Service) SetExpensesService(svc ExpenseStager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expensesSvc = svc
+}
+
+// SetBOEService wires *boe.Service so STAGE_BOE and ATTACH_COMPLIANCE_DOC use canonical BOE validation, auditing, and boe_attachments storage.
+func (s *Service) SetBOEService(svc BOEStager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.boeSvc = svc
+}
+
+// SetPaymentPOService wires *payment_po.Service so STAGE_PAYMENT uses canonical voucher numbering, allocations, and audit logging.
+func (s *Service) SetPaymentPOService(svc PaymentStager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paymentPOSvc = svc
 }
 
 func (s *Service) getAIExtractor(scheduled bool) AIExtractor {

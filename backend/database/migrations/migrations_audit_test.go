@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 35 {
-		t.Fatalf("expected 35 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 39 {
+		t.Fatalf("expected 39 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -52,9 +52,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 192 tables, 1 view
-	if len(tables) != 192 {
-		t.Errorf("expected exactly 192 tables, got %d", len(tables))
+	// Verify exact count: 201 tables, 1 view
+	if len(tables) != 201 {
+		t.Errorf("expected exactly 201 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -567,8 +567,8 @@ func TestMigration0035_ExpenseConditionsAndProviderStateBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run (0035) failed: %v", err)
 	}
-	if res.CurrentVersion != 35 || res.AppliedCount != 1 {
-		t.Fatalf("expected CurrentVersion=35 and AppliedCount=1, got %+v", res)
+	if res.CurrentVersion < 35 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=35 and AppliedCount>=1, got %+v", res)
 	}
 
 	// Assert exempt incoterms contains DDP and DAP.
@@ -642,5 +642,305 @@ func TestMigration0035_ExpenseConditionsAndProviderStateBackfill(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO shipment_expense_waivers (id, shipment_id, expense_type_id, reason, waived_by) VALUES ('SEW-DUP', 'SHP-35', 'ET-35', 'Duplicate', 'admin')`); err == nil {
 		t.Fatalf("expected idx_sew_active to reject duplicate active waiver")
+	}
+}
+
+func TestMigration0036_AIUsageLedger(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre36 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 35 {
+			pre36 = append(pre36, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.18.1", pre36, nil); err != nil {
+		t.Fatalf("apply migrations 1..35: %v", err)
+	}
+
+	res, err := migrations.Run(ctx, db, "2.19.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0036) failed: %v", err)
+	}
+	if res.CurrentVersion < 36 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=36 and AppliedCount>=1, got %+v", res)
+	}
+
+	// Verify table accepts valid status values.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO ai_usage_ledger (id, user_id, feature_tag, provider, model, prompt_tokens, completion_tokens, latency_ms, status)
+		VALUES ('AIU-1', 'admin', 'extract_invoice', 'openai', 'gpt-4o-mini', 120, 45, 850, 'SUCCESS')
+	`); err != nil {
+		t.Fatalf("insert valid ai_usage_ledger row failed: %v", err)
+	}
+
+	// Verify CHECK constraint rejects invalid status.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO ai_usage_ledger (id, user_id, feature_tag, provider, model, status)
+		VALUES ('AIU-BAD', 'admin', 'extract_invoice', 'openai', 'gpt-4o-mini', 'INVALID')
+	`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject invalid status in ai_usage_ledger")
+	}
+
+	// Verify required indexes exist.
+	for _, idxName := range []string{"idx_ai_usage_created", "idx_ai_usage_provider_day"} {
+		var cnt int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name=?`, idxName).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected index %s to exist (cnt=%d, err=%v)", idxName, cnt, err)
+		}
+	}
+}
+
+func TestMigration0037_TallyAIAutopilot(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre37 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 36 {
+			pre37 = append(pre37, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.19.0", pre37, nil); err != nil {
+		t.Fatalf("apply migrations 1..36: %v", err)
+	}
+
+	res, err := migrations.Run(ctx, db, "2.20.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0037) failed: %v", err)
+	}
+	if res.CurrentVersion < 37 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=37 and AppliedCount>=1, got %+v", res)
+	}
+
+	var strictDefault int
+	if err := db.QueryRowContext(ctx, `SELECT ai_firewall_strict_block FROM tally_settings WHERE id = 1`).Scan(&strictDefault); err != nil {
+		t.Fatalf("read ai_firewall_strict_block default: %v", err)
+	}
+	if strictDefault != 0 {
+		t.Fatalf("expected ai_firewall_strict_block default 0, got %d", strictDefault)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE tally_settings SET ai_firewall_strict_block = 2 WHERE id = 1`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject ai_firewall_strict_block=2")
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tally_ai_mapping_suggestions (id, mapping_kind, source_entity_id, suggested_ledger, confidence, source_engine, status)
+		VALUES ('TAM-1', 'SUPPLIER', 'SUP-1', 'Acme Ledger', 0.95, 'DETERMINISTIC', 'PENDING')
+	`); err != nil {
+		t.Fatalf("insert valid tally_ai_mapping_suggestions row failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tally_ai_mapping_suggestions (id, mapping_kind, source_entity_id, suggested_ledger)
+		VALUES ('TAM-BAD', 'UNKNOWN_KIND', 'SUP-1', 'Acme Ledger')
+	`); err == nil {
+		t.Fatalf("expected CHECK constraint on mapping_kind")
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tally_ai_audit_runs (id, target_kind, target_id, entry_kind, cache_key, source_hash, risk_level)
+		VALUES ('TAR-1', 'EXPENSE_VOUCHER', 'EINV-1', 'EXPENSE_BILL', 'ck1', 'sh1', 'WARN')
+	`); err != nil {
+		t.Fatalf("insert valid tally_ai_audit_runs row failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tally_ai_audit_findings (id, audit_run_id, rule_code, severity, source_engine, title, detail)
+		VALUES ('TAF-1', 'TAR-1', 'FUZZY_DUP_INVOICE', 'WARN', 'DETERMINISTIC', 'Possible duplicate', 'Matches INV-1')
+	`); err != nil {
+		t.Fatalf("insert valid tally_ai_audit_findings row failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tally_ai_audit_findings (id, audit_run_id, rule_code, severity, source_engine, title, detail)
+		VALUES ('TAF-BAD', 'TAR-1', 'R1', 'CRITICAL', 'AI', 'Bad', 'Bad')
+	`); err == nil {
+		t.Fatalf("expected CHECK constraint on severity")
+	}
+
+	for _, idxName := range []string{"idx_tally_ai_map_status", "idx_tally_ai_audit_target", "idx_tally_ai_audit_cache", "idx_tally_ai_findings_run"} {
+		var cnt int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name=?`, idxName).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected index %s to exist (cnt=%d, err=%v)", idxName, cnt, err)
+		}
+	}
+}
+
+func TestMigration0038_AICopilotChat(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre38 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 37 {
+			pre38 = append(pre38, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.20.0", pre38, nil); err != nil {
+		t.Fatalf("apply migrations 1..37: %v", err)
+	}
+
+	res, err := migrations.Run(ctx, db, "2.21.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0038) failed: %v", err)
+	}
+	if res.CurrentVersion < 38 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=38 and AppliedCount>=1, got %+v", res)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_conversations (id, user_id, title, pinned) VALUES ('conv-1', 'admin', 'Duty forecast', 1)`); err != nil {
+		t.Fatalf("insert ai_conversations: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_conversations (id, user_id, title, pinned) VALUES ('conv-bad', 'admin', 'Bad', 2)`); err == nil {
+		t.Fatalf("expected CHECK constraint on pinned")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_messages (id, conversation_id, role, content_markdown) VALUES ('msg-1', 'conv-1', 'user', 'Hello')`); err != nil {
+		t.Fatalf("insert ai_messages: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_messages (id, conversation_id, role, content_markdown) VALUES ('msg-bad', 'conv-1', 'system', 'Bad')`); err == nil {
+		t.Fatalf("expected CHECK constraint on role")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM ai_conversations WHERE id = 'conv-1'`); err != nil {
+		t.Fatalf("delete ai_conversations: %v", err)
+	}
+	var msgCnt int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_messages WHERE conversation_id = 'conv-1'`).Scan(&msgCnt); err != nil || msgCnt != 0 {
+		t.Fatalf("expected ON DELETE CASCADE to clear ai_messages, got %d (err=%v)", msgCnt, err)
+	}
+	for _, idxName := range []string{"idx_ai_conv_user", "idx_ai_msg_conv"} {
+		var cnt int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name=?`, idxName).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected index %s to exist (cnt=%d, err=%v)", idxName, cnt, err)
+		}
+	}
+}
+
+func TestMigration0039_GmailV2AndVendorMemory(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre39 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 38 {
+			pre39 = append(pre39, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.21.0", pre39, nil); err != nil {
+		t.Fatalf("apply migrations 1..38: %v", err)
+	}
+
+	// Seed an existing v38 email + proposal row to verify preservation across table rebuild.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_emails (id, gmail_message_id, subject, processing_status)
+		VALUES ('EML-39', 'msg-39', 'Mixed Bundle BOE + CHA', 'PROCESSED')
+	`); err != nil {
+		t.Fatalf("seed v38 email: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_proposals (id, email_id, proposal_action, doc_category, extracted_json, approval_status)
+		VALUES ('PRP-39-1', 'EML-39', 'CREATE_SHIPMENT', 'PRE_ALERT', '{}', 'PENDING_REVIEW')
+	`); err != nil {
+		t.Fatalf("seed v38 proposal: %v", err)
+	}
+
+	res, err := migrations.Run(ctx, db, "2.22.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0039) failed: %v", err)
+	}
+	if res.CurrentVersion != 39 || res.AppliedCount != 1 {
+		t.Fatalf("expected v39 AppliedCount=1, got %+v", res)
+	}
+
+	// Verify existing row preserved with proposal_seq = 1 and source_attachment_key = 'EMAIL_SHIPMENT'.
+	var seq int
+	var key string
+	if err := db.QueryRowContext(ctx, `SELECT proposal_seq, source_attachment_key FROM gmail_agent_proposals WHERE id = 'PRP-39-1'`).Scan(&seq, &key); err != nil || seq != 1 || key != "EMAIL_SHIPMENT" {
+		t.Fatalf("expected preserved proposal_seq=1 key='EMAIL_SHIPMENT', got %d %q (err=%v)", seq, key, err)
+	}
+
+	// Sibling proposal with distinct source_attachment_key and new enum values MUST succeed.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_proposals (id, email_id, proposal_seq, source_attachment_key, proposal_action, doc_category, extracted_json, approval_status)
+		VALUES ('PRP-39-2', 'EML-39', 2, 'ATT-CHA-1', 'STAGE_EXPENSE_BILL', 'CHA_BILL', '{}', 'PENDING_REVIEW')
+	`); err != nil {
+		t.Fatalf("insert sibling proposal failed: %v", err)
+	}
+
+	// Duplicate (email_id, source_attachment_key='ATT-CHA-1') MUST fail UNIQUE constraint.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO gmail_agent_proposals (id, email_id, proposal_seq, source_attachment_key, proposal_action, doc_category, extracted_json, approval_status)
+		VALUES ('PRP-39-DUP', 'EML-39', 3, 'ATT-CHA-1', 'STAGE_BOE', 'BOE_COPY', '{}', 'PENDING_REVIEW')
+	`); err == nil {
+		t.Fatalf("expected duplicate (email_id, source_attachment_key) to fail UNIQUE constraint")
+	}
+
+	// Duplicate vendor profile & rule UNIQUE indexes must reject races.
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_vendor_profiles (id, entity_kind, entity_id, display_name) VALUES ('vp1', 'SERVICE_PROVIDER', 'sp1', 'CHA A')`); err != nil {
+		t.Fatalf("insert vendor profile: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_vendor_profiles (id, entity_kind, entity_id, display_name) VALUES ('vp2', 'SERVICE_PROVIDER', 'sp1', 'CHA A Dup')`); err == nil {
+		t.Fatalf("expected duplicate vendor profile entity_id to fail UNIQUE index")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_vendor_rules (id, vendor_profile_id, rule_type, source_pattern, target_value) VALUES ('vr1', 'vp1', 'EXPENSE_TYPE_ALIAS', 'Agcy Chgs', 'CHA Clearing')`); err != nil {
+		t.Fatalf("insert vendor rule: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO ai_vendor_rules (id, vendor_profile_id, rule_type, source_pattern, target_value) VALUES ('vr2', 'vp1', 'EXPENSE_TYPE_ALIAS', 'agcy chgs', 'Agency Charges')`); err == nil {
+		t.Fatalf("expected case-insensitive duplicate vendor rule to fail UNIQUE index")
+	}
+
+	// OBSOLETE status must be accepted.
+	if _, err := db.ExecContext(ctx, `UPDATE gmail_agent_proposals SET approval_status = 'OBSOLETE' WHERE id = 'PRP-39-2'`); err != nil {
+		t.Fatalf("expected OBSOLETE status to be allowed: %v", err)
+	}
+
+	// Vendor memory tables must exist and pass FK check.
+	for _, tbl := range []string{"ai_vendor_profiles", "ai_vendor_rules", "ai_correction_events"} {
+		var cnt int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name=?`, tbl).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected table %s to exist (cnt=%d, err=%v)", tbl, cnt, err)
+		}
+	}
+	var fkIssues int
+	rows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatalf("foreign_key_check failed: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		fkIssues++
+	}
+	if fkIssues != 0 {
+		t.Fatalf("expected 0 foreign key issues after 0039 rebuild, got %d", fkIssues)
 	}
 }

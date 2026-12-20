@@ -59,6 +59,7 @@ import { CommandPaletteDialog } from '@/components/system/CommandPaletteDialog';
 import { KeyboardShortcutsDialog } from '@/components/system/KeyboardShortcutsDialog';
 import { DocumentPreviewDialog, type DocumentPreviewFile } from '@/components/system/DocumentPreviewDialog';
 import { UpdateDialog } from '@/components/system/UpdateDialog';
+import { CopilotDrawer } from '@/components/ai/copilot/CopilotDrawer';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ICON_STROKE_WIDTH } from '@/components/ui/icon';
@@ -238,6 +239,7 @@ export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [updateOpen, setUpdateOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
+  const [copilotOpen, setCopilotOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<DocumentPreviewFile | null>(null);
   const [gmailPendingCount, setGmailPendingCount] = React.useState(0);
@@ -290,7 +292,10 @@ export function AppShell() {
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
       const isInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCopilotOpen((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
@@ -747,6 +752,20 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5">
+            {canReadData && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-2.5 text-xs font-medium text-primary hover:bg-primary/10"
+                onClick={() => setCopilotOpen(true)}
+                title="Ask Import Manager AI Copilot (Ctrl+Shift+K)"
+                aria-label="Ask AI Copilot"
+              >
+                <Bot className="h-3.5 w-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                <span className="hidden sm:inline">Ask AI</span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -787,6 +806,7 @@ export function AppShell() {
         document={previewDoc}
       />
       <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} />
+      <CopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
     </div>
   );
 }

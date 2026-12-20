@@ -211,7 +211,13 @@ type GmailProposalSummary struct {
 	HasMissingMasters    bool   `json:"hasMissingMasters"`
 	BlockedReason        string `json:"blockedReason,omitempty"`
 	DuplicateWarning     string `json:"duplicateWarning,omitempty"`
-	AttachmentCount      int    `json:"attachmentCount"`
+	ProposalSeq          int                    `json:"proposalSeq"`
+	SiblingCount         int                    `json:"siblingCount"`
+	SourceAttachmentIDs  []string               `json:"sourceAttachmentIds,omitempty"`
+	ApprovedEntityType   string                 `json:"approvedEntityType,omitempty"`
+	ApprovedEntityID     string                 `json:"approvedEntityId,omitempty"`
+	AppliedRuleCount     int                    `json:"appliedRuleCount"`
+	AttachmentCount      int                    `json:"attachmentCount"`
 	ModelUsed            string `json:"modelUsed,omitempty"`
 	CreatedAt            string `json:"createdAt"`
 	UpdatedAt            string `json:"updatedAt"`
@@ -241,10 +247,14 @@ type GmailProposalDetail struct {
 	Extracted          GmailExtractedPayload      `json:"extracted"`
 	Diff               GmailProposalDiff          `json:"diff"`
 	MissingMasters     GmailMissingMastersAlert   `json:"missingMasters"`
-	Attachments        []GmailEmailAttachmentInfo `json:"attachments"`
-	ApprovedShipmentID string                     `json:"approvedShipmentId,omitempty"`
-	ApprovedInvoiceID  string                     `json:"approvedInvoiceId,omitempty"`
-	ReviewedBy         string                     `json:"reviewedBy,omitempty"`
+	Attachments         []GmailEmailAttachmentInfo `json:"attachments"`
+	SubPayloadJSON      string                     `json:"subPayloadJson,omitempty"`
+	AppliedVendorRules  []AppliedVendorRuleRef     `json:"appliedVendorRules,omitempty"`
+	ApprovedShipmentID  string                     `json:"approvedShipmentId,omitempty"`
+	ApprovedInvoiceID   string                     `json:"approvedInvoiceId,omitempty"`
+	ApprovedEntityType  string                     `json:"approvedEntityType,omitempty"`
+	ApprovedEntityID    string                     `json:"approvedEntityId,omitempty"`
+	ReviewedBy          string                     `json:"reviewedBy,omitempty"`
 	ReviewedAt         string                     `json:"reviewedAt,omitempty"`
 	RejectionReason    string                     `json:"rejectionReason,omitempty"`
 }
@@ -302,4 +312,110 @@ type GmailSyncCounts struct {
 	ApprovedCount     int `json:"approvedCount"`
 	RejectedCount     int `json:"rejectedCount"`
 	IgnoredCount      int `json:"ignoredCount"`
+	ObsoleteCount     int `json:"obsoleteCount"`
+}
+
+// GmailBOEStagePayload holds extracted/parsed Bill of Entry fields for STAGE_BOE proposals.
+type GmailBOEStagePayload struct {
+	BENumber         string  `json:"beNumber"`
+	BEDate           string  `json:"beDate"`
+	PortCode         string  `json:"portCode"`
+	AssessableValue  float64 `json:"assessableValue"`
+	BCDAmount        float64 `json:"bcdAmount"`
+	SWSAmount        float64 `json:"swsAmount"`
+	IGSTAmount       float64 `json:"igstAmount"`
+	TotalDuty        float64 `json:"totalDuty"`
+	ChallanNumber    string  `json:"challanNumber,omitempty"`
+	MatchedShipmentID string  `json:"matchedShipmentId,omitempty"`
+	AllowLinkExisting bool    `json:"allowLinkExisting,omitempty"`
+	ParserEngine      string  `json:"parserEngine"` // ICEGATE_DETERMINISTIC | AI_FALLBACK
+	SourceFilename   string  `json:"sourceFilename,omitempty"`
+}
+
+// GmailExpenseStageLine holds one extracted vendor/CHA bill line item.
+type GmailExpenseStageLine struct {
+	RawLabel        string  `json:"rawLabel"`
+	ExpenseTypeID   string  `json:"expenseTypeId,omitempty"`
+	ExpenseTypeName string  `json:"expenseTypeName,omitempty"`
+	AmountINR       float64 `json:"amountInr"`
+	CGSTRate        float64 `json:"cgstRate"`
+	SGSTRate        float64 `json:"sgstRate"`
+	IGSTRate        float64 `json:"igstRate"`
+	TDSRate         float64 `json:"tdsRate"`
+	AliasApplied    bool    `json:"aliasApplied,omitempty"`
+}
+
+// GmailExpenseStagePayload holds extracted CHA/freight/service bill fields for STAGE_EXPENSE_BILL proposals.
+type GmailExpenseStagePayload struct {
+	ProviderID         string                  `json:"providerId,omitempty"`
+	ProviderName       string                  `json:"providerName"`
+	VendorInvoiceNo    string                  `json:"vendorInvoiceNo"`
+	VendorInvoiceDate  string                  `json:"vendorInvoiceDate"`
+	MatchedShipmentID       string                  `json:"matchedShipmentId,omitempty"`
+	IsReimbursement         bool                    `json:"isReimbursement,omitempty"`
+	ClearingAgentID         string                  `json:"clearingAgentId,omitempty"`
+	CHAReimburseInvoiceNo   string                  `json:"chaReimburseInvoiceNo,omitempty"`
+	CHAReimburseInvoiceDate string                  `json:"chaReimburseInvoiceDate,omitempty"`
+	RoundOffPaise           int64                   `json:"roundOffPaise,omitempty"`
+	Remarks                 string                  `json:"remarks,omitempty"`
+	Lines                   []GmailExpenseStageLine `json:"lines"`
+	TotalBasicINR      float64                 `json:"totalBasicInr"`
+	TotalGSTINR        float64                 `json:"totalGstInr"`
+	TotalTDSINR          float64 `json:"totalTdsInr"`
+	TotalGrossINR        float64 `json:"totalGrossInr"`
+	ConfirmTotalMismatch bool    `json:"confirmTotalMismatch,omitempty"`
+	VendorProfileID      string  `json:"vendorProfileId,omitempty"`
+	SourceFilename       string  `json:"sourceFilename,omitempty"`
+}
+
+// GmailCustomsReplyPayload holds a reviewable draft reply to a customs query (never auto-sent).
+type GmailCustomsReplyPayload struct {
+	QuerySummary     string   `json:"querySummary"`
+	MatchedPartNos   []string `json:"matchedPartNos"`
+	MatchedHSNCodes  []string `json:"matchedHsnCodes"`
+	DraftReplyText   string   `json:"draftReplyText"`
+	ReferencedBOENos []string `json:"referencedBoeNos,omitempty"`
+}
+
+// GmailPaymentStagePayload holds extracted TT/wire remittance advice fields for STAGE_PAYMENT proposals.
+type GmailPaymentStagePayload struct {
+	SupplierID      string  `json:"supplierId,omitempty"`
+	SupplierName    string  `json:"supplierName"`
+	ReferenceNumber string  `json:"referenceNumber"`
+	PaymentDate     string  `json:"paymentDate"`
+	Currency           string  `json:"currency"`
+	ExchangeRate       float64 `json:"exchangeRate"`
+	Amount             float64 `json:"amount"`
+	PaymentMode        string  `json:"paymentMode"`
+	PaymentType        string  `json:"paymentType,omitempty"` // SINGLE_INVOICE | PO_ADVANCE
+	BankName           string  `json:"bankName,omitempty"`
+	MatchedPOID        string  `json:"matchedPoId,omitempty"`
+	MatchedPONumber    string  `json:"matchedPoNumber,omitempty"`
+	MatchedInvoiceID   string  `json:"matchedInvoiceId,omitempty"`
+	MatchedMilestoneID string  `json:"matchedMilestoneId,omitempty"`
+}
+
+// GmailComplianceAttachPayload holds COO/BIS/Insurance/BL attachment metadata for ATTACH_COMPLIANCE_DOC.
+type GmailComplianceAttachPayload struct {
+	DocumentKind      string `json:"documentKind"` // COO | BIS | INSURANCE | BL | OTHER
+	DocumentNumber    string `json:"documentNumber,omitempty"`
+	DocumentDate      string `json:"documentDate,omitempty"`
+	MatchedShipmentID string `json:"matchedShipmentId,omitempty"`
+	MatchedBOEID      string `json:"matchedBoeId,omitempty"`
+	SourceFilename    string `json:"sourceFilename,omitempty"`
+	Notes             string `json:"notes,omitempty"`
+}
+
+// ApproveGmailSubProposalInput approves one of the 5 Gmail Agent 2.0 sub-proposal actions.
+type ApproveGmailSubProposalInput struct {
+	ProposalID     string `json:"proposalId"`
+	SubPayloadJSON string `json:"subPayloadJson"`
+}
+
+// ApproveGmailSubProposalResult reports the staged ERP entity and any vendor-memory correction outcomes.
+type ApproveGmailSubProposalResult struct {
+	Detail              GmailProposalDetail   `json:"detail"`
+	ApprovedEntityType  string                `json:"approvedEntityType"`
+	ApprovedEntityID    string                `json:"approvedEntityId"`
+	CorrectionOutcomes  []AICorrectionOutcome `json:"correctionOutcomes,omitempty"`
 }

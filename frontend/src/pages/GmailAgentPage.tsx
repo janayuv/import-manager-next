@@ -62,6 +62,11 @@ import {
 import { aiService, type AISettings } from '@/services/ai-service';
 import { openExternalURL } from '@/services/app-service';
 import {
+  GmailV2SubProposalEditor,
+  V2_SUB_PROPOSAL_ACTIONS,
+} from '@/components/gmail/GmailV2SubProposalEditor';
+import { GmailVendorMemoryTab } from '@/components/gmail/GmailVendorMemoryTab';
+import {
   gmailAgentService,
   type ApproveGmailInvoiceLineInput,
   type GmailAgentConfig,
@@ -445,9 +450,12 @@ export function GmailAgentPage() {
     approvedCount: 0,
     rejectedCount: 0,
     ignoredCount: 0,
+    obsoleteCount: 0,
   });
 
   const [queueFilter, setQueueFilter] = React.useState<QueueFilter>('NEEDS_ACTION');
+  const [actionFilter, setActionFilter] = React.useState<string>('ALL');
+  const [vendorMemoryOpen, setVendorMemoryOpen] = React.useState(false);
   const [queueOpen, setQueueOpen] = React.useState(true);
   const [proposals, setProposals] = React.useState<GmailProposalSummary[]>([]);
   const [loadingList, setLoadingList] = React.useState(true);
@@ -1218,6 +1226,10 @@ export function GmailAgentPage() {
             <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
             {syncing ? 'Syncing...' : 'Sync Now'}
           </Button>
+          <Button size="sm" variant="outline" onClick={() => setVendorMemoryOpen(true)}>
+            <Sparkles className="h-4 w-4 text-primary" />
+            Vendor Memory
+          </Button>
           <Button size="sm" variant="outline" onClick={handleOpenSettings}>
             <Settings2 className="h-4 w-4" />
             Settings
@@ -1249,6 +1261,30 @@ export function GmailAgentPage() {
                 </TabsTrigger>
               </TabsList>
             </Tabs>
+            <div className="mt-2 flex flex-wrap gap-1">
+              {[
+                { key: 'ALL', label: 'All' },
+                { key: 'SHIPMENTS', label: 'Shipments' },
+                { key: 'STAGE_BOE', label: 'BOE' },
+                { key: 'STAGE_EXPENSE_BILL', label: 'Expenses' },
+                { key: 'DRAFT_CUSTOMS_REPLY', label: 'Queries' },
+                { key: 'STAGE_PAYMENT', label: 'Payments' },
+                { key: 'ATTACH_COMPLIANCE_DOC', label: 'Compliance' },
+              ].map((pill) => (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setActionFilter(pill.key)}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] transition ${
+                    actionFilter === pill.key
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
           </CardHeader>
           <CardContent className="flex-1 space-y-2 overflow-y-auto max-h-[calc(100vh-260px)]">
             {loadingList ? (
@@ -1261,7 +1297,15 @@ export function GmailAgentPage() {
                 No proposals in this tab. Click <strong>Sync Now</strong> to poll Gmail for logistics emails.
               </div>
             ) : (
-              proposals.map((p) => {
+              proposals
+                .filter((p) => {
+                  if (actionFilter === 'ALL') return true;
+                  if (actionFilter === 'SHIPMENTS') {
+                    return p.proposalAction === 'CREATE_SHIPMENT' || p.proposalAction === 'UPDATE_SHIPMENT';
+                  }
+                  return p.proposalAction === actionFilter;
+                })
+                .map((p) => {
                 const isSelected = p.id === selectedProposalId;
                 return (
                   <button
@@ -1289,6 +1333,17 @@ export function GmailAgentPage() {
                       <Badge variant="outline" className="text-[10px]">
                         {p.proposalAction}
                       </Badge>
+                      {p.siblingCount > 1 && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          #{p.proposalSeq} of {p.siblingCount}
+                        </Badge>
+                      )}
+                      {p.appliedRuleCount > 0 && (
+                        <Badge variant="outline" className="border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[10px]">
+                          <Sparkles className="h-2.5 w-2.5 mr-0.5" />
+                          {p.appliedRuleCount} rule{p.appliedRuleCount > 1 ? 's' : ''}
+                        </Badge>
+                      )}
                       {p.duplicateWarning && (
                         <Badge
                           variant="outline"
@@ -1393,6 +1448,20 @@ export function GmailAgentPage() {
                   </CardContent>
                 )}
               </Card>
+
+              {/* Gmail Agent 2.0 Sub-Proposal Editor (BOE, Expenses, Customs Reply, Payment, Compliance) */}
+              {V2_SUB_PROPOSAL_ACTIONS.has(detail.summary.proposalAction) && (
+                <GmailV2SubProposalEditor
+                  detail={detail}
+                  canWrite={canWrite}
+                  onUpdated={(next) => {
+                    setDetail(next);
+                    void Promise.all([loadHeaderAndCounts(), loadProposals(queueFilter, true)]);
+                  }}
+                  onReject={() => setRejectOpen(true)}
+                  onIgnore={() => void handleIgnore()}
+                />
+              )}
 
               {/* Missing Master Alert Banner */}
               {hasMissingMasters && (
@@ -2933,6 +3002,18 @@ export function GmailAgentPage() {
               Save Settings
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={vendorMemoryOpen} onOpenChange={setVendorMemoryOpen}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Vendor Memory Rules</DialogTitle>
+            <DialogDescription>
+              Inspect, toggle, confirm, or delete learned extraction rules and expense-type aliases.
+            </DialogDescription>
+          </DialogHeader>
+          <GmailVendorMemoryTab canWrite={canWrite} />
         </DialogContent>
       </Dialog>
     </div>

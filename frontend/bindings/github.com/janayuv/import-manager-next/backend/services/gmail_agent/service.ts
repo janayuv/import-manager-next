@@ -36,11 +36,27 @@ export function ApproveProposal($in: models$0.ApproveGmailProposalInput): $Cance
 }
 
 /**
+ * ApproveSubProposal commits any of the 5 Gmail Agent 2.0 sub-proposal actions strictly through
+ * the canonical ERP domain services (expenses.Service, boe.Service, payment_po.Service) — NEVER via
+ * direct SQL inserts into ERP financial tables.
+ * It enforces:
+ *   - per-proposal in-flight concurrency lock + atomic status guard (no double-approval!)
+ *   - server-side Go tax/round-off/allocation recomputation
+ *   - durable attachment persistence (expense_attachments / boe_attachments) BEFORE encrypted blob wipe
+ *   - label-based (never index-based) vendor memory alias learning
+ */
+export function ApproveSubProposal($in: models$0.ApproveGmailSubProposalInput): $CancellablePromise<models$0.ApproveGmailSubProposalResult> {
+    return $Call.ByID(4194999717, $in).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * CompleteOAuthCode manually exchanges an authorization code for tokens (CLI/headless fallback or tests).
  */
 export function CompleteOAuthCode(code: string, state: string): $CancellablePromise<models$0.GmailOAuthStatus> {
     return $Call.ByID(1037418433, code, state).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -56,7 +72,7 @@ export function Disconnect(): $CancellablePromise<void> {
  */
 export function GetAttachmentPayload(attachmentID: string): $CancellablePromise<models$0.GmailAttachmentPayload> {
     return $Call.ByID(2717296423, attachmentID).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType3($result);
     });
 }
 
@@ -65,7 +81,7 @@ export function GetAttachmentPayload(attachmentID: string): $CancellablePromise<
  */
 export function GetConfig(): $CancellablePromise<models$0.GmailAgentConfig> {
     return $Call.ByID(2427130244).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
 }
 
@@ -74,7 +90,7 @@ export function GetConfig(): $CancellablePromise<models$0.GmailAgentConfig> {
  */
 export function GetOAuthStatus(): $CancellablePromise<models$0.GmailOAuthStatus> {
     return $Call.ByID(2884736795).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -83,7 +99,7 @@ export function GetOAuthStatus(): $CancellablePromise<models$0.GmailOAuthStatus>
  */
 export function GetPendingCount(): $CancellablePromise<models$0.GmailSyncCounts> {
     return $Call.ByID(3667555084).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType5($result);
     });
 }
 
@@ -110,7 +126,7 @@ export function IgnoreProposal(proposalID: string): $CancellablePromise<models$0
  */
 export function ListPendingAttachmentPreps(): $CancellablePromise<models$0.GmailPendingAttachment[]> {
     return $Call.ByID(1439575880).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType7($result);
     });
 }
 
@@ -119,7 +135,7 @@ export function ListPendingAttachmentPreps(): $CancellablePromise<models$0.Gmail
  */
 export function ListProposals(statusFilter: string): $CancellablePromise<models$0.GmailProposalSummary[]> {
     return $Call.ByID(3634268505, statusFilter).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType9($result);
     });
 }
 
@@ -207,7 +223,7 @@ export function SaveClientConfig($in: models$0.GmailOAuthClientInput): $Cancella
  */
 export function SaveConfig($in: models$0.SaveGmailAgentConfigInput): $CancellablePromise<models$0.GmailAgentConfig> {
     return $Call.ByID(1022764201, $in).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
 }
 
@@ -216,6 +232,13 @@ export function SaveConfig($in: models$0.SaveGmailAgentConfigInput): $Cancellabl
  */
 export function SetAIExtractor(ai: $models.AIExtractor): $CancellablePromise<void> {
     return $Call.ByID(3484630052, ai);
+}
+
+/**
+ * SetBOEService wires *boe.Service so STAGE_BOE and ATTACH_COMPLIANCE_DOC use canonical BOE validation, auditing, and boe_attachments storage.
+ */
+export function SetBOEService(svc: $models.BOEStager): $CancellablePromise<void> {
+    return $Call.ByID(3918587495, svc);
 }
 
 /**
@@ -233,6 +256,20 @@ export function SetEventEmitter(fn: any): $CancellablePromise<void> {
 }
 
 /**
+ * SetExpensesService wires *expenses.Service so STAGE_EXPENSE_BILL uses canonical validation, tax math, idempotency, allocation, and attachment storage.
+ */
+export function SetExpensesService(svc: $models.ExpenseStager): $CancellablePromise<void> {
+    return $Call.ByID(2897064914, svc);
+}
+
+/**
+ * SetPaymentPOService wires *payment_po.Service so STAGE_PAYMENT uses canonical voucher numbering, allocations, and audit logging.
+ */
+export function SetPaymentPOService(svc: $models.PaymentStager): $CancellablePromise<void> {
+    return $Call.ByID(826225672, svc);
+}
+
+/**
  * SetRestoreControl attaches the process-wide RestoreControl barrier for sync and scheduled polling guards.
  */
 export function SetRestoreControl(rc: connection$0.RestoreControl | null): $CancellablePromise<void> {
@@ -245,6 +282,13 @@ export function SetRestoreControl(rc: connection$0.RestoreControl | null): $Canc
  */
 export function SetScheduledAIExtractor(ai: $models.AIExtractor): $CancellablePromise<void> {
     return $Call.ByID(1212013553, ai);
+}
+
+/**
+ * SetVendorMemory wires hardened self-learning vendor memory into Gmail Agent 2.0.
+ */
+export function SetVendorMemory(vm: $models.VendorMemory): $CancellablePromise<void> {
+    return $Call.ByID(3254106871, vm);
 }
 
 /**
@@ -269,7 +313,7 @@ export function SubmitPreparedEmail(emailID: string, prepared: models$0.GmailPre
  */
 export function SyncNow(): $CancellablePromise<models$0.GmailSyncResult> {
     return $Call.ByID(1513152863).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
 }
 
@@ -278,18 +322,19 @@ export function SyncNow(): $CancellablePromise<models$0.GmailSyncResult> {
  */
 export function TestConnection(): $CancellablePromise<models$0.GmailOAuthStatus> {
     return $Call.ByID(1979959522).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = models$0.GmailProposalDetail.createFrom;
-const $$createType1 = models$0.GmailOAuthStatus.createFrom;
-const $$createType2 = models$0.GmailAttachmentPayload.createFrom;
-const $$createType3 = models$0.GmailAgentConfig.createFrom;
-const $$createType4 = models$0.GmailSyncCounts.createFrom;
-const $$createType5 = models$0.GmailPendingAttachment.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = models$0.GmailProposalSummary.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = models$0.GmailSyncResult.createFrom;
+const $$createType1 = models$0.ApproveGmailSubProposalResult.createFrom;
+const $$createType2 = models$0.GmailOAuthStatus.createFrom;
+const $$createType3 = models$0.GmailAttachmentPayload.createFrom;
+const $$createType4 = models$0.GmailAgentConfig.createFrom;
+const $$createType5 = models$0.GmailSyncCounts.createFrom;
+const $$createType6 = models$0.GmailPendingAttachment.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = models$0.GmailProposalSummary.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = models$0.GmailSyncResult.createFrom;

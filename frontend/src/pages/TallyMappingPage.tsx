@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { TallyAuditLogTab } from '@/components/tally/TallyAuditLogTab';
+import { TallyAIMappingDialog } from '@/components/tally/TallyAIMappingDialog';
 import { TallyExpenseSettingsCard } from '@/components/tally/TallyExpenseSettingsCard';
 import {
   TallyExpenseTypesTab,
@@ -107,6 +108,7 @@ const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
   writeTimeoutSec: 15,
   livePushEnabled: false,
   requireDeliveryForPush: true,
+  aiFirewallStrictBlock: false,
   expenseVoucherType: 'Expenses Journal',
   expenseCgstLedger: 'CGST Receivable',
   expenseSgstLedger: 'SGST Receivable',
@@ -139,6 +141,7 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
     writeTimeoutSec: s.writeTimeoutSec > 0 ? s.writeTimeoutSec : 15,
     livePushEnabled: Boolean(s.livePushEnabled),
     requireDeliveryForPush: Boolean(s.requireDeliveryForPush),
+    aiFirewallStrictBlock: Boolean(s.aiFirewallStrictBlock),
     expenseVoucherType: s.expenseVoucherType || 'Expenses Journal',
     expenseCgstLedger: s.expenseCgstLedger || 'CGST Receivable',
     expenseSgstLedger: s.expenseSgstLedger || 'SGST Receivable',
@@ -163,6 +166,7 @@ export function TallyMappingPage() {
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [waitingForCompanySwitch, setWaitingForCompanySwitch] = React.useState(false);
+  const [aiMapDialogOpen, setAiMapDialogOpen] = React.useState(false);
   const [pushInProgressDuringSwitch, setPushInProgressDuringSwitch] = React.useState(false);
 
   const [settingsForm, setSettingsForm] = React.useState<TallySettingsInput>(DEFAULT_SETTINGS_INPUT);
@@ -1143,12 +1147,26 @@ export function TallyMappingPage() {
       )}
 
       <Tabs defaultValue="mappings" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="mappings">Settings &amp; Mappings</TabsTrigger>
-          <TabsTrigger value="service-providers">Service Providers</TabsTrigger>
-          <TabsTrigger value="expense-types">Expense Types</TabsTrigger>
-          <TabsTrigger value="audit-log">Push History / Audit Log</TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="mappings">Settings &amp; Mappings</TabsTrigger>
+            <TabsTrigger value="service-providers">Service Providers</TabsTrigger>
+            <TabsTrigger value="expense-types">Expense Types</TabsTrigger>
+            <TabsTrigger value="audit-log">Push History / Audit Log</TabsTrigger>
+          </TabsList>
+          {canEdit && typeof tallyService?.suggestUnmappedMappings === 'function' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setAiMapDialogOpen(true)}
+              className="gap-1.5"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              AI Auto-Map Unmapped
+            </Button>
+          )}
+        </div>
 
         <TabsContent value="mappings" className="space-y-6">
           {/* Card 1: Connection & Company Lock */}
@@ -1367,6 +1385,26 @@ export function TallyMappingPage() {
                   disabled={!canEdit}
                   onCheckedChange={(checked) =>
                     setSettingsForm((prev) => ({ ...prev, requireDeliveryForPush: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/20 p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tally-ai-strict-block" className="text-sm font-medium">
+                    Strict-block HIGH_RISK AI Firewall findings (Check 6)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    By default, Check 6 findings warn and allow push. Enable to block live push until unacknowledged HIGH_RISK findings are acknowledged with a reason.
+                  </p>
+                </div>
+                <Switch
+                  id="tally-ai-strict-block"
+                  aria-label="Strict-block HIGH_RISK AI Firewall findings"
+                  checked={settingsForm.aiFirewallStrictBlock}
+                  disabled={!canEdit}
+                  onCheckedChange={(checked) =>
+                    setSettingsForm((prev) => ({ ...prev, aiFirewallStrictBlock: checked }))
                   }
                 />
               </div>
@@ -1835,6 +1873,12 @@ export function TallyMappingPage() {
           />
         </TabsContent>
       </Tabs>
+
+      <TallyAIMappingDialog
+        open={aiMapDialogOpen}
+        onOpenChange={setAiMapDialogOpen}
+        onApplied={() => void loadAll()}
+      />
     </div>
   );
 }

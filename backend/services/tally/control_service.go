@@ -183,3 +183,43 @@ func (c *ControlService) UndoExpenseManualDone(logID, reason string) error {
 func (c *ControlService) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.TallyExpenseScanMatch, error) {
 	return c.svc.ScanTallyExpenseMatches(expenseInvoiceIDs)
 }
+
+// SuggestUnmappedMappings generates deterministic and AI-assisted Tally ledger mapping suggestions for unmapped entities.
+func (c *ControlService) SuggestUnmappedMappings(mappingKind string) ([]models.TallyAIMappingSuggestion, error) {
+	return c.svc.SuggestUnmappedMappings(mappingKind)
+}
+
+// ListMappingSuggestions lists stored Tally AI mapping suggestions filtered by status (ALL, PENDING, ACCEPTED, REJECTED).
+func (c *ControlService) ListMappingSuggestions(status string) ([]models.TallyAIMappingSuggestion, error) {
+	return c.svc.ListMappingSuggestions(status)
+}
+
+// ApplyMappingSuggestions transactionally commits selected PENDING mapping suggestions.
+func (c *ControlService) ApplyMappingSuggestions(ids []string) (int, error) {
+	return c.svc.ApplyMappingSuggestions(ids)
+}
+
+// RejectMappingSuggestions marks selected PENDING mapping suggestions as REJECTED.
+func (c *ControlService) RejectMappingSuggestions(ids []string) (int, error) {
+	return c.svc.RejectMappingSuggestions(ids)
+}
+
+// RunPrePushAudit runs Check 6 deterministic + AI compliance auditing for a shipment or expense voucher.
+func (c *ControlService) RunPrePushAudit(targetKind, targetID, entryKind string) (models.TallyAIAuditReport, error) {
+	return c.svc.RunPrePushAudit(targetKind, targetID, entryKind)
+}
+
+// GetLatestPrePushAudit returns the latest stored audit report matching the given target and source hash.
+func (c *ControlService) GetLatestPrePushAudit(targetKind, targetID, entryKind, sourceHash string) (*models.TallyAIAuditReport, error) {
+	return c.svc.GetLatestPrePushAudit(targetKind, targetID, entryKind, sourceHash)
+}
+
+// AcknowledgeAuditFinding records an operator acknowledgement with required reason on a Check 6 finding.
+func (c *ControlService) AcknowledgeAuditFinding(findingID, reason string) (models.TallyAIAuditFinding, error) {
+	return c.svc.AcknowledgeAuditFinding(findingID, reason)
+}
+
+// DiagnoseLogError analyzes a FAILED, INCIDENT, or UNKNOWN Tally push log deterministically and optionally via AI.
+func (c *ControlService) DiagnoseLogError(logKind, logID string) (models.TallyAIDiagnosisResult, error) {
+	return c.svc.DiagnoseLogError(logKind, logID)
+}

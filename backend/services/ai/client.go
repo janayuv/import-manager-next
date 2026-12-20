@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +25,7 @@ const (
 	ProviderGoogle     = "google"
 	ProviderDeepSeek   = "deepseek"
 	ProviderAnthropic  = "anthropic"
+	ProviderLocal      = "local"
 
 	DefaultProvider        = ProviderOpenRouter
 	DefaultBaseURL         = "https://openrouter.ai/api/v1"
@@ -29,12 +33,14 @@ const (
 	GoogleGeminiBaseURL    = "https://generativelanguage.googleapis.com/v1beta"
 	DeepSeekBaseURL        = "https://api.deepseek.com/v1"
 	AnthropicBaseURL       = "https://api.anthropic.com/v1"
+	LocalDefaultBaseURL    = "http://localhost:11434/v1"
 	AnthropicAPIVersion    = "2023-06-01"
 	DefaultPrimaryModel    = "openrouter/free"
 	DefaultDailyCallLimit  = 45
 	MaxDailyCallLimit      = 5000
 	FreeTierMaxRPM         = 20
 	PaidProviderMaxRPM     = 60
+	LocalProviderMaxRPM    = 120
 	MaxPromptCharacters    = 36000
 	DefaultHTTPTimeout     = 45 * time.Second
 	OpenRouterReferer      = "https://github.com/janayuv/import-manager-next"
@@ -47,6 +53,31 @@ var SupportedProviders = []string{
 	ProviderGoogle,
 	ProviderDeepSeek,
 	ProviderAnthropic,
+	ProviderLocal,
+}
+
+type completionUsage struct {
+	PromptTokens     int64
+	CompletionTokens int64
+}
+
+func validateLocalBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return LocalDefaultBaseURL, nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid local AI base URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("local AI base URL must use http:// or https://")
+	}
+	if strings.TrimSpace(parsed.Host) == "" {
+		return "", errors.New("local AI base URL must include a host")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 func normalizeProvider(raw string) string {
@@ -72,6 +103,8 @@ func NormalizeSupportedProvider(raw string) (string, bool) {
 		return ProviderDeepSeek, true
 	case ProviderAnthropic, "claude", "anthropic claude":
 		return ProviderAnthropic, true
+	case ProviderLocal, "ollama", "lmstudio", "lm-studio":
+		return ProviderLocal, true
 	default:
 		return "", false
 	}
@@ -87,6 +120,8 @@ func providerDisplayName(provider string) string {
 		return "DeepSeek"
 	case ProviderAnthropic:
 		return "Anthropic Claude"
+	case ProviderLocal:
+		return "Local AI (Ollama / LM Studio)"
 	default:
 		return "OpenRouter"
 	}
@@ -102,6 +137,8 @@ func providerKeyAccount(provider string) string {
 		return crypto.DeepSeekAPIKeyAccount
 	case ProviderAnthropic:
 		return crypto.AnthropicAPIKeyAccount
+	case ProviderLocal:
+		return crypto.LocalAIAPIKeyAccount
 	default:
 		return crypto.OpenRouterAPIKeyAccount
 	}
@@ -117,6 +154,8 @@ func providerDefaultBaseURL(provider string) string {
 		return DeepSeekBaseURL
 	case ProviderAnthropic:
 		return AnthropicBaseURL
+	case ProviderLocal:
+		return LocalDefaultBaseURL
 	default:
 		return DefaultBaseURL
 	}
@@ -132,16 +171,22 @@ func providerDefaultModel(provider string) string {
 		return "deepseek-chat"
 	case ProviderAnthropic:
 		return "claude-sonnet-4-20250514"
+	case ProviderLocal:
+		return "qwen2.5:14b"
 	default:
 		return DefaultPrimaryModel
 	}
 }
 
 func providerMaxRPM(provider string) int {
-	if normalizeProvider(provider) == ProviderOpenRouter {
+	switch normalizeProvider(provider) {
+	case ProviderOpenRouter:
 		return FreeTierMaxRPM
+	case ProviderLocal:
+		return LocalProviderMaxRPM
+	default:
+		return PaidProviderMaxRPM
 	}
-	return PaidProviderMaxRPM
 }
 
 // DefaultFallbackModels lists reliable OpenRouter :free models used when the primary model is throttled or unavailable.
@@ -214,6 +259,10 @@ type chatCompletionResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int64 `json:"prompt_tokens"`
+		CompletionTokens int64 `json:"completion_tokens"`
+	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 		Code    any    `json:"code"`
@@ -284,7 +333,7 @@ func callProviderChat(
 	userPrompt string,
 	imageDataURLs []string,
 	maxTokens int,
-) (string, string, error) {
+) (string, string, completionUsage, error) {
 	switch normalizeProvider(provider) {
 	case ProviderGoogle:
 		return callGoogleGemini(ctx, httpClient, baseURL, apiKey, model, systemPrompt, userPrompt, imageDataURLs, maxTokens)
@@ -306,7 +355,7 @@ func callOpenAICompatible(
 	userPrompt string,
 	imageDataURLs []string,
 	maxTokens int,
-) (string, string, error) {
+) (string, string, completionUsage, error) {
 	normProvider := normalizeProvider(provider)
 	effectiveImages := imageDataURLs
 	// Standard DeepSeek API chat/reasoner endpoints reject OpenAI image_url content blocks; fall back to extracted text.
@@ -351,14 +400,16 @@ func callOpenAICompatible(
 
 	rawReq, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal %s request: %w", providerDisplayName(normProvider), err)
+		return "", "", completionUsage{}, fmt.Errorf("marshal %s request: %w", providerDisplayName(normProvider), err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return "", "", fmt.Errorf("build %s request: %w", providerDisplayName(normProvider), err)
+		return "", "", completionUsage{}, fmt.Errorf("build %s request: %w", providerDisplayName(normProvider), err)
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if normProvider == ProviderOpenRouter {
 		req.Header.Set("HTTP-Referer", OpenRouterReferer)
@@ -367,13 +418,13 @@ func callOpenAICompatible(
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("call %s: %w", providerDisplayName(normProvider), err)
+		return "", "", completionUsage{}, fmt.Errorf("call %s: %w", providerDisplayName(normProvider), err)
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("read %s response: %w", providerDisplayName(normProvider), err)
+		return "", "", completionUsage{}, fmt.Errorf("read %s response: %w", providerDisplayName(normProvider), err)
 	}
 
 	var parsed chatCompletionResponse
@@ -387,15 +438,15 @@ func callOpenAICompatible(
 		if len(msg) > 240 {
 			msg = msg[:240] + "..."
 		}
-		return "", "", &providerAPIError{Provider: normProvider, StatusCode: resp.StatusCode, Message: msg}
+		return "", "", completionUsage{}, &providerAPIError{Provider: normProvider, StatusCode: resp.StatusCode, Message: msg}
 	}
 
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return "", "", &providerAPIError{Provider: normProvider, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+		return "", "", completionUsage{}, &providerAPIError{Provider: normProvider, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
 	}
 
 	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
-		return "", "", &providerAPIError{
+		return "", "", completionUsage{}, &providerAPIError{
 			Provider:   normProvider,
 			StatusCode: http.StatusBadGateway,
 			Message:    fmt.Sprintf("%s returned an empty completion (model may have exhausted reasoning tokens or returned blank output)", normProvider),
@@ -407,7 +458,12 @@ func callOpenAICompatible(
 	if resolvedModel == "" {
 		resolvedModel = model
 	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), resolvedModel, nil
+	var usage completionUsage
+	if parsed.Usage != nil {
+		usage.PromptTokens = parsed.Usage.PromptTokens
+		usage.CompletionTokens = parsed.Usage.CompletionTokens
+	}
+	return strings.TrimSpace(parsed.Choices[0].Message.Content), resolvedModel, usage, nil
 }
 
 func callGoogleGemini(
@@ -420,7 +476,7 @@ func callGoogleGemini(
 	userPrompt string,
 	imageDataURLs []string,
 	maxTokens int,
-) (string, string, error) {
+) (string, string, completionUsage, error) {
 	cleanModel := strings.TrimPrefix(strings.TrimSpace(model), "models/")
 	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/models/" + cleanModel + ":generateContent"
 
@@ -459,24 +515,24 @@ func callGoogleGemini(
 
 	rawReq, err := json.Marshal(reqMap)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal Google Gemini request: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("marshal Google Gemini request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return "", "", fmt.Errorf("build Google Gemini request: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("build Google Gemini request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", apiKey)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("call Google Gemini: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("call Google Gemini: %w", err)
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("read Google Gemini response: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("read Google Gemini response: %w", err)
 	}
 
 	var parsed struct {
@@ -487,6 +543,10 @@ func callGoogleGemini(
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		UsageMetadata *struct {
+			PromptTokenCount     int64 `json:"promptTokenCount"`
+			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+		} `json:"usageMetadata"`
 		ModelVersion string `json:"modelVersion"`
 		Error        *struct {
 			Code    int    `json:"code"`
@@ -503,10 +563,10 @@ func callGoogleGemini(
 		if len(msg) > 240 {
 			msg = msg[:240] + "..."
 		}
-		return "", "", &providerAPIError{Provider: ProviderGoogle, StatusCode: resp.StatusCode, Message: msg}
+		return "", "", completionUsage{}, &providerAPIError{Provider: ProviderGoogle, StatusCode: resp.StatusCode, Message: msg}
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return "", "", &providerAPIError{Provider: ProviderGoogle, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+		return "", "", completionUsage{}, &providerAPIError{Provider: ProviderGoogle, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
 	}
 
 	var textParts []string
@@ -519,7 +579,7 @@ func callGoogleGemini(
 	}
 	reply := strings.TrimSpace(strings.Join(textParts, "\n"))
 	if reply == "" {
-		return "", "", &providerAPIError{
+		return "", "", completionUsage{}, &providerAPIError{
 			Provider:   ProviderGoogle,
 			StatusCode: http.StatusBadGateway,
 			Message:    "google gemini returned an empty response",
@@ -530,7 +590,12 @@ func callGoogleGemini(
 	if resolved == "" {
 		resolved = cleanModel
 	}
-	return reply, resolved, nil
+	var usage completionUsage
+	if parsed.UsageMetadata != nil {
+		usage.PromptTokens = parsed.UsageMetadata.PromptTokenCount
+		usage.CompletionTokens = parsed.UsageMetadata.CandidatesTokenCount
+	}
+	return reply, resolved, usage, nil
 }
 
 func callAnthropicClaude(
@@ -543,7 +608,7 @@ func callAnthropicClaude(
 	userPrompt string,
 	imageDataURLs []string,
 	maxTokens int,
-) (string, string, error) {
+) (string, string, completionUsage, error) {
 	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/messages"
 
 	contentBlocks := make([]map[string]any, 0, 1+len(imageDataURLs))
@@ -586,11 +651,11 @@ func callAnthropicClaude(
 
 	rawReq, err := json.Marshal(reqMap)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal Anthropic request: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("marshal Anthropic request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return "", "", fmt.Errorf("build Anthropic request: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("build Anthropic request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", apiKey)
@@ -598,13 +663,13 @@ func callAnthropicClaude(
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("call Anthropic: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("call Anthropic: %w", err)
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("read Anthropic response: %w", err)
+		return "", "", completionUsage{}, fmt.Errorf("read Anthropic response: %w", err)
 	}
 
 	var parsed struct {
@@ -613,6 +678,10 @@ func callAnthropicClaude(
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		Usage *struct {
+			InputTokens  int64 `json:"input_tokens"`
+			OutputTokens int64 `json:"output_tokens"`
+		} `json:"usage"`
 		Error *struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
@@ -628,10 +697,10 @@ func callAnthropicClaude(
 		if len(msg) > 240 {
 			msg = msg[:240] + "..."
 		}
-		return "", "", &providerAPIError{Provider: ProviderAnthropic, StatusCode: resp.StatusCode, Message: msg}
+		return "", "", completionUsage{}, &providerAPIError{Provider: ProviderAnthropic, StatusCode: resp.StatusCode, Message: msg}
 	}
 	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-		return "", "", &providerAPIError{Provider: ProviderAnthropic, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
+		return "", "", completionUsage{}, &providerAPIError{Provider: ProviderAnthropic, StatusCode: http.StatusBadGateway, Message: parsed.Error.Message}
 	}
 
 	var textParts []string
@@ -642,7 +711,7 @@ func callAnthropicClaude(
 	}
 	reply := strings.TrimSpace(strings.Join(textParts, "\n"))
 	if reply == "" {
-		return "", "", &providerAPIError{
+		return "", "", completionUsage{}, &providerAPIError{
 			Provider:   ProviderAnthropic,
 			StatusCode: http.StatusBadGateway,
 			Message:    "anthropic claude returned an empty response",
@@ -653,15 +722,21 @@ func callAnthropicClaude(
 	if resolved == "" {
 		resolved = model
 	}
-	return reply, resolved, nil
+	var usage completionUsage
+	if parsed.Usage != nil {
+		usage.PromptTokens = parsed.Usage.InputTokens
+		usage.CompletionTokens = parsed.Usage.OutputTokens
+	}
+	return reply, resolved, usage, nil
 }
 
 type openRouterModelsResponse struct {
 	Data []struct {
-		ID            string `json:"id"`
-		Name          string `json:"name"`
-		ContextLength int    `json:"context_length"`
-		Architecture  struct {
+		ID                  string   `json:"id"`
+		Name                string   `json:"name"`
+		ContextLength       int      `json:"context_length"`
+		SupportedParameters []string `json:"supported_parameters"`
+		Architecture        struct {
 			Modality         string   `json:"modality"`
 			OutputModalities []string `json:"output_modalities"`
 		} `json:"architecture"`
@@ -763,6 +838,7 @@ func fetchOpenRouterFreeModels(
 			Name:          name,
 			ContextLength: item.ContextLength,
 			Modality:      strings.TrimSpace(item.Architecture.Modality),
+			SupportsTools: slices.Contains(item.SupportedParameters, "tools"),
 		})
 	}
 
@@ -782,35 +858,42 @@ func defaultProviderModelPresets(provider string) []models.AIFreeModelOption {
 	switch normalizeProvider(provider) {
 	case ProviderOpenAI:
 		return []models.AIFreeModelOption{
-			{ID: "gpt-4o-mini", Name: "GPT-4o mini (Fast & Vision)", ContextLength: 128000, Modality: "text+image->text"},
-			{ID: "gpt-4o", Name: "GPT-4o (High Accuracy + Vision)", ContextLength: 128000, Modality: "text+image->text"},
-			{ID: "gpt-4.1-mini", Name: "GPT-4.1 mini (1M Context + Vision)", ContextLength: 1000000, Modality: "text+image->text"},
-			{ID: "gpt-4.1", Name: "GPT-4.1 (Flagship + Vision)", ContextLength: 1000000, Modality: "text+image->text"},
-			{ID: "o4-mini", Name: "o4-mini (Reasoning + Vision)", ContextLength: 200000, Modality: "text+image->text"},
+			{ID: "gpt-4o-mini", Name: "GPT-4o mini (Fast & Vision)", ContextLength: 128000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "gpt-4o", Name: "GPT-4o (High Accuracy + Vision)", ContextLength: 128000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "gpt-4.1-mini", Name: "GPT-4.1 mini (1M Context + Vision)", ContextLength: 1000000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "gpt-4.1", Name: "GPT-4.1 (Flagship + Vision)", ContextLength: 1000000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "o4-mini", Name: "o4-mini (Reasoning + Vision)", ContextLength: 200000, Modality: "text+image->text", SupportsTools: true},
 		}
 	case ProviderGoogle:
 		return []models.AIFreeModelOption{
-			{ID: "gemini-2.5-flash", Name: "Gemini 2.5 Flash (Fast + Vision)", ContextLength: 1048576, Modality: "text+image->text"},
-			{ID: "gemini-2.5-pro", Name: "Gemini 2.5 Pro (Complex Invoices + Vision)", ContextLength: 1048576, Modality: "text+image->text"},
-			{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", ContextLength: 1048576, Modality: "text+image->text"},
+			{ID: "gemini-2.5-flash", Name: "Gemini 2.5 Flash (Fast + Vision)", ContextLength: 1048576, Modality: "text+image->text", SupportsTools: true},
+			{ID: "gemini-2.5-pro", Name: "Gemini 2.5 Pro (Complex Invoices + Vision)", ContextLength: 1048576, Modality: "text+image->text", SupportsTools: true},
+			{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", ContextLength: 1048576, Modality: "text+image->text", SupportsTools: true},
 		}
 	case ProviderDeepSeek:
 		return []models.AIFreeModelOption{
-			{ID: "deepseek-chat", Name: "DeepSeek Chat (V3 — Text/Excel)", ContextLength: 65536, Modality: "text->text"},
-			{ID: "deepseek-reasoner", Name: "DeepSeek Reasoner (R1 — Text/Excel)", ContextLength: 65536, Modality: "text->text"},
+			{ID: "deepseek-chat", Name: "DeepSeek Chat (V3 — Text/Excel)", ContextLength: 65536, Modality: "text->text", SupportsTools: true},
+			{ID: "deepseek-reasoner", Name: "DeepSeek Reasoner (R1 — Text/Excel)", ContextLength: 65536, Modality: "text->text", SupportsTools: false},
 		}
 	case ProviderAnthropic:
 		return []models.AIFreeModelOption{
-			{ID: "claude-sonnet-4-20250514", Name: "Claude Sonnet 4 (Recommended + Vision)", ContextLength: 200000, Modality: "text+image->text"},
-			{ID: "claude-3-7-sonnet-latest", Name: "Claude 3.7 Sonnet (+ Vision)", ContextLength: 200000, Modality: "text+image->text"},
-			{ID: "claude-3-5-haiku-latest", Name: "Claude 3.5 Haiku (Fast)", ContextLength: 200000, Modality: "text+image->text"},
+			{ID: "claude-sonnet-4-20250514", Name: "Claude Sonnet 4 (Recommended + Vision)", ContextLength: 200000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "claude-3-7-sonnet-latest", Name: "Claude 3.7 Sonnet (+ Vision)", ContextLength: 200000, Modality: "text+image->text", SupportsTools: true},
+			{ID: "claude-3-5-haiku-latest", Name: "Claude 3.5 Haiku (Fast)", ContextLength: 200000, Modality: "text+image->text", SupportsTools: true},
+		}
+	case ProviderLocal:
+		return []models.AIFreeModelOption{
+			{ID: "qwen2.5:14b", Name: "Qwen 2.5 14B (Local, Tools)", ContextLength: 32768, Modality: "text->text", SupportsTools: true},
+			{ID: "llama3.1:8b", Name: "Llama 3.1 8B (Local, Fast + Tools)", ContextLength: 131072, Modality: "text->text", SupportsTools: true},
+			{ID: "qwen2.5-vl:7b", Name: "Qwen 2.5 VL 7B (Local Vision)", ContextLength: 32768, Modality: "text+image->text", SupportsTools: false},
+			{ID: "mistral-nemo:12b", Name: "Mistral Nemo 12B (Local + Tools)", ContextLength: 128000, Modality: "text->text", SupportsTools: true},
 		}
 	default:
 		return []models.AIFreeModelOption{
-			{ID: "openrouter/free", Name: "openrouter/free (Auto Free Router)", ContextLength: 200000, Modality: "text->text"},
-			{ID: "meta-llama/llama-3.3-70b-instruct:free", Name: "Llama 3.3 70B Instruct (:free)", ContextLength: 131072, Modality: "text->text"},
-			{ID: "qwen/qwen-2.5-72b-instruct:free", Name: "Qwen 2.5 72B Instruct (:free)", ContextLength: 32768, Modality: "text->text"},
-			{ID: "google/gemma-3-27b-it:free", Name: "Gemma 3 27B IT (:free)", ContextLength: 96000, Modality: "text+image->text"},
+			{ID: "openrouter/free", Name: "openrouter/free (Auto Free Router)", ContextLength: 200000, Modality: "text->text", SupportsTools: false},
+			{ID: "meta-llama/llama-3.3-70b-instruct:free", Name: "Llama 3.3 70B Instruct (:free)", ContextLength: 131072, Modality: "text->text", SupportsTools: false},
+			{ID: "qwen/qwen-2.5-72b-instruct:free", Name: "Qwen 2.5 72B Instruct (:free)", ContextLength: 32768, Modality: "text->text", SupportsTools: false},
+			{ID: "google/gemma-3-27b-it:free", Name: "Gemma 3 27B IT (:free)", ContextLength: 96000, Modality: "text+image->text", SupportsTools: false},
 		}
 	}
 }
@@ -826,7 +909,7 @@ func fetchProviderModels(
 	if normProvider == ProviderOpenRouter {
 		return fetchOpenRouterFreeModels(ctx, httpClient, baseURL)
 	}
-	if strings.TrimSpace(apiKey) == "" {
+	if normProvider != ProviderLocal && strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("%s API key is required to fetch live models (save key first or pick a preset)", providerDisplayName(normProvider))
 	}
 
@@ -843,7 +926,9 @@ func fetchProviderModels(
 		req.Header.Set("x-api-key", apiKey)
 		req.Header.Set("anthropic-version", AnthropicAPIVersion)
 	default:
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		if strings.TrimSpace(apiKey) != "" {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+		}
 	}
 
 	resp, err := httpClient.Do(req)
@@ -899,6 +984,7 @@ func fetchProviderModels(
 				Name:          name,
 				ContextLength: m.InputTokenLimit,
 				Modality:      "text+image->text",
+				SupportsTools: true,
 			})
 		}
 		sort.Slice(out, func(i, j int) bool {
@@ -941,6 +1027,9 @@ func fetchProviderModels(
 				continue
 			}
 		}
+		if normProvider == ProviderLocal && strings.Contains(lower, "embed") {
+			continue
+		}
 		seen[id] = true
 		label := strings.TrimSpace(item.DisplayName)
 		if label == "" {
@@ -950,13 +1039,25 @@ func fetchProviderModels(
 			label = id
 		}
 		modality := "text+image->text"
-		if normProvider == ProviderDeepSeek {
+		supportsTools := true
+		switch normProvider {
+		case ProviderDeepSeek:
 			modality = "text->text"
+			supportsTools = !strings.Contains(lower, "reasoner")
+		case ProviderOpenAI:
+			supportsTools = !strings.HasPrefix(lower, "o1-mini") && !strings.HasPrefix(lower, "o1-preview")
+		case ProviderLocal:
+			modality = "text->text"
+			if strings.Contains(lower, "vl") || strings.Contains(lower, "vision") || strings.Contains(lower, "llava") {
+				modality = "text+image->text"
+			}
+			supportsTools = !strings.Contains(lower, "embed")
 		}
 		out = append(out, models.AIFreeModelOption{
-			ID:       id,
-			Name:     label,
-			Modality: modality,
+			ID:            id,
+			Name:          label,
+			Modality:      modality,
+			SupportsTools: supportsTools,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -179,8 +179,24 @@ func CheckMathInputsAndBooksPeriod(
 	blockReasons = append(blockReasons, checkPreviewLineBalance(preview, false)...)
 
 	if preview.EntryKind == EntryKindBOE {
-		if _, _, _, err := computeBOEAmounts(ctx.Result); err != nil {
+		if igstINR, _, _, err := computeBOEAmounts(ctx.Result); err != nil {
 			blockReasons = append(blockReasons, err.Error())
+		} else {
+			var previewIGSTINR int64
+			for _, ln := range preview.Lines {
+				if ln.OmittedInXML || !strings.EqualFold(strings.TrimSpace(ln.DrCr), "Dr") {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ln.Ledger), strings.TrimSpace(settings.IGSTLedger)) {
+					previewIGSTINR += ln.AmountINR
+				}
+			}
+			if previewIGSTINR != igstINR {
+				blockReasons = append(blockReasons, fmt.Sprintf(
+					"BOE IGST drift: BOE calculation IGST (%d INR) does not match Tally voucher IGST ledger line (%d INR)",
+					igstINR, previewIGSTINR,
+				))
+			}
 		}
 	}
 

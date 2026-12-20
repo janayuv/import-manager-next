@@ -86,6 +86,7 @@ describe('AppShell overdue insurance badge', () => {
       approvedCount: 0,
       rejectedCount: 0,
       ignoredCount: 0,
+      obsoleteCount: 0,
     });
   });
 

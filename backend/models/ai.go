@@ -1,28 +1,63 @@
 package models
 
+// AITaskRoute overrides the active provider/model for a specific AI workflow task (e.g. tally_audit, classification, extraction, copilot).
+type AITaskRoute struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
 // AISettings represents persisted AI integration settings and runtime quota status across supported providers.
 type AISettings struct {
-	Enabled             bool              `json:"enabled"`
-	Provider            string            `json:"provider"`
-	PrimaryModel        string            `json:"primaryModel"`
-	FallbackModels      []string          `json:"fallbackModels"`
-	DailyCallLimit      int               `json:"dailyCallLimit"`
-	RedactSensitiveData bool              `json:"redactSensitiveData"`
-	HasAPIKey           bool              `json:"hasApiKey"`
-	APIKeyHint          string            `json:"apiKeyHint"`
-	ConfiguredProviders map[string]string `json:"configuredProviders,omitempty"`
-	CallsUsedToday      int               `json:"callsUsedToday"`
-	QuotaDateUTC        string            `json:"quotaDateUtc"`
+	Enabled               bool                   `json:"enabled"`
+	Provider              string                 `json:"provider"`
+	PrimaryModel          string                 `json:"primaryModel"`
+	FallbackModels        []string               `json:"fallbackModels"`
+	DailyCallLimit        int                    `json:"dailyCallLimit"`
+	RedactSensitiveData   bool                   `json:"redactSensitiveData"`
+	LocalBaseURL          string                 `json:"localBaseUrl,omitempty"`
+	TaskRoutes            map[string]AITaskRoute `json:"taskRoutes,omitempty"`
+	CopilotDailyTurnLimit int                    `json:"copilotDailyTurnLimit,omitempty"`
+	CopilotTurnsUsedToday int                    `json:"copilotTurnsUsedToday,omitempty"`
+	HasAPIKey             bool                   `json:"hasApiKey"`
+	APIKeyHint            string                 `json:"apiKeyHint"`
+	ConfiguredProviders   map[string]string      `json:"configuredProviders,omitempty"`
+	CallsUsedToday        int                    `json:"callsUsedToday"`
+	QuotaDateUTC          string                 `json:"quotaDateUtc"`
 }
 
 // SaveAISettingsInput updates non-secret AI configuration in app_settings.
 type SaveAISettingsInput struct {
-	Enabled             bool     `json:"enabled"`
-	Provider            string   `json:"provider,omitempty"`
-	PrimaryModel        string   `json:"primaryModel"`
-	FallbackModels      []string `json:"fallbackModels"`
-	DailyCallLimit      int      `json:"dailyCallLimit"`
-	RedactSensitiveData bool     `json:"redactSensitiveData"`
+	Enabled               bool                   `json:"enabled"`
+	Provider              string                 `json:"provider,omitempty"`
+	PrimaryModel          string                 `json:"primaryModel"`
+	FallbackModels        []string               `json:"fallbackModels"`
+	DailyCallLimit        int                    `json:"dailyCallLimit"`
+	RedactSensitiveData   bool                   `json:"redactSensitiveData"`
+	LocalBaseURL          string                 `json:"localBaseUrl,omitempty"`
+	TaskRoutes            map[string]AITaskRoute `json:"taskRoutes,omitempty"`
+	CopilotDailyTurnLimit int                    `json:"copilotDailyTurnLimit,omitempty"`
+}
+
+// AIUsageFeatureStat summarizes AI ledger calls, tokens, and latency for a single feature tag.
+type AIUsageFeatureStat struct {
+	FeatureTag       string `json:"featureTag"`
+	Calls            int    `json:"calls"`
+	Errors           int    `json:"errors"`
+	PromptTokens     int64  `json:"promptTokens"`
+	CompletionTokens int64  `json:"completionTokens"`
+	AvgLatencyMs     int64  `json:"avgLatencyMs"`
+}
+
+// AIUsageSummary summarizes aggregated AI telemetry from ai_usage_ledger over a rolling day window.
+type AIUsageSummary struct {
+	Days             int                  `json:"days"`
+	TotalCalls       int                  `json:"totalCalls"`
+	SuccessCalls     int                  `json:"successCalls"`
+	ErrorCalls       int                  `json:"errorCalls"`
+	PromptTokens     int64                `json:"promptTokens"`
+	CompletionTokens int64                `json:"completionTokens"`
+	AvgLatencyMs     int64                `json:"avgLatencyMs"`
+	ByFeature        []AIUsageFeatureStat `json:"byFeature"`
 }
 
 // AIConnectionTestResult captures the outcome of a live OpenRouter API connectivity check.
@@ -77,12 +112,13 @@ type AIDraftCommunicationResult struct {
 	ModelUsed string `json:"modelUsed"`
 }
 
-// AIFreeModelOption describes a live zero-cost text chat model available on OpenRouter.
+// AIFreeModelOption describes a live chat model available on an AI provider.
 type AIFreeModelOption struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	ContextLength int    `json:"contextLength"`
 	Modality      string `json:"modality"`
+	SupportsTools bool   `json:"supportsTools"`
 }
 
 // AICsvHeaderMapResult maps expected CSV template columns to uploaded source CSV headers.

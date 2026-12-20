@@ -58,6 +58,7 @@ type Service struct {
 	boeEntry          *boe_entry.Service
 	sec               *security.Service
 	audit             *audit.Service
+	aiRunner          TallyAIRunner
 	clientOpts        []ClientOption
 }
 
@@ -307,6 +308,10 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 	if in.RequireDeliveryForPush {
 		requireDeliveryInt = 1
 	}
+	aiStrictInt := 0
+	if in.AIFirewallStrictBlock {
+		aiStrictInt = 1
+	}
 
 	after := models.TallySettings{
 		ID:                        1,
@@ -327,6 +332,7 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 		WriteTimeoutSec:           writeTimeout,
 		LivePushEnabled:           in.LivePushEnabled,
 		RequireDeliveryForPush:    in.RequireDeliveryForPush,
+		AIFirewallStrictBlock:     in.AIFirewallStrictBlock,
 		ExpenseVoucherType:        defaultIfEmpty(in.ExpenseVoucherType, "Expenses Journal"),
 		ExpenseCGSTLedger:         defaultIfEmpty(in.ExpenseCGSTLedger, "CGST Receivable"),
 		ExpenseSGSTLedger:         defaultIfEmpty(in.ExpenseSGSTLedger, "SGST Receivable"),
@@ -349,12 +355,12 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 				customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 				invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-				live_push_enabled, require_delivery_for_push,
+				live_push_enabled, require_delivery_for_push, ai_firewall_strict_block,
 				expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
 				expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
 				expense_line_ref_source, expense_narration_template, expense_go_live_date,
 				last_synced_at, updated_at, updated_by
-			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				server_url = excluded.server_url,
 				tally_company_name = excluded.tally_company_name,
@@ -373,6 +379,7 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				write_timeout_sec = excluded.write_timeout_sec,
 				live_push_enabled = excluded.live_push_enabled,
 				require_delivery_for_push = excluded.require_delivery_for_push,
+				ai_firewall_strict_block = excluded.ai_firewall_strict_block,
 				expense_voucher_type = excluded.expense_voucher_type,
 				expense_cgst_ledger = excluded.expense_cgst_ledger,
 				expense_sgst_ledger = excluded.expense_sgst_ledger,
@@ -389,7 +396,7 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 			after.InvoiceVoucherType, after.BOEVoucherType, after.DefaultPurchaseLedger, after.IGSTLedger,
 			after.CustomsDutyLedger, after.CustomsAdvanceLedger, after.BOERefPrefix,
 			after.InvoiceSupplierRefType, after.BOEAdvanceRefType, after.ReadTimeoutSec, after.WriteTimeoutSec,
-			livePushInt, requireDeliveryInt,
+			livePushInt, requireDeliveryInt, aiStrictInt,
 			after.ExpenseVoucherType, after.ExpenseCGSTLedger, after.ExpenseSGSTLedger, after.ExpenseIGSTLedger,
 			after.ExpenseTDSLedger, after.ExpenseRoundOffLedger, after.ExpenseDefaultVoucherDate,
 			after.ExpenseLineRefSource, after.ExpenseNarrationTemplate, after.ExpenseGoLiveDate,
@@ -2109,16 +2116,22 @@ func (s *Service) evaluateSafetyFromInputs(
 			chk2.Message = previewErr.Error()
 		}
 
+		detChk6 := runDeterministicShipmentFirewall(previewPtr)
+		chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindShipmentVoucher, strings.TrimSpace(req.ShipmentID), kind, settings, previewPtr, detChk6)
+
 		report.Checks = []models.TallySafetyCheck{
 			chk1,
 			chk2,
 			{ID: "loaded_company_guid", Name: "Loaded Tally Company Match", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
 			{ID: "live_masters_and_billwise", Name: "Live Masters & Bill-wise Check", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
 			{ID: "live_duplicate_check", Name: "Live Tally Duplicate Check", Status: checkStatusSkipped, Passed: true, Message: "Skipped in offline XML export mode"},
+			chk6,
 		}
 		report.BlockingReasons = append(report.BlockingReasons, blk1...)
 		report.BlockingReasons = append(report.BlockingReasons, blk2...)
+		report.BlockingReasons = append(report.BlockingReasons, blk6...)
 		report.Warnings = append(report.Warnings, warn2...)
+		report.Warnings = append(report.Warnings, warn6...)
 		report.Warnings = append(report.Warnings, "Books period not verified (offline XML export)")
 		report.CanExportXML = len(report.BlockingReasons) == 0 && previewPtr != nil
 		report.CanPush = false
@@ -2191,7 +2204,10 @@ func (s *Service) evaluateSafetyFromInputs(
 		report.BooksPeriodVerified = true
 	}
 
-	report.Checks = []models.TallySafetyCheck{chk1, chk2, chk3, chk4, chk5}
+	detChk6 := runDeterministicShipmentFirewall(previewPtr)
+	chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindShipmentVoucher, strings.TrimSpace(req.ShipmentID), kind, settings, previewPtr, detChk6)
+
+	report.Checks = []models.TallySafetyCheck{chk1, chk2, chk3, chk4, chk5, chk6}
 	if !settings.LivePushEnabled {
 		gateMsg := "Live Tally push is disabled (Phase 1a mode) — Administrator must enable Live Push in Tally Name Mapping"
 		report.Checks = append(report.Checks, models.TallySafetyCheck{
@@ -2204,10 +2220,10 @@ func (s *Service) evaluateSafetyFromInputs(
 		report.BlockingReasons = append(report.BlockingReasons, gateMsg)
 	}
 
-	for _, b := range [][]string{blk1, blk2, blk3, blk4, blk5} {
+	for _, b := range [][]string{blk1, blk2, blk3, blk4, blk5, blk6} {
 		report.BlockingReasons = append(report.BlockingReasons, b...)
 	}
-	for _, w := range [][]string{warn2, warn3, warn4, warn5} {
+	for _, w := range [][]string{warn2, warn3, warn4, warn5, warn6} {
 		report.Warnings = append(report.Warnings, w...)
 	}
 	report.CanPush = settings.LivePushEnabled && len(report.BlockingReasons) == 0 && previewPtr != nil && matchedCo != nil
@@ -2574,12 +2590,13 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 	var s models.TallySettings
 	var liveInt int
 	var requireDeliveryInt int
+	var aiStrictInt int
 	err := db.QueryRow(`
 		SELECT id, server_url, tally_company_name, tally_company_guid, tally_lock_date,
 		       invoice_voucher_type, boe_voucher_type, default_purchase_ledger, igst_ledger,
 		       customs_duty_ledger, customs_advance_ledger, boe_ref_prefix,
 		       invoice_supplier_ref_type, boe_advance_ref_type, read_timeout_sec, write_timeout_sec,
-		       live_push_enabled, require_delivery_for_push,
+		       live_push_enabled, require_delivery_for_push, COALESCE(ai_firewall_strict_block, 0),
 		       expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
 		       expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
 		       expense_line_ref_source, expense_narration_template, expense_go_live_date,
@@ -2591,7 +2608,7 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		&s.InvoiceVoucherType, &s.BOEVoucherType, &s.DefaultPurchaseLedger, &s.IGSTLedger,
 		&s.CustomsDutyLedger, &s.CustomsAdvanceLedger, &s.BOERefPrefix,
 		&s.InvoiceSupplierRefType, &s.BOEAdvanceRefType, &s.ReadTimeoutSec, &s.WriteTimeoutSec,
-		&liveInt, &requireDeliveryInt,
+		&liveInt, &requireDeliveryInt, &aiStrictInt,
 		&s.ExpenseVoucherType, &s.ExpenseCGSTLedger, &s.ExpenseSGSTLedger, &s.ExpenseIGSTLedger,
 		&s.ExpenseTDSLedger, &s.ExpenseRoundOffLedger, &s.ExpenseDefaultVoucherDate,
 		&s.ExpenseLineRefSource, &s.ExpenseNarrationTemplate, &s.ExpenseGoLiveDate,
@@ -2611,6 +2628,7 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 	}
 	s.LivePushEnabled = liveInt == 1
 	s.RequireDeliveryForPush = requireDeliveryInt == 1
+	s.AIFirewallStrictBlock = aiStrictInt == 1
 	return withDefaultTallySettings(s), nil
 }
 

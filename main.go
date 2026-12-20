@@ -12,6 +12,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
 	"github.com/janayuv/import-manager-next/backend/app/config"
 	"github.com/janayuv/import-manager-next/backend/app/lifecycle"
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/mobile_sync"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -113,6 +114,7 @@ func run() int {
 		application.NewService(rt.Dashboard),
 		application.NewService(rt.Settings),
 		application.NewService(rt.AI),
+		application.NewService(ai_copilot.NewControlService(rt.Copilot)),
 		application.NewService(rt.GmailAgent),
 		application.NewService(rt.Backup),
 		application.NewService(rt.GoogleDrive),
@@ -163,6 +165,9 @@ func run() int {
 	})
 
 	rt.GmailAgent.SetEventEmitter(func(name string, data any) {
+		app.Event.Emit(name, data)
+	})
+	rt.Copilot.SetEventEmitter(func(name string, data any) {
 		app.Event.Emit(name, data)
 	})
 

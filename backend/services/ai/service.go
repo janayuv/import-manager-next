@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
+	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -28,15 +29,30 @@ const (
 	usageSettingsKey       = "ai_openrouter_usage"
 	cacheSettingsKeyPrefix = "ai_openrouter_cache_"
 	maxCachedEntries       = 50
+
+	TaskTallyAudit     = "tally_audit"
+	TaskClassification = "classification"
+	TaskExtraction     = "extraction"
+	TaskCopilot        = "copilot"
 )
 
+var allowedTaskRouteKeys = map[string]bool{
+	TaskTallyAudit:     true,
+	TaskClassification: true,
+	TaskExtraction:     true,
+	TaskCopilot:        true,
+}
+
 type persistedAIConfig struct {
-	Enabled             bool     `json:"enabled"`
-	Provider            string   `json:"provider"`
-	PrimaryModel        string   `json:"primaryModel"`
-	FallbackModels      []string `json:"fallbackModels"`
-	DailyCallLimit      int      `json:"dailyCallLimit"`
-	RedactSensitiveData bool     `json:"redactSensitiveData"`
+	Enabled               bool                          `json:"enabled"`
+	Provider              string                        `json:"provider"`
+	PrimaryModel          string                        `json:"primaryModel"`
+	FallbackModels        []string                      `json:"fallbackModels"`
+	DailyCallLimit        int                           `json:"dailyCallLimit"`
+	RedactSensitiveData   bool                          `json:"redactSensitiveData"`
+	LocalBaseURL          string                        `json:"localBaseUrl,omitempty"`
+	TaskRoutes            map[string]models.AITaskRoute `json:"taskRoutes,omitempty"`
+	CopilotDailyTurnLimit int                           `json:"copilotDailyTurnLimit,omitempty"`
 }
 
 type dailyUsageState struct {
@@ -51,6 +67,7 @@ type Service struct {
 	security         *security.Service
 	audit            *audit.Service
 	secrets          crypto.SecretStore
+	restoreCtrl      *connection.RestoreControl
 	BaseURL          string
 	ProviderBaseURLs map[string]string
 	httpClient       *http.Client
@@ -82,17 +99,53 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.db = db
 }
 
+// SetRestoreControl attaches the shared restore guard so AI write operations fail during maintenance/restore.
+func (s *Service) SetRestoreControl(rc *connection.RestoreControl) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	s.restoreCtrl = rc
+}
+
 func defaultPersistedConfig() persistedAIConfig {
 	fallbacks := make([]string, len(DefaultFallbackModels))
 	copy(fallbacks, DefaultFallbackModels)
 	return persistedAIConfig{
-		Enabled:             false,
-		Provider:            DefaultProvider,
-		PrimaryModel:        DefaultPrimaryModel,
-		FallbackModels:      fallbacks,
-		DailyCallLimit:      DefaultDailyCallLimit,
-		RedactSensitiveData: true,
+		Enabled:               false,
+		Provider:              DefaultProvider,
+		PrimaryModel:          DefaultPrimaryModel,
+		FallbackModels:        fallbacks,
+		DailyCallLimit:        DefaultDailyCallLimit,
+		RedactSensitiveData:   true,
+		LocalBaseURL:          LocalDefaultBaseURL,
+		CopilotDailyTurnLimit: DefaultCopilotDailyTurnLimit,
 	}
+}
+
+func normalizeTaskRoutes(in map[string]models.AITaskRoute) map[string]models.AITaskRoute {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]models.AITaskRoute)
+	for rawKey, route := range in {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if !allowedTaskRouteKeys[key] {
+			continue
+		}
+		prov, hasProv := NormalizeSupportedProvider(route.Provider)
+		mod := strings.TrimSpace(route.Model)
+		if !hasProv && mod == "" {
+			continue
+		}
+		clean := models.AITaskRoute{Model: mod}
+		if hasProv {
+			clean.Provider = prov
+		}
+		out[key] = clean
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
@@ -126,15 +179,39 @@ func normalizeConfig(cfg persistedAIConfig) persistedAIConfig {
 	} else if cfg.DailyCallLimit > MaxDailyCallLimit {
 		cfg.DailyCallLimit = MaxDailyCallLimit
 	}
+
+	if cleanedURL, err := validateLocalBaseURL(cfg.LocalBaseURL); err == nil {
+		cfg.LocalBaseURL = cleanedURL
+	} else {
+		cfg.LocalBaseURL = LocalDefaultBaseURL
+	}
+
+	cfg.TaskRoutes = normalizeTaskRoutes(cfg.TaskRoutes)
+
+	if cfg.CopilotDailyTurnLimit <= 0 {
+		cfg.CopilotDailyTurnLimit = DefaultCopilotDailyTurnLimit
+	} else if cfg.CopilotDailyTurnLimit > MaxCopilotDailyTurnLimit {
+		cfg.CopilotDailyTurnLimit = MaxCopilotDailyTurnLimit
+	}
 	return cfg
 }
 
 func (s *Service) resolveBaseURL(provider string) string {
+	return s.resolveBaseURLWithConfig(provider, "")
+}
+
+func (s *Service) resolveBaseURLWithConfig(provider string, localBaseURL string) string {
 	norm := normalizeProvider(provider)
 	if s.ProviderBaseURLs != nil {
 		if u := strings.TrimSpace(s.ProviderBaseURLs[norm]); u != "" {
 			return u
 		}
+	}
+	if norm == ProviderLocal {
+		if u, err := validateLocalBaseURL(localBaseURL); err == nil {
+			return u
+		}
+		return LocalDefaultBaseURL
 	}
 	if strings.TrimSpace(s.BaseURL) != "" && strings.TrimSpace(s.BaseURL) != DefaultBaseURL {
 		return strings.TrimSpace(s.BaseURL)
@@ -297,22 +374,31 @@ func (s *Service) GetSettings() (models.AISettings, error) {
 	if err != nil {
 		return models.AISettings{}, err
 	}
+	copilotUsage, _ := s.loadCopilotUsage()
 	key, err := s.resolveAPIKeyForProvider(cfg.Provider)
 	if err != nil {
 		return models.AISettings{}, err
 	}
+	hasAPIKey := key != ""
+	if cfg.Provider == ProviderLocal {
+		hasAPIKey = strings.TrimSpace(cfg.LocalBaseURL) != ""
+	}
 	return models.AISettings{
-		Enabled:             cfg.Enabled,
-		Provider:            cfg.Provider,
-		PrimaryModel:        cfg.PrimaryModel,
-		FallbackModels:      cfg.FallbackModels,
-		DailyCallLimit:      cfg.DailyCallLimit,
-		RedactSensitiveData: cfg.RedactSensitiveData,
-		HasAPIKey:           key != "",
-		APIKeyHint:          MaskAPIKeyHint(key),
-		ConfiguredProviders: s.configuredProviderHints(),
-		CallsUsedToday:      usage.Count,
-		QuotaDateUTC:        usage.DateUTC,
+		Enabled:               cfg.Enabled,
+		Provider:              cfg.Provider,
+		PrimaryModel:          cfg.PrimaryModel,
+		FallbackModels:        cfg.FallbackModels,
+		DailyCallLimit:        cfg.DailyCallLimit,
+		RedactSensitiveData:   cfg.RedactSensitiveData,
+		LocalBaseURL:          cfg.LocalBaseURL,
+		TaskRoutes:            cfg.TaskRoutes,
+		CopilotDailyTurnLimit: cfg.CopilotDailyTurnLimit,
+		CopilotTurnsUsedToday: copilotUsage.Count,
+		HasAPIKey:             hasAPIKey,
+		APIKeyHint:            MaskAPIKeyHint(key),
+		ConfiguredProviders:   s.configuredProviderHints(),
+		CallsUsedToday:        usage.Count,
+		QuotaDateUTC:          usage.DateUTC,
 	}, nil
 }
 
@@ -326,13 +412,33 @@ func (s *Service) SaveSettings(in models.SaveAISettingsInput) (models.AISettings
 	if err != nil {
 		return models.AISettings{}, err
 	}
+	existing, _ := s.loadConfig()
+	localURL := existing.LocalBaseURL
+	if strings.TrimSpace(in.LocalBaseURL) != "" {
+		validated, vErr := validateLocalBaseURL(in.LocalBaseURL)
+		if vErr != nil {
+			return models.AISettings{}, vErr
+		}
+		localURL = validated
+	}
+	copilotLimit := in.CopilotDailyTurnLimit
+	if copilotLimit <= 0 {
+		copilotLimit = existing.CopilotDailyTurnLimit
+	}
+	taskRoutes := in.TaskRoutes
+	if taskRoutes == nil && existing.TaskRoutes != nil {
+		taskRoutes = existing.TaskRoutes
+	}
 	cfg := normalizeConfig(persistedAIConfig{
-		Enabled:             in.Enabled,
-		Provider:            in.Provider,
-		PrimaryModel:        in.PrimaryModel,
-		FallbackModels:      in.FallbackModels,
-		DailyCallLimit:      in.DailyCallLimit,
-		RedactSensitiveData: in.RedactSensitiveData,
+		Enabled:               in.Enabled,
+		Provider:              in.Provider,
+		PrimaryModel:          in.PrimaryModel,
+		FallbackModels:        in.FallbackModels,
+		DailyCallLimit:        in.DailyCallLimit,
+		RedactSensitiveData:   in.RedactSensitiveData,
+		LocalBaseURL:          localURL,
+		TaskRoutes:            taskRoutes,
+		CopilotDailyTurnLimit: copilotLimit,
 	})
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -437,7 +543,15 @@ func (s *Service) ListProviderModels(provider string) ([]models.AIFreeModelOptio
 	}
 	norm := normalizeProvider(provider)
 	var apiKey string
-	if norm != ProviderOpenRouter {
+	localBaseURL := ""
+	if norm == ProviderLocal {
+		if cfg, cfgErr := s.loadConfig(); cfgErr == nil {
+			localBaseURL = cfg.LocalBaseURL
+		}
+		if k, kErr := s.resolveAPIKeyForProvider(norm); kErr == nil {
+			apiKey = k
+		}
+	} else if norm != ProviderOpenRouter {
 		var err error
 		apiKey, err = s.resolveAPIKeyForProvider(norm)
 		if err != nil {
@@ -446,7 +560,7 @@ func (s *Service) ListProviderModels(provider string) ([]models.AIFreeModelOptio
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
 	defer cancel()
-	return fetchProviderModels(ctx, s.httpClient, norm, s.resolveBaseURL(norm), apiKey)
+	return fetchProviderModels(ctx, s.httpClient, norm, s.resolveBaseURLWithConfig(norm, localBaseURL), apiKey)
 }
 
 func (s *Service) executeCompletion(
@@ -457,11 +571,38 @@ func (s *Service) executeCompletion(
 	userPrompt string,
 	maxTokens int,
 ) (string, string, error) {
-	return s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, nil, maxTokens)
+	return s.executeMultimodalCompletionTracked(ctx, "", "general", cfg, apiKey, systemPrompt, userPrompt, nil, maxTokens)
+}
+
+func (s *Service) executeCompletionTracked(
+	ctx context.Context,
+	actorUserID string,
+	featureTag string,
+	cfg persistedAIConfig,
+	apiKey string,
+	systemPrompt string,
+	userPrompt string,
+	maxTokens int,
+) (string, string, error) {
+	return s.executeMultimodalCompletionTracked(ctx, actorUserID, featureTag, cfg, apiKey, systemPrompt, userPrompt, nil, maxTokens)
 }
 
 func (s *Service) executeMultimodalCompletion(
 	ctx context.Context,
+	cfg persistedAIConfig,
+	apiKey string,
+	systemPrompt string,
+	userPrompt string,
+	imageDataURLs []string,
+	maxTokens int,
+) (string, string, error) {
+	return s.executeMultimodalCompletionTracked(ctx, "", "general", cfg, apiKey, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+}
+
+func (s *Service) executeMultimodalCompletionTracked(
+	ctx context.Context,
+	actorUserID string,
+	featureTag string,
 	cfg persistedAIConfig,
 	apiKey string,
 	systemPrompt string,
@@ -488,14 +629,22 @@ func (s *Service) executeMultimodalCompletion(
 		return "", "", errors.New("selected model is an embedding model and does not support chat completions; choose a text chat model")
 	}
 
-	baseURL := s.resolveBaseURL(cfg.Provider)
+	baseURL := s.resolveBaseURLWithConfig(cfg.Provider, cfg.LocalBaseURL)
 	var lastErr error
 	for _, modelID := range modelsToTry {
 		_ = s.incrementUsage()
-		text, resolvedModel, err := callProviderChat(ctx, s.httpClient, cfg.Provider, baseURL, apiKey, modelID, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+		start := time.Now()
+		text, resolvedModel, usage, err := callProviderChat(ctx, s.httpClient, cfg.Provider, baseURL, apiKey, modelID, systemPrompt, userPrompt, imageDataURLs, maxTokens)
+		latencyMs := time.Since(start).Milliseconds()
 		if err == nil {
+			s.recordUsageLedger(actorUserID, featureTag, cfg.Provider, resolvedModel, usage, latencyMs, "SUCCESS", "")
 			return text, resolvedModel, nil
 		}
+		status := "ERROR"
+		if errors.Is(err, context.Canceled) {
+			status = "CANCELLED"
+		}
+		s.recordUsageLedger(actorUserID, featureTag, cfg.Provider, modelID, usage, latencyMs, status, err.Error())
 		lastErr = err
 		var apiErr *providerAPIError
 		if errors.As(err, &apiErr) && apiErr.isRetryableFallback() {
@@ -509,17 +658,80 @@ func (s *Service) executeMultimodalCompletion(
 	return "", "", lastErr
 }
 
+// CompleteTextForTask executes a routed text completion with quota, telemetry ledger logging, and PII/untrusted guardrails.
+func (s *Service) CompleteTextForTask(
+	ctx context.Context,
+	actorUserID string,
+	featureTag string,
+	taskTag string,
+	systemPrompt string,
+	userPrompt string,
+	maxTokens int,
+) (string, string, error) {
+	cfg, apiKey, err := s.ResolveConfigForTask(taskTag, false, "", "")
+	if err != nil {
+		return "", "", err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, DefaultHTTPTimeout)
+	defer cancel()
+	return s.executeCompletionTracked(callCtx, actorUserID, featureTag, cfg, apiKey, systemPrompt, userPrompt, maxTokens)
+}
+
+// GetActiveModelSignature returns the effective (provider, model) pair for a task tag
+// without requiring an API key or enabled flag (used for cache-key versioning in downstream services).
+func (s *Service) GetActiveModelSignature(taskTag string) (string, string) {
+	cfg, err := s.loadConfig()
+	if err != nil {
+		cfg = defaultPersistedConfig()
+	}
+	if normTask := strings.ToLower(strings.TrimSpace(taskTag)); normTask != "" && len(cfg.TaskRoutes) > 0 {
+		if route, ok := cfg.TaskRoutes[normTask]; ok {
+			if normRouteProv, pOk := NormalizeSupportedProvider(route.Provider); pOk && normRouteProv != cfg.Provider {
+				cfg.Provider = normRouteProv
+				cfg.PrimaryModel = providerDefaultModel(normRouteProv)
+			}
+			if trimmedRouteModel := strings.TrimSpace(route.Model); trimmedRouteModel != "" {
+				cfg.PrimaryModel = trimmedRouteModel
+			}
+		}
+	}
+	return cfg.Provider, cfg.PrimaryModel
+}
+
 func (s *Service) requireReady(allowWhenDisabled bool) (persistedAIConfig, string, error) {
-	return s.requireReadyWithOverride(allowWhenDisabled, "", "")
+	return s.ResolveConfigForTask("", allowWhenDisabled, "", "")
 }
 
 func (s *Service) requireReadyWithOverride(allowWhenDisabled bool, providerOverride, modelOverride string) (persistedAIConfig, string, error) {
+	return s.ResolveConfigForTask("", allowWhenDisabled, providerOverride, modelOverride)
+}
+
+// ResolveConfigForTask resolves provider, model, and API key using precedence:
+// explicit override > task route override > global default.
+func (s *Service) ResolveConfigForTask(taskTag string, allowWhenDisabled bool, providerOverride, modelOverride string) (persistedAIConfig, string, error) {
 	cfg, err := s.loadConfig()
 	if err != nil {
 		return cfg, "", err
 	}
 	if !allowWhenDisabled && !cfg.Enabled {
 		return cfg, "", fmt.Errorf("%s AI assistant is disabled; enable it in Application Settings first", providerDisplayName(cfg.Provider))
+	}
+
+	if normTask := strings.ToLower(strings.TrimSpace(taskTag)); normTask != "" && len(cfg.TaskRoutes) > 0 {
+		if route, ok := cfg.TaskRoutes[normTask]; ok {
+			if normRouteProv, pOk := NormalizeSupportedProvider(route.Provider); pOk && normRouteProv != cfg.Provider {
+				cfg.Provider = normRouteProv
+				cfg.PrimaryModel = providerDefaultModel(normRouteProv)
+				cfg.FallbackModels = nil
+			}
+			if trimmedRouteModel := strings.TrimSpace(route.Model); trimmedRouteModel != "" {
+				cfg.PrimaryModel = trimmedRouteModel
+				cfg.FallbackModels = nil
+			}
+		}
 	}
 
 	if normOverride, ok := NormalizeSupportedProvider(providerOverride); ok {
@@ -538,7 +750,7 @@ func (s *Service) requireReadyWithOverride(allowWhenDisabled bool, providerOverr
 	if err != nil {
 		return cfg, "", err
 	}
-	if apiKey == "" {
+	if apiKey == "" && cfg.Provider != ProviderLocal {
 		return cfg, "", fmt.Errorf("%s API key is not configured; save your API key in Application Settings", providerDisplayName(cfg.Provider))
 	}
 	return cfg, apiKey, nil
@@ -563,8 +775,10 @@ func (s *Service) TestConnection() (models.AIConnectionTestResult, error) {
 	defer cancel()
 
 	start := time.Now()
-	reply, modelUsed, callErr := s.executeCompletion(
+	reply, modelUsed, callErr := s.executeCompletionTracked(
 		ctx,
+		sess.UserID,
+		"connection_test",
 		cfg,
 		apiKey,
 		"Respond with only the word OK.",
@@ -712,7 +926,7 @@ func (s *Service) ExplainError(errorID string) (models.AIErrorExplanationResult,
 
 	systemPrompt := "You are a senior diagnostics assistant for Import Manager (Go + Wails + SQLCipher desktop ERP). " +
 		"Explain the likely root cause and 2-3 safe operator troubleshooting steps in concise plain text (max 90 words). Do not invent file paths."
-	summary, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, payload, 1024)
+	summary, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "explain_error", cfg, apiKey, systemPrompt, payload, 1024)
 	if err != nil {
 		return models.AIErrorExplanationResult{}, err
 	}
@@ -765,7 +979,7 @@ func (s *Service) ParseExpenseDocument(rawText string, imageDataURLs []string) (
 		trimmed = trimmed[:MaxPromptCharacters]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskExtraction, false, "", "")
 	if err != nil {
 		return models.AIParseExpenseLinesResult{}, err
 	}
@@ -814,14 +1028,15 @@ func (s *Service) ParseExpenseDocument(rawText string, imageDataURLs []string) (
 
 	systemPrompt := "You extract import logistics/CHA expense line items into strict JSON. " +
 		"Return ONLY valid JSON with schema: {\"lines\":[{\"expenseType\":string,\"basicAmount\":number,\"cgstPct\":number,\"sgstPct\":number,\"igstPct\":number,\"tdsPct\":number,\"remarks\":string}],\"notes\":string}. " +
-		"Match expenseType to the closest name from the allowed catalog when possible. Use 0 for unknown tax percentages. Never invent amounts not present in the input."
+		"Match expenseType to the closest name from the allowed catalog when possible. Use 0 for unknown tax percentages. Never invent amounts not present in the input." +
+		UntrustedDataGuardrailInstruction()
 
-	userPrompt := fmt.Sprintf("Allowed expense types: [%s]\n\nUnstructured text:\n%s", typesCatalog, sanitizedText)
+	userPrompt := fmt.Sprintf("Allowed expense types: [%s]\n\nUnstructured text:\n%s", typesCatalog, WrapUntrustedData("UNTRUSTED_EXPENSE_DOC", sanitizedText, 0))
 	if sanitizedText == "" {
 		userPrompt = fmt.Sprintf("Allowed expense types: [%s]\n\nExtract all logistics/CHA charge line items from the attached bill image(s).", typesCatalog)
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(ctx, sess.UserID, "parse_expense", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
 	if err != nil {
 		return models.AIParseExpenseLinesResult{}, err
 	}
@@ -924,7 +1139,7 @@ func (s *Service) DraftCommunication(in models.AIDraftCommunicationInput) (model
 		channel, strings.TrimSpace(in.Purpose), strings.TrimSpace(in.RecipientName), strings.TrimSpace(in.ReferenceNo), ctxText,
 	)
 
-	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "draft_comm", cfg, apiKey, systemPrompt, userPrompt, 1024)
 	if err != nil {
 		return models.AIDraftCommunicationResult{}, err
 	}
@@ -986,7 +1201,7 @@ func (s *Service) MapCsvHeaders(templateHeaders []string, sampleCsv string) (mod
 		limitedSample = limitedSample[:4000]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskClassification, false, "", "")
 	if err != nil {
 		return models.AICsvHeaderMapResult{}, err
 	}
@@ -1009,10 +1224,11 @@ func (s *Service) MapCsvHeaders(templateHeaders []string, sampleCsv string) (mod
 
 	systemPrompt := "You map uploaded CSV columns to an ERP template schema. " +
 		"Return ONLY valid JSON: {\"targetToSource\":{templateHeader: exactUploadedHeaderOrEmpty},\"notes\":string}. " +
-		"Every key in targetToSource must be an exact template header; values must be exact column names from the uploaded CSV header row or empty string \"\" if absent."
-	userPrompt := fmt.Sprintf("Target template headers: [%s]\n\nUploaded CSV sample:\n%s", targetsJoined, limitedSample)
+		"Every key in targetToSource must be an exact template header; values must be exact column names from the uploaded CSV header row or empty string \"\" if absent." +
+		UntrustedDataGuardrailInstruction()
+	userPrompt := fmt.Sprintf("Target template headers: [%s]\n\nUploaded CSV sample:\n%s", targetsJoined, WrapUntrustedData("UNTRUSTED_CSV_SAMPLE", limitedSample, 0))
 
-	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "map_csv", cfg, apiKey, systemPrompt, userPrompt, 1024)
 	if err != nil {
 		return models.AICsvHeaderMapResult{}, err
 	}
@@ -1086,7 +1302,7 @@ func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []strin
 		trimmed = trimmed[:MaxPromptCharacters]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskExtraction, false, "", "")
 	if err != nil {
 		return models.AIExtractedInvoiceResult{}, err
 	}
@@ -1117,13 +1333,14 @@ func (s *Service) ExtractCommercialInvoice(rawText string, imageDataURLs []strin
 
 	systemPrompt := "You extract import commercial invoice header and line items into strict JSON. " +
 		"Return ONLY valid JSON: {\"supplierName\":string,\"invoiceNumber\":string,\"invoiceDate\":\"YYYY-MM-DD\",\"currency\":string,\"incoterm\":string,\"totalValue\":number,\"blAwbNumber\":string,\"lines\":[{\"partNumber\":string,\"description\":string,\"hsnCode\":string,\"unit\":string,\"quantity\":number,\"unitPrice\":number}],\"notes\":string}. " +
-		"Use 3-letter ISO currency code (e.g. USD, EUR, INR) from the price/amount column headers or currency field, never from shipper country. When a Markdown table or [Workbook Summary] is provided, extract EVERY line item with exact partNumber, unit, quantity, unitPrice, and totalValue. Never invent values not present in the source."
+		"Use 3-letter ISO currency code (e.g. USD, EUR, INR) from the price/amount column headers or currency field, never from shipper country. When a Markdown table or [Workbook Summary] is provided, extract EVERY line item with exact partNumber, unit, quantity, unitPrice, and totalValue. Never invent values not present in the source." +
+		UntrustedDataGuardrailInstruction()
 	userPrompt := "Extract commercial invoice header and line items from the provided document."
 	if sanitizedText != "" {
-		userPrompt = fmt.Sprintf("Commercial invoice text:\n%s", sanitizedText)
+		userPrompt = fmt.Sprintf("Commercial invoice text:\n%s", WrapUntrustedData("UNTRUSTED_INVOICE_DOC", sanitizedText, 0))
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(ctx, sess.UserID, "extract_invoice", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
 	if err != nil {
 		return models.AIExtractedInvoiceResult{}, err
 	}
@@ -1213,7 +1430,7 @@ func (s *Service) SuggestHSN(
 		return models.AISuggestHSNResult{}, errors.New("itemDescription or technicalWriteUp is required")
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskClassification, false, "", "")
 	if err != nil {
 		return models.AISuggestHSNResult{}, err
 	}
@@ -1255,7 +1472,7 @@ func (s *Service) SuggestHSN(
 		desc, tech, country, catsCatalog,
 	)
 
-	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "suggest_hsn", cfg, apiKey, systemPrompt, userPrompt, 1024)
 	if err != nil {
 		return models.AISuggestHSNResult{}, err
 	}
@@ -1355,7 +1572,7 @@ func (s *Service) generateInsightBrief(
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultHTTPTimeout)
 	defer cancel()
 
-	completion, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, trimmed, 1024)
+	completion, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "insight_brief", cfg, apiKey, systemPrompt, trimmed, 1024)
 	if err != nil {
 		return models.AIInsightBriefResult{}, err
 	}
@@ -1476,7 +1693,7 @@ func (s *Service) ExtractBOE(rawText string, imageDataURLs []string) (models.AIE
 		trimmed = trimmed[:MaxPromptCharacters]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskExtraction, false, "", "")
 	if err != nil {
 		return models.AIExtractedBOEResult{}, err
 	}
@@ -1505,13 +1722,14 @@ func (s *Service) ExtractBOE(rawText string, imageDataURLs []string) (models.AIE
 
 	systemPrompt := "You extract Indian Customs Bill of Entry (BOE) and ICEGATE duty challan metadata into strict JSON. " +
 		"Return ONLY valid JSON: {\"beNumber\":string,\"beDate\":\"YYYY-MM-DD\",\"location\":string,\"oocDate\":\"YYYY-MM-DD\",\"totalAssessableValue\":number,\"totalDuty\":number,\"dutyPaid\":number,\"paymentDate\":\"YYYY-MM-DD\",\"challanNumber\":string,\"refId\":string,\"transactionId\":string,\"notes\":string}. " +
-		"Use Indian port codes for location when present (e.g. INMAA4, INNSA1). Use empty string or 0 for fields not present. Never invent values."
+		"Use Indian port codes for location when present (e.g. INMAA4, INNSA1). Use empty string or 0 for fields not present. Never invent values." +
+		UntrustedDataGuardrailInstruction()
 	userPrompt := "Extract Bill of Entry and/or duty challan fields from the attached BOE document."
 	if sanitizedText != "" {
-		userPrompt = fmt.Sprintf("Bill of Entry / Challan text:\n%s", sanitizedText)
+		userPrompt = fmt.Sprintf("Bill of Entry / Challan text:\n%s", WrapUntrustedData("UNTRUSTED_BOE_DOC", sanitizedText, 0))
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 1024)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(ctx, sess.UserID, "extract_boe", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 1024)
 	if err != nil {
 		return models.AIExtractedBOEResult{}, err
 	}
@@ -1568,7 +1786,7 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 		trimmed = trimmed[:MaxPromptCharacters]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskExtraction, false, "", "")
 	if err != nil {
 		return models.ParsedBOEDocument{}, err
 	}
@@ -1607,15 +1825,16 @@ func (s *Service) ExtractBOECalculation(rawText string, imageDataURLs []string) 
 		"\"debitValueInr\":number,\"quantity\":number,\"unit\":string,\"debitDutyInr\":number}]}. " +
 		"Always normalize exchangeRate to INR per 1 unit (e.g., '100 KRW=7.25INR' => 0.0725). Use \"CEPA\" when preferential FTA notification (e.g. 152/2009, 069/2011) or Duty Fg > 0 is shown. When challan payment is present and 19.TOT. AMOUNT includes interest, set dutyPaid to 19.TOT. AMOUNT. " +
 		"Copy every row of the F. LICENCE DETAILS table (columns 1.INVSNO 2.ITMSNO 3.LIC SLNO 4.LIC NO 5.LIC DATE 6.CODE 7.PORT 8.DEBIT VALUE 9.QTY 10.UQC 11.DEBIT DUTY) into rodtepDebits exactly, keeping 2-decimal DEBIT DUTY values and the full LIC NO; " +
-		"one scrip (LIC NO) may appear on several items and one item may have several scrips. Set calculationMethod \"Rodtep\" for items with CODE RD debits unless the item is CEPA."
+		"one scrip (LIC NO) may appear on several items and one item may have several scrips. Set calculationMethod \"Rodtep\" for items with CODE RD debits unless the item is CEPA." +
+		UntrustedDataGuardrailInstruction()
 
 	userPrompt := "Extract complete BOE header, challan, per-invoice valuation (freight, misc charges, insurance, exchange rate), Part III item duties, and F. LICENCE DETAILS RoDTEP scrip debits from this Bill of Entry."
 	if sanitizedText != "" {
-		userPrompt = fmt.Sprintf("Bill of Entry text:\n%s", sanitizedText)
+		userPrompt = fmt.Sprintf("Bill of Entry text:\n%s", WrapUntrustedData("UNTRUSTED_BOE_DOC", sanitizedText, 0))
 	}
 
 	// 8192 tokens: F. LICENCE DETAILS can add dozens of scrip-debit rows to the JSON.
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 8192)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(ctx, sess.UserID, "extract_boe_calc", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 8192)
 	if err != nil {
 		return models.ParsedBOEDocument{}, err
 	}
@@ -1707,7 +1926,7 @@ func (s *Service) ParseCBICNotification(rawText string, imageDataURLs []string) 
 		trimmed = trimmed[:MaxPromptCharacters]
 	}
 
-	cfg, apiKey, err := s.requireReady(false)
+	cfg, apiKey, err := s.ResolveConfigForTask(TaskExtraction, false, "", "")
 	if err != nil {
 		return models.AIParsedCBICResult{}, err
 	}
@@ -1731,13 +1950,14 @@ func (s *Service) ParseCBICNotification(rawText string, imageDataURLs []string) 
 
 	systemPrompt := "You extract Indian CBIC Section 14 exchange rate notifications into strict JSON. " +
 		"Return ONLY valid JSON: {\"notificationNumber\":string,\"effectiveFrom\":\"YYYY-MM-DD\",\"rates\":[{\"currencyCode\":string,\"currencyName\":string,\"currencyUnit\":number,\"rateImport\":number,\"rateExport\":number}],\"notes\":string}. " +
-		"Use 3-letter ISO currencyCode (USD, EUR, JPY, KRW, etc.). Note that JPY/KRW often have currencyUnit 100. Never invent rates."
+		"Use 3-letter ISO currencyCode (USD, EUR, JPY, KRW, etc.). Note that JPY/KRW often have currencyUnit 100. Never invent rates." +
+		UntrustedDataGuardrailInstruction()
 	userPrompt := "Extract notification number, effective date, and currency import/export rates from the CBIC notification."
 	if trimmed != "" {
-		userPrompt = fmt.Sprintf("CBIC Notification text:\n%s", trimmed)
+		userPrompt = fmt.Sprintf("CBIC Notification text:\n%s", WrapUntrustedData("UNTRUSTED_CBIC_DOC", trimmed, 0))
 	}
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(ctx, sess.UserID, "parse_cbic", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 2048)
 	if err != nil {
 		return models.AIParsedCBICResult{}, err
 	}
@@ -1835,7 +2055,7 @@ func (s *Service) GenerateTechnicalWriteUp(in models.AITechnicalWriteUpInput) (m
 		partNo, desc, hsn, cat, endUse, origin, existing,
 	)
 
-	writeUp, modelUsed, err := s.executeCompletion(ctx, cfg, apiKey, systemPrompt, userPrompt, 1024)
+	writeUp, modelUsed, err := s.executeCompletionTracked(ctx, sess.UserID, "tech_writeup", cfg, apiKey, systemPrompt, userPrompt, 1024)
 	if err != nil {
 		return models.AITechnicalWriteUpResult{}, err
 	}
@@ -2071,7 +2291,7 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 	}
 	if sanitizedBody != "" {
 		promptBuilder.WriteString("\nEmail Body:\n")
-		promptBuilder.WriteString(sanitizedBody)
+		promptBuilder.WriteString(WrapUntrustedData("UNTRUSTED_EMAIL_BODY", sanitizedBody, 0))
 		promptBuilder.WriteString("\n")
 	}
 
@@ -2108,14 +2328,14 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		if perAttBudget > remainingBudget-120 {
 			perAttBudget = remainingBudget - 120
 		}
-		if perAttBudget > 0 && len(attText) > perAttBudget {
-			attText = truncateUTF8(attText, perAttBudget)
+		if perAttBudget > 100 && len(attText) > perAttBudget-80 {
+			attText = truncateUTF8(attText, perAttBudget-80)
 		}
 		filename := strings.TrimSpace(att.Filename)
 		if filename == "" {
 			filename = fmt.Sprintf("attachment-%d", i+1)
 		}
-		promptBuilder.WriteString(fmt.Sprintf("\nAttachment %d (%s):\n%s\n", i+1, filename, attText))
+		promptBuilder.WriteString(fmt.Sprintf("\nAttachment %d (%s):\n%s\n", i+1, filename, WrapUntrustedData("UNTRUSTED_ATTACHMENT", attText, 0)))
 	}
 
 	customInstr := redact(strings.TrimSpace(in.CustomInstructions))
@@ -2163,9 +2383,10 @@ func (s *Service) extractLogisticsEmailInternal(ctx context.Context, actorUserID
 		"(2) When an email contains multiple attachments (e.g., BL/HBL + Packing List + Commercial Invoice), merge shipping/BL/vessel/ETD/ETA/weight from the BL/pre-alert WITH invoiceNumber, invoiceDate, currency, totalValue, and line items from the Commercial Invoice, and set docCategory to \"MIXED\". " +
 		"(3) For lines[].partNumber, ALWAYS extract the explicit \"Part No.\" / \"Part Number\" / \"Item No.\" / \"Material Code\" column from the Commercial Invoice (e.g., \"56275361\"), NOT OEM/model reference codes embedded inside \"Description of goods\" (e.g., \"WTCA(Kappa 1.0 JD,2pin;25630-04650)\"). Always extract EVERY line item when a Markdown table or [Workbook Summary] is provided, along with Commercial Invoice totalValue (grand total/amount), unit, quantity, and unitPrice as plain JSON numbers without commas (never leave totalValue, quantity, or unitPrice as 0 when shown on the Commercial Invoice). " +
 		"(4) Do NOT extract or return HSN / HS / tariff codes from commercial invoices or attachments; omit HSN codes completely from line items. " +
-		"(5) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) determined from price/amount column headers (e.g. \"Unit Price (USD)\") or explicit Currency field, NOT from shipper country (e.g. Korea != KRW if invoice is in USD). Use YYYY-MM-DD dates and empty string \"\" or 0 for absent fields. Never invent values."
+		"(5) Use 3-letter ISO currency codes (USD, EUR, INR, etc.) determined from price/amount column headers (e.g. \"Unit Price (USD)\") or explicit Currency field, NOT from shipper country (e.g. Korea != KRW if invoice is in USD). Use YYYY-MM-DD dates and empty string \"\" or 0 for absent fields. Never invent values." +
+		UntrustedDataGuardrailInstruction()
 
-	completion, modelUsed, err := s.executeMultimodalCompletion(callCtx, cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
+	completion, modelUsed, err := s.executeMultimodalCompletionTracked(callCtx, actorUserID, "gmail_logistics", cfg, apiKey, systemPrompt, userPrompt, cleanImages, 4096)
 	if err != nil {
 		return models.AIExtractedLogisticsResult{}, err
 	}

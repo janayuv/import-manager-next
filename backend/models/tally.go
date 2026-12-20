@@ -20,6 +20,7 @@ type TallySettings struct {
 	WriteTimeoutSec           int    `json:"writeTimeoutSec"`
 	LivePushEnabled           bool   `json:"livePushEnabled"`
 	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
+	AIFirewallStrictBlock     bool   `json:"aiFirewallStrictBlock"`
 	ExpenseVoucherType        string `json:"expenseVoucherType"`
 	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
 	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`
@@ -54,6 +55,7 @@ type TallySettingsInput struct {
 	WriteTimeoutSec           int    `json:"writeTimeoutSec"`
 	LivePushEnabled           bool   `json:"livePushEnabled"`
 	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
+	AIFirewallStrictBlock     bool   `json:"aiFirewallStrictBlock"`
 	ExpenseVoucherType        string `json:"expenseVoucherType"`
 	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
 	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`
@@ -691,4 +693,71 @@ type TallyExpenseScanMatch struct {
 	ExpectedAmountINR   int64  `json:"expectedAmountInr"`
 	TallyAmountINR      int64  `json:"tallyAmountInr"`
 	Message             string `json:"message"`
+}
+
+// TallyAIMappingSuggestion mirrors a row in tally_ai_mapping_suggestions.
+type TallyAIMappingSuggestion struct {
+	ID                      string  `json:"id"`
+	MappingKind             string  `json:"mappingKind"` // SUPPLIER | CATEGORY | SERVICE_PROVIDER | EXPENSE_TYPE
+	SourceEntityID          string  `json:"sourceEntityId"`
+	SourceEntityName        string  `json:"sourceEntityName"`
+	ShipmentMode            string  `json:"shipmentMode"`
+	SuggestedLedger         string  `json:"suggestedLedger"`
+	SuggestedTDSLedger      string  `json:"suggestedTdsLedger"`
+	SuggestedLineRefSource  string  `json:"suggestedLineRefSource"`
+	SuggestedNarrationLabel string  `json:"suggestedNarrationLabel"`
+	Confidence              float64 `json:"confidence"`
+	Rationale               string  `json:"rationale"`
+	SourceEngine            string  `json:"sourceEngine"` // DETERMINISTIC | AI
+	Status                  string  `json:"status"`       // PENDING | ACCEPTED | REJECTED
+	ModelUsed               string  `json:"modelUsed"`
+	ReviewedBy              string  `json:"reviewedBy"`
+	ReviewedAt              string  `json:"reviewedAt"`
+	CreatedAt               string  `json:"createdAt"`
+}
+
+// TallyAIAuditFinding mirrors a row in tally_ai_audit_findings.
+type TallyAIAuditFinding struct {
+	ID                string `json:"id"`
+	AuditRunID        string `json:"auditRunId"`
+	RuleCode          string `json:"ruleCode"`
+	Severity          string `json:"severity"`     // INFO | WARN | HIGH_RISK
+	SourceEngine      string `json:"sourceEngine"` // DETERMINISTIC | AI
+	Title             string `json:"title"`
+	Detail            string `json:"detail"`
+	RecommendedFix    string `json:"recommendedFix"`
+	AcknowledgedBy    string `json:"acknowledgedBy"`
+	AcknowledgedAt    string `json:"acknowledgedAt"`
+	AcknowledgeReason string `json:"acknowledgeReason"`
+}
+
+// TallyAIAuditReport mirrors a tally_ai_audit_runs record together with its child findings.
+type TallyAIAuditReport struct {
+	ID             string                `json:"id"`
+	TargetKind     string                `json:"targetKind"` // SHIPMENT_VOUCHER | EXPENSE_VOUCHER
+	TargetID       string                `json:"targetId"`
+	EntryKind      string                `json:"entryKind"`
+	CacheKey       string                `json:"cacheKey"`
+	SourceHash     string                `json:"sourceHash"`
+	RuleSetVersion string                `json:"ruleSetVersion"`
+	RiskLevel      string                `json:"riskLevel"` // CLEAN | INFO | WARN | HIGH_RISK
+	Summary        string                `json:"summary"`
+	ModelUsed      string                `json:"modelUsed"`
+	Cached         bool                  `json:"cached"`
+	CreatedBy      string                `json:"createdBy"`
+	CreatedAt      string                `json:"createdAt"`
+	Findings       []TallyAIAuditFinding `json:"findings"`
+}
+
+// TallyAIDiagnosisResult summarizes root-cause analysis and remediation guidance for a failed/incident Tally log.
+type TallyAIDiagnosisResult struct {
+	LogKind           string   `json:"logKind"` // SHIPMENT | EXPENSE
+	LogID             string   `json:"logId"`
+	Status            string   `json:"status"`
+	RootCause         string   `json:"rootCause"`
+	Explanation       string   `json:"explanation"`
+	RecommendedAction string   `json:"recommendedAction"` // SYNC_MASTERS | OPEN_MAPPING | CHECK_LOCK_DATE | VERIFY_IN_TALLY | RESET_PUSH_LOCK | CHECK_TALLY_CONNECTION | REVIEW_XML
+	ActionSteps       []string `json:"actionSteps"`
+	SourceEngine      string   `json:"sourceEngine"` // DETERMINISTIC | AI
+	ModelUsed         string   `json:"modelUsed"`
 }

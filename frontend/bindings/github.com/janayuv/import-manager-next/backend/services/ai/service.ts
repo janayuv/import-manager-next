@@ -16,7 +16,14 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as sql$0 from "../../../../../../database/sql/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as connection$0 from "../../database/connection/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
 
 /**
  * AnalyzeCepaOpportunities summarizes CEPA/FTA compliance issues and missed preferential savings for review.
@@ -28,11 +35,36 @@ export function AnalyzeCepaOpportunities(cepaSummaryJSON: string): $CancellableP
 }
 
 /**
+ * BuildSanitizedVendorPromptBlock returns untrusted-delimited vendor rules for LLM prompts.
+ * Strictly EXCLUDES EXPENSE_TYPE_ALIAS rules, caps at 8 rules and 240 chars each, and requires confidence >= 0.70.
+ */
+export function BuildSanitizedVendorPromptBlock(profileID: string): $CancellablePromise<[string, models$0.AppliedVendorRuleRef[]]> {
+    return $Call.ByID(43203300, profileID).then(($result: any) => {
+        $result[1] = $$createType2($result[1]);
+        return $result;
+    });
+}
+
+/**
+ * CheckAndConsumeCopilotTurn increments the isolated Copilot daily turn counter (independent of DailyCallLimit).
+ */
+export function CheckAndConsumeCopilotTurn(limit: number): $CancellablePromise<void> {
+    return $Call.ByID(1675489378, limit);
+}
+
+/**
+ * CompleteTextForTask executes a routed text completion with quota, telemetry ledger logging, and PII/untrusted guardrails.
+ */
+export function CompleteTextForTask(actorUserID: string, featureTag: string, taskTag: string, systemPrompt: string, userPrompt: string, maxTokens: number): $CancellablePromise<[string, string]> {
+    return $Call.ByID(2670496388, actorUserID, featureTag, taskTag, systemPrompt, userPrompt, maxTokens);
+}
+
+/**
  * DeleteAPIKey removes the stored API key for the active AI provider from Windows Credential Manager.
  */
 export function DeleteAPIKey(): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(484403698).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -41,8 +73,15 @@ export function DeleteAPIKey(): $CancellablePromise<models$0.AISettings> {
  */
 export function DeleteProviderAPIKey(provider: string): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(1189219959, provider).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
+}
+
+/**
+ * DeleteVendorRule permanently deletes a vendor memory rule.
+ */
+export function DeleteVendorRule(ruleID: string): $CancellablePromise<void> {
+    return $Call.ByID(3603550185, ruleID);
 }
 
 /**
@@ -50,7 +89,18 @@ export function DeleteProviderAPIKey(provider: string): $CancellablePromise<mode
  */
 export function DraftCommunication($in: models$0.AIDraftCommunicationInput): $CancellablePromise<models$0.AIDraftCommunicationResult> {
     return $Call.ByID(2328008627, $in).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType4($result);
+    });
+}
+
+/**
+ * ExecuteToolTurn runs one multi-turn model round with strict single-model-per-run pinning:
+ * fallback across FallbackModels is allowed ONLY when req.PinnedModel is empty (round 0).
+ * It enforces per-minute RPM and records telemetry into ai_usage_ledger without burning DailyCallLimit.
+ */
+export function ExecuteToolTurn(req: $models.ToolTurnRequest): $CancellablePromise<$models.ToolTurnResponse> {
+    return $Call.ByID(224068564, req).then(($result: any) => {
+        return $$createType5($result);
     });
 }
 
@@ -59,7 +109,7 @@ export function DraftCommunication($in: models$0.AIDraftCommunicationInput): $Ca
  */
 export function ExplainError(errorID: string): $CancellablePromise<models$0.AIErrorExplanationResult> {
     return $Call.ByID(480951409, errorID).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType6($result);
     });
 }
 
@@ -77,7 +127,7 @@ export function ExplainPartCostVariance(partSummaryJSON: string): $CancellablePr
  */
 export function ExtractBOE(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIExtractedBOEResult> {
     return $Call.ByID(1674673451, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType7($result);
     });
 }
 
@@ -87,7 +137,7 @@ export function ExtractBOE(rawText: string, imageDataURLs: string[]): $Cancellab
  */
 export function ExtractBOECalculation(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.ParsedBOEDocument> {
     return $Call.ByID(3088453584, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType8($result);
     });
 }
 
@@ -96,7 +146,7 @@ export function ExtractBOECalculation(rawText: string, imageDataURLs: string[]):
  */
 export function ExtractCommercialInvoice(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIExtractedInvoiceResult> {
     return $Call.ByID(2185352924, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType9($result);
     });
 }
 
@@ -107,7 +157,7 @@ export function ExtractCommercialInvoice(rawText: string, imageDataURLs: string[
  */
 export function ExtractLogisticsEmail($in: models$0.AIExtractedLogisticsInput): $CancellablePromise<models$0.AIExtractedLogisticsResult> {
     return $Call.ByID(1073568242, $in).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType10($result);
     });
 }
 
@@ -125,8 +175,16 @@ export function GenerateExecutiveBriefing(metricsJSON: string): $CancellableProm
  */
 export function GenerateTechnicalWriteUp($in: models$0.AITechnicalWriteUpInput): $CancellablePromise<models$0.AITechnicalWriteUpResult> {
     return $Call.ByID(190165798, $in).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType11($result);
     });
+}
+
+/**
+ * GetActiveModelSignature returns the effective (provider, model) pair for a task tag
+ * without requiring an API key or enabled flag (used for cache-key versioning in downstream services).
+ */
+export function GetActiveModelSignature(taskTag: string): $CancellablePromise<[string, string]> {
+    return $Call.ByID(1496500681, taskTag);
 }
 
 /**
@@ -134,7 +192,16 @@ export function GenerateTechnicalWriteUp($in: models$0.AITechnicalWriteUpInput):
  */
 export function GetSettings(): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(85884055).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
+    });
+}
+
+/**
+ * GetUsageSummary aggregates AI call volume, token usage, and average latency from ai_usage_ledger.
+ */
+export function GetUsageSummary(days: number): $CancellablePromise<models$0.AIUsageSummary> {
+    return $Call.ByID(2537317435, days).then(($result: any) => {
+        return $$createType12($result);
     });
 }
 
@@ -143,7 +210,7 @@ export function GetSettings(): $CancellablePromise<models$0.AISettings> {
  */
 export function ListFreeModels(): $CancellablePromise<models$0.AIFreeModelOption[]> {
     return $Call.ByID(2198021858).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType14($result);
     });
 }
 
@@ -152,7 +219,25 @@ export function ListFreeModels(): $CancellablePromise<models$0.AIFreeModelOption
  */
 export function ListProviderModels(provider: string): $CancellablePromise<models$0.AIFreeModelOption[]> {
     return $Call.ByID(4075073117, provider).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType14($result);
+    });
+}
+
+/**
+ * ListVendorProfiles returns all vendor memory profiles with rule counts (read-only).
+ */
+export function ListVendorProfiles(): $CancellablePromise<models$0.AIVendorProfile[]> {
+    return $Call.ByID(1066812746).then(($result: any) => {
+        return $$createType16($result);
+    });
+}
+
+/**
+ * ListVendorRules returns rules for a vendor profile (or all rules if profileID is empty).
+ */
+export function ListVendorRules(profileID: string): $CancellablePromise<models$0.AIVendorRule[]> {
+    return $Call.ByID(2557574607, profileID).then(($result: any) => {
+        return $$createType18($result);
     });
 }
 
@@ -161,7 +246,7 @@ export function ListProviderModels(provider: string): $CancellablePromise<models
  */
 export function MapCsvHeaders(templateHeaders: string[], sampleCsv: string): $CancellablePromise<models$0.AICsvHeaderMapResult> {
     return $Call.ByID(834498778, templateHeaders, sampleCsv).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType19($result);
     });
 }
 
@@ -171,7 +256,7 @@ export function MapCsvHeaders(templateHeaders: string[], sampleCsv: string): $Ca
  */
 export function ParseCBICNotification(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIParsedCBICResult> {
     return $Call.ByID(1560115923, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType20($result);
     });
 }
 
@@ -180,7 +265,7 @@ export function ParseCBICNotification(rawText: string, imageDataURLs: string[]):
  */
 export function ParseExpenseDocument(rawText: string, imageDataURLs: string[]): $CancellablePromise<models$0.AIParseExpenseLinesResult> {
     return $Call.ByID(2977673318, rawText, imageDataURLs).then(($result: any) => {
-        return $$createType13($result);
+        return $$createType21($result);
     });
 }
 
@@ -190,7 +275,52 @@ export function ParseExpenseDocument(rawText: string, imageDataURLs: string[]): 
  */
 export function ParseExpenseLines(rawText: string): $CancellablePromise<models$0.AIParseExpenseLinesResult> {
     return $Call.ByID(150237438, rawText).then(($result: any) => {
-        return $$createType13($result);
+        return $$createType21($result);
+    });
+}
+
+/**
+ * RecordCorrectionEvent always logs ai_correction_events and enforces tiered learning thresholds:
+ *   - EXPENSE_TYPE_ALIAS: auto-promotes on 1 edit at 0.80 if no conflicting alias exists (NEVER injected into LLM prompts).
+ *   - Structural rules (PART_COLUMN_HINT, CURRENCY_DEFAULT, INCOTERM_DEFAULT, FIELD_HINT):
+ *       1st edit -> candidate at 0.50 (NOT injected; returns CanSaveAsRule=true).
+ *       2nd consistent non-contradicting edit -> auto-promotes to 0.75 (active).
+ *   - CUSTOM_INSTRUCTION: manual only, never auto-learned.
+ */
+export function RecordCorrectionEvent($in: models$0.AICorrectionEventInput): $CancellablePromise<models$0.AICorrectionOutcome> {
+    return $Call.ByID(1242128153, $in).then(($result: any) => {
+        return $$createType22($result);
+    });
+}
+
+/**
+ * ResolveConfigForTask resolves provider, model, and API key using precedence:
+ * explicit override > task route override > global default.
+ */
+export function ResolveConfigForTask(taskTag: string, allowWhenDisabled: boolean, providerOverride: string, modelOverride: string): $CancellablePromise<[$models.persistedAIConfig, string]> {
+    return $Call.ByID(596388390, taskTag, allowWhenDisabled, providerOverride, modelOverride).then(($result: any) => {
+        $result[0] = $$createType23($result[0]);
+        return $result;
+    });
+}
+
+/**
+ * ResolveExpenseTypeAlias applies EXPENSE_TYPE_ALIAS rules deterministically in Go post-extraction,
+ * validating the target against active expense_types. Never injected into LLM prompts.
+ */
+export function ResolveExpenseTypeAlias(profileID: string, rawLabel: string): $CancellablePromise<[string, string, models$0.AppliedVendorRuleRef | null]> {
+    return $Call.ByID(3212696786, profileID, rawLabel).then(($result: any) => {
+        $result[2] = $$createType24($result[2]);
+        return $result;
+    });
+}
+
+/**
+ * ResolveOrCreateVendorProfile finds or creates an ai_vendor_profiles record for an ERP entity or sender domain.
+ */
+export function ResolveOrCreateVendorProfile(senderHeader: string, entityKind: string, entityID: string, displayName: string): $CancellablePromise<models$0.AIVendorProfile> {
+    return $Call.ByID(1073650778, senderHeader, entityKind, entityID, displayName).then(($result: any) => {
+        return $$createType15($result);
     });
 }
 
@@ -199,7 +329,7 @@ export function ParseExpenseLines(rawText: string): $CancellablePromise<models$0
  */
 export function SaveAPIKey(apiKey: string): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(710258984, apiKey).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -208,7 +338,7 @@ export function SaveAPIKey(apiKey: string): $CancellablePromise<models$0.AISetti
  */
 export function SaveProviderAPIKey(provider: string, apiKey: string): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(1954558653, provider, apiKey).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -217,7 +347,16 @@ export function SaveProviderAPIKey(provider: string, apiKey: string): $Cancellab
  */
 export function SaveSettings($in: models$0.SaveAISettingsInput): $CancellablePromise<models$0.AISettings> {
     return $Call.ByID(1790338398, $in).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
+    });
+}
+
+/**
+ * SaveVendorRule creates, updates, or confirms ("Save as Vendor Rule" chip -> confidence 0.85) a vendor rule.
+ */
+export function SaveVendorRule(input: models$0.SaveAIVendorRuleInput): $CancellablePromise<models$0.AIVendorRule> {
+    return $Call.ByID(3311172871, input).then(($result: any) => {
+        return $$createType17($result);
     });
 }
 
@@ -229,12 +368,19 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
 }
 
 /**
+ * SetRestoreControl attaches the shared restore guard so AI write operations fail during maintenance/restore.
+ */
+export function SetRestoreControl(rc: connection$0.RestoreControl | null): $CancellablePromise<void> {
+    return $Call.ByID(1787112929, rc);
+}
+
+/**
  * SuggestHSN recommends candidate 8-digit Indian Customs Tariff (HSN/CTH) codes and category/end-use hints
  * from an item description for manual verification against the CBIC tariff.
  */
 export function SuggestHSN(itemDescription: string, technicalWriteUp: string, countryOfOrigin: string, existingCategories: string[]): $CancellablePromise<models$0.AISuggestHSNResult> {
     return $Call.ByID(1670027577, itemDescription, technicalWriteUp, countryOfOrigin, existingCategories).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType25($result);
     });
 }
 
@@ -243,24 +389,44 @@ export function SuggestHSN(itemDescription: string, technicalWriteUp: string, co
  */
 export function TestConnection(): $CancellablePromise<models$0.AIConnectionTestResult> {
     return $Call.ByID(1555985370).then(($result: any) => {
-        return $$createType15($result);
+        return $$createType26($result);
+    });
+}
+
+/**
+ * ToggleVendorRule enables or disables a single vendor rule.
+ */
+export function ToggleVendorRule(ruleID: string, enabled: boolean): $CancellablePromise<models$0.AIVendorRule> {
+    return $Call.ByID(3327339282, ruleID, enabled).then(($result: any) => {
+        return $$createType17($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = models$0.AIInsightBriefResult.createFrom;
-const $$createType1 = models$0.AISettings.createFrom;
-const $$createType2 = models$0.AIDraftCommunicationResult.createFrom;
-const $$createType3 = models$0.AIErrorExplanationResult.createFrom;
-const $$createType4 = models$0.AIExtractedBOEResult.createFrom;
-const $$createType5 = models$0.ParsedBOEDocument.createFrom;
-const $$createType6 = models$0.AIExtractedInvoiceResult.createFrom;
-const $$createType7 = models$0.AIExtractedLogisticsResult.createFrom;
-const $$createType8 = models$0.AITechnicalWriteUpResult.createFrom;
-const $$createType9 = models$0.AIFreeModelOption.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = models$0.AICsvHeaderMapResult.createFrom;
-const $$createType12 = models$0.AIParsedCBICResult.createFrom;
-const $$createType13 = models$0.AIParseExpenseLinesResult.createFrom;
-const $$createType14 = models$0.AISuggestHSNResult.createFrom;
-const $$createType15 = models$0.AIConnectionTestResult.createFrom;
+const $$createType1 = models$0.AppliedVendorRuleRef.createFrom;
+const $$createType2 = $Create.Array($$createType1);
+const $$createType3 = models$0.AISettings.createFrom;
+const $$createType4 = models$0.AIDraftCommunicationResult.createFrom;
+const $$createType5 = $models.ToolTurnResponse.createFrom;
+const $$createType6 = models$0.AIErrorExplanationResult.createFrom;
+const $$createType7 = models$0.AIExtractedBOEResult.createFrom;
+const $$createType8 = models$0.ParsedBOEDocument.createFrom;
+const $$createType9 = models$0.AIExtractedInvoiceResult.createFrom;
+const $$createType10 = models$0.AIExtractedLogisticsResult.createFrom;
+const $$createType11 = models$0.AITechnicalWriteUpResult.createFrom;
+const $$createType12 = models$0.AIUsageSummary.createFrom;
+const $$createType13 = models$0.AIFreeModelOption.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = models$0.AIVendorProfile.createFrom;
+const $$createType16 = $Create.Array($$createType15);
+const $$createType17 = models$0.AIVendorRule.createFrom;
+const $$createType18 = $Create.Array($$createType17);
+const $$createType19 = models$0.AICsvHeaderMapResult.createFrom;
+const $$createType20 = models$0.AIParsedCBICResult.createFrom;
+const $$createType21 = models$0.AIParseExpenseLinesResult.createFrom;
+const $$createType22 = models$0.AICorrectionOutcome.createFrom;
+const $$createType23 = $models.persistedAIConfig.createFrom;
+const $$createType24 = $Create.Nullable($$createType1);
+const $$createType25 = models$0.AISuggestHSNResult.createFrom;
+const $$createType26 = models$0.AIConnectionTestResult.createFrom;

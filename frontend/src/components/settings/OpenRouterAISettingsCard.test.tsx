@@ -49,6 +49,7 @@ vi.mock('@/services/ai-service', () => ({
     extractBOE: vi.fn(),
     draftCommunication: vi.fn(),
     mapCsvHeaders: vi.fn(),
+    getUsageSummary: vi.fn(),
   },
 }));
 
@@ -83,8 +84,8 @@ describe('OpenRouter AI UI integrations', () => {
       latencyMs: 120,
     });
     vi.mocked(aiService.listFreeModels).mockResolvedValue([
-      { id: 'openrouter/free', name: 'Free Models Router', contextLength: 200000, modality: 'text->text' },
-      { id: 'nvidia/nemotron-3-nano-30b-a3b:free', name: 'NVIDIA Nemotron 3 Nano 30B (:free)', contextLength: 262144, modality: 'text->text' },
+      { id: 'openrouter/free', name: 'Free Models Router', contextLength: 200000, modality: 'text->text', supportsTools: false },
+      { id: 'nvidia/nemotron-3-nano-30b-a3b:free', name: 'NVIDIA Nemotron 3 Nano 30B (:free)', contextLength: 262144, modality: 'text->text', supportsTools: true },
     ]);
 
     render(
@@ -477,5 +478,80 @@ describe('OpenRouter AI UI integrations', () => {
           /Currently active global provider is OpenRouter \(Free\)/i.test(element.textContent ?? ''),
       ),
     ).toBeInTheDocument();
+  });
+
+  it('supports Local AI URL, task-based model routing persistence, and usage telemetry strip', async () => {
+    const baseSettings = {
+      enabled: true,
+      provider: 'local',
+      primaryModel: 'qwen2.5:14b',
+      fallbackModels: [],
+      dailyCallLimit: 100,
+      redactSensitiveData: true,
+      localBaseUrl: 'http://localhost:11434/v1',
+      copilotDailyTurnLimit: 60,
+      copilotTurnsUsedToday: 3,
+      taskRoutes: {
+        tally_audit: { provider: 'local', model: 'llama3.1:8b' },
+      },
+      hasApiKey: true,
+      apiKeyHint: '',
+      callsUsedToday: 7,
+      quotaDateUtc: '2026-12-20',
+    };
+    vi.mocked(aiService.getSettings).mockResolvedValue(baseSettings);
+    vi.mocked(aiService.saveSettings).mockResolvedValue({
+      ...baseSettings,
+      localBaseUrl: 'http://192.168.1.25:1234/v1',
+      copilotDailyTurnLimit: 80,
+    });
+    vi.mocked(aiService.getUsageSummary).mockResolvedValue({
+      days: 30,
+      totalCalls: 42,
+      successCalls: 40,
+      errorCalls: 2,
+      promptTokens: 12000,
+      completionTokens: 3400,
+      avgLatencyMs: 650,
+      byFeature: [],
+    });
+
+    render(
+      <AuthProvider>
+        <OpenRouterAISettingsCard />
+      </AuthProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('Local / Air-Gapped AI (Ollama / LM Studio)')).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByText('AI Usage Telemetry (Last 30 Days)')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('42')).toBeInTheDocument();
+    expect(screen.getByText('40 / 2')).toBeInTheDocument();
+    expect(screen.getByText('12000 / 3400')).toBeInTheDocument();
+    expect(screen.getByText('Optional (Keyless Local)')).toBeInTheDocument();
+
+    const urlInput = screen.getByLabelText(/Local Server Base URL/i);
+    fireEvent.change(urlInput, { target: { value: 'http://192.168.1.25:1234/v1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Task-Based Model Routing & Copilot Budget/i }));
+    const copilotInput = screen.getByLabelText(/Copilot Daily Turn Limit/i);
+    fireEvent.change(copilotInput, { target: { value: '80' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save AI Settings/i }));
+    await waitFor(() =>
+      expect(aiService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'local',
+          localBaseUrl: 'http://192.168.1.25:1234/v1',
+          copilotDailyTurnLimit: 80,
+          taskRoutes: {
+            tally_audit: { provider: 'local', model: 'llama3.1:8b' },
+          },
+        }),
+      ),
+    );
   });
 });

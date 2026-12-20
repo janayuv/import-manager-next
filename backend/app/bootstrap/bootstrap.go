@@ -19,6 +19,7 @@ import (
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/scheduler"
 	"github.com/janayuv/import-manager-next/backend/services/ai"
+	"github.com/janayuv/import-manager-next/backend/services/ai_copilot"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/backup"
 	"github.com/janayuv/import-manager-next/backend/services/boe"
@@ -101,6 +102,7 @@ type Runtime struct {
 	MobileSync         *mobile_sync.Service
 	HealthService      *health.Service
 	AI                 *ai.Service
+	Copilot            *ai_copilot.Service
 	GmailAgent         *gmail_agent.Service
 	DBKey              string
 }
@@ -200,6 +202,16 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	aiSvc := ai.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore)
 	boeEntrySvc.SetAIExtractor(aiSvc)
 	restoreCtrl := connection.NewRestoreControl()
+	aiSvc.SetRestoreControl(restoreCtrl)
+	copilotSvc := ai_copilot.NewService(dbMgr.DB(), securitySvc, auditSvc, ai_copilot.ServiceDeps{
+		RestoreControl: restoreCtrl,
+		AIRunner:       aiSvc,
+		Dashboard:      dashSvc,
+		Reports:        repSvc,
+		CEPA:           cepaSvc,
+		RoDTEP:         rodtepSvc,
+		ExpenseReports: expRepSvc,
+	})
 	backupSvc := backup.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, restoreCtrl, cfg.Paths.BackupsDir, cfg.Paths.TempDir, dbKey)
 	gdriveSvc := google_drive.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, cfg.Paths.BackupsDir)
 	backupSvc.SetCloudUploader(gdriveSvc)
@@ -274,6 +286,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		Dashboard:          dashSvc,
 		Settings:           settingsSvc,
 		AI:                 aiSvc,
+		Copilot:            copilotSvc,
 		Backup:             backupSvc,
 		GoogleDrive:        gdriveSvc,
 		RecycleBin:         recycleSvc,
@@ -305,6 +318,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	rt.Company = companySvc
 
 	tallySvc := tally.NewService(dbMgr.DB(), boeEntrySvc, securitySvc, auditSvc, companySvc.GetActiveID)
+	tallySvc.SetAIRunner(aiSvc)
 	if !cfg.ReadOnlyGuard {
 		if recErr := tallySvc.RecoverInterruptedPushes(); recErr != nil {
 			logger.Warn("tally: failed to recover interrupted pushes on startup", "error", recErr)
@@ -315,6 +329,10 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	gmailAgentSvc := gmail_agent.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, companySvc.GetActiveID(), dbKey)
 	gmailAgentSvc.SetAIExtractor(aiSvc)
 	gmailAgentSvc.SetScheduledAIExtractor(ai.NewSystemLogisticsExtractor(aiSvc))
+	gmailAgentSvc.SetVendorMemory(aiSvc)
+	gmailAgentSvc.SetExpensesService(expSvc)
+	gmailAgentSvc.SetBOEService(boeSvc)
+	gmailAgentSvc.SetPaymentPOService(paymentPOSvc)
 	gmailAgentSvc.SetRestoreControl(restoreCtrl)
 	sched.SetGmailRunner(gmailAgentSvc)
 	rt.GmailAgent = gmailAgentSvc
@@ -512,6 +530,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	if r.AI != nil {
 		r.AI.SetDB(newDB)
 	}
+	if r.Copilot != nil {
+		r.Copilot.SetDB(newDB)
+	}
 	if r.Backup != nil {
 		r.Backup.SetDB(newDB)
 	}
@@ -532,6 +553,9 @@ func (r *Runtime) RebindServices(newDB *sql.DB, newMgr *connection.Manager, newP
 	}
 	if r.HealthService != nil {
 		r.HealthService.SetDB(newDB, newMgr, newPath)
+	}
+	if r.Copilot != nil {
+		r.Copilot.CancelAllRuns()
 	}
 	if r.MobileSync != nil {
 		r.MobileSync.SetDB(newDB)
@@ -555,6 +579,9 @@ func (r *Runtime) SwitchCompany(compID string) (models.Company, error) {
 // Shutdown flushes and closes open database and log handles cleanly.
 func (r *Runtime) Shutdown() error {
 	var firstErr error
+	if r.Copilot != nil {
+		r.Copilot.CancelAllRuns()
+	}
 	if r.MobileSync != nil {
 		_ = r.MobileSync.Stop()
 	}
