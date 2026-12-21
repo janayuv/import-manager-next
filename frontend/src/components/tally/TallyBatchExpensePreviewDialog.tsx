@@ -32,6 +32,7 @@ import {
   editsFromVoucherPreview,
   emptyExpenseEdits,
   findDuplicateVoucherNumbers,
+  hasOfflinePreviewState,
   type EditableExpenseVoucherFields,
 } from '@/components/tally/tally-expense-preview-utils';
 import { isWaitingForCompanySwitchError } from '@/components/tally/tally-mapping-helpers';
@@ -809,6 +810,21 @@ export function TallyBatchExpensePreviewDialog({
           [kind]: report,
         },
       }));
+      if (
+        report.booksPeriodVerified &&
+        hasOfflinePreviewState(kind === 'EXPENSE_BILL' ? item.previews?.bill : item.previews?.cha)
+      ) {
+        try {
+          const freshPreviews = await tallyService.previewExpenseVouchers(item.expenseInvoiceId);
+          if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
+          updateItemById(item.expenseInvoiceId, (prev) => ({
+            ...prev,
+            previews: freshPreviews,
+          }));
+        } catch {
+          // best-effort silent refresh
+        }
+      }
     } catch (err) {
       if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
       if (isWaitingForCompanySwitchError(err)) {
@@ -846,6 +862,23 @@ export function TallyBatchExpensePreviewDialog({
             [checkKind]: report,
           },
         }));
+        if (
+          report.booksPeriodVerified &&
+          hasOfflinePreviewState(
+            checkKind === 'EXPENSE_BILL' ? item.previews?.bill : item.previews?.cha,
+          )
+        ) {
+          try {
+            const freshPreviews = await tallyService.previewExpenseVouchers(item.expenseInvoiceId);
+            if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;
+            updateItemById(item.expenseInvoiceId, (prev) => ({
+              ...prev,
+              previews: freshPreviews,
+            }));
+          } catch {
+            // best-effort silent refresh
+          }
+        }
       }
     } catch (err) {
       if (reqSeq !== loadSeqRef.current || safetySeq !== safetySeqRef.current) return;

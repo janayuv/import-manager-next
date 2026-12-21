@@ -22424,6 +22424,8 @@ export class TallySettings {
     "livePushEnabled": boolean;
     "requireDeliveryForPush": boolean;
     "aiFirewallStrictBlock": boolean;
+    "liveDuplicateCheckEnabled": boolean;
+    "aiFirewallEnabled": boolean;
     "expenseVoucherType": string;
     "expenseCgstLedger": string;
     "expenseSgstLedger": string;
@@ -22496,6 +22498,12 @@ export class TallySettings {
         }
         if (!("aiFirewallStrictBlock" in $$source)) {
             this["aiFirewallStrictBlock"] = false;
+        }
+        if (!("liveDuplicateCheckEnabled" in $$source)) {
+            this["liveDuplicateCheckEnabled"] = false;
+        }
+        if (!("aiFirewallEnabled" in $$source)) {
+            this["aiFirewallEnabled"] = false;
         }
         if (!("expenseVoucherType" in $$source)) {
             this["expenseVoucherType"] = "";
@@ -22571,6 +22579,8 @@ export class TallySettingsInput {
     "livePushEnabled": boolean;
     "requireDeliveryForPush": boolean;
     "aiFirewallStrictBlock": boolean;
+    "liveDuplicateCheckEnabled": boolean;
+    "aiFirewallEnabled": boolean;
     "expenseVoucherType": string;
     "expenseCgstLedger": string;
     "expenseSgstLedger": string;
@@ -22637,6 +22647,12 @@ export class TallySettingsInput {
         }
         if (!("aiFirewallStrictBlock" in $$source)) {
             this["aiFirewallStrictBlock"] = false;
+        }
+        if (!("liveDuplicateCheckEnabled" in $$source)) {
+            this["liveDuplicateCheckEnabled"] = false;
+        }
+        if (!("aiFirewallEnabled" in $$source)) {
+            this["aiFirewallEnabled"] = false;
         }
         if (!("expenseVoucherType" in $$source)) {
             this["expenseVoucherType"] = "";

@@ -23,6 +23,7 @@ import {
   buildExpensePushRequest,
   editsFromVoucherPreview,
   emptyExpenseEdits,
+  hasOfflinePreviewState,
   type EditableExpenseVoucherFields,
 } from '@/components/tally/tally-expense-preview-utils';
 import { isWaitingForCompanySwitchError } from '@/components/tally/tally-mapping-helpers';
@@ -143,11 +144,13 @@ export function TallyExpensePreviewDialog({
   }, [settings]);
 
   const loadPreviews = React.useCallback(
-    async (preserveEdits = false) => {
+    async (preserveEdits = false, silent = false) => {
       if (!expenseInvoiceId) return;
       const reqSeq = ++loadSeqRef.current;
-      setLoading(true);
-      setLoadError(null);
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
       try {
         const currentSettings = settingsRef.current;
         const [prevRes, loadedSettings] = await Promise.all([
@@ -165,12 +168,14 @@ export function TallyExpensePreviewDialog({
         }
       } catch (err) {
         if (reqSeq !== loadSeqRef.current) return;
-        if (isWaitingForCompanySwitchError(err)) {
-          onCompanySwitchWaitDetectedRef.current?.();
+        if (!silent) {
+          if (isWaitingForCompanySwitchError(err)) {
+            onCompanySwitchWaitDetectedRef.current?.();
+          }
+          setLoadError(err instanceof Error ? err.message : String(err));
         }
-        setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (reqSeq === loadSeqRef.current) {
+        if (!silent && reqSeq === loadSeqRef.current) {
           setLoading(false);
         }
       }
@@ -371,6 +376,9 @@ export function TallyExpensePreviewDialog({
     try {
       const report = await tallyService.runExpenseSafetyCheck(buildRequest(activeTab));
       setSafetyReports((prev) => ({ ...prev, [activeTab]: report }));
+      if (report.booksPeriodVerified && hasOfflinePreviewState(activePreview)) {
+        await loadPreviews(true, true);
+      }
       const label = activeTab === 'EXPENSE_BILL' ? 'Expense Bill' : 'CHA Reimbursement';
       if (report.canPush) {
         toast.success(`Safety checks passed for ${label} voucher.`);
@@ -1035,7 +1043,7 @@ export function TallyExpensePreviewDialog({
           onResetToDefault={handleResetToDefault}
           onRunSafetyCheck={() => void handleRunSafetyCheck()}
         />
-        {preview && (
+        {preview && effectiveSettings?.aiFirewallEnabled !== false && (
           <TallyAIFirewallPanel
             targetKind="EXPENSE_VOUCHER"
             targetId={expenseInvoiceId || ''}

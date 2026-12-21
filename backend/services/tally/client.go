@@ -284,6 +284,7 @@ type tdlCollection struct {
 	Name      string `xml:"NAME,attr"`
 	IsModify  string `xml:"ISMODIFY,attr"`
 	Type      string `xml:"TYPE"`
+	ChildOf   string `xml:"CHILDOF,omitempty"`
 	BelongsTo string `xml:"BELONGSTO,omitempty"`
 	Fetch     string `xml:"FETCH"`
 	Filter    string `xml:"FILTER,omitempty"`
@@ -543,12 +544,12 @@ func (c *TallyClient) FetchPendingBills(ctx context.Context, companyName, ledger
 				TDL: tdlWrapper{
 					TDLMessage: tdlMessage{
 						Collection: tdlCollection{
-							Name:      "ImpMgrPendingBills",
-							IsModify:  "No",
-							Type:      "Bills",
-							BelongsTo: "Yes",
-							Fetch:     "Name, Parent, BillDate, ClosingBalance",
-							Filter:    "ImpMgrBillLedgerFilter",
+							Name:     "ImpMgrPendingBills",
+							IsModify: "No",
+							Type:     "Bills",
+							ChildOf:  ledger,
+							Fetch:    "Name, Parent, BillDate, ClosingBalance",
+							Filter:   "ImpMgrBillLedgerFilter",
 						},
 						System: &tdlSystem{
 							Type:    "Formulae",
@@ -840,7 +841,11 @@ func (c *TallyClient) FetchJournalVouchersInFY(
 		return nil, err
 	}
 
-	respBytes, err := c.postXML(ctx, reqXML, c.readTimeout)
+	scanTimeout := c.readTimeout
+	if scanTimeout >= defaultReadTimeout && scanTimeout < 30*time.Second {
+		scanTimeout = 30 * time.Second
+	}
+	respBytes, err := c.postXML(ctx, reqXML, scanTimeout)
 	if err != nil {
 		return nil, err
 	}

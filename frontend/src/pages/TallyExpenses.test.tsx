@@ -1266,4 +1266,97 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
       'false',
     );
   });
+
+  it('silently refreshes offline preview warnings after live safety check succeeds while preserving edits', async () => {
+    const offlinePrev = makeExpensePreviewsFixture({
+      isPaidByClearingAgent: false,
+      cha: null,
+      partyRefAutoReason: 'Offline preview (Tally Prime is offline or unreachable) -> New Ref',
+      bill: {
+        ...makeExpensePreviewsFixture().bill!,
+        autoRefReason: 'Offline preview (Tally Prime is offline or unreachable) -> New Ref',
+        warnings: [
+          'Tally live bill check unavailable (Tally Prime is offline or unreachable) — defaulting to New Ref. Check the vendor ledger for advances against this ref.',
+        ],
+      },
+    });
+    const onlinePrev = makeExpensePreviewsFixture({
+      isPaidByClearingAgent: false,
+      cha: null,
+      partyRefAutoReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
+      bill: {
+        ...makeExpensePreviewsFixture().bill!,
+        autoRefReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
+        warnings: [],
+      },
+    });
+
+    vi.mocked(tallyService.previewExpenseVouchers)
+      .mockResolvedValueOnce(offlinePrev)
+      .mockResolvedValueOnce(onlinePrev);
+    vi.mocked(tallyService.runExpenseSafetyCheck).mockResolvedValueOnce({
+      shipmentId: 'SHP-102',
+      entryKind: 'EXPENSE_BILL',
+      canPush: true,
+      canExportXml: true,
+      livePushEnabled: true,
+      booksPeriodVerified: true,
+      checks: [
+        {
+          id: 'live_masters_and_billwise',
+          name: 'Live Masters & Bill-wise Check',
+          status: 'PASS',
+          passed: true,
+          message: 'All ledgers verified',
+        },
+      ],
+      blockingReasons: [],
+      warnings: [],
+    });
+
+    renderTallyExpenses('/tally-expenses?expenseInvoiceId=EXP-CHA-1');
+    const dialog = await screen.findByRole('dialog');
+
+    expect(
+      await within(dialog).findByText(/Check the vendor ledger for advances against this ref/i),
+    ).toBeInTheDocument();
+
+    const narrationInput = within(dialog).getByLabelText(/Narration/i) as HTMLTextAreaElement;
+    fireEvent.change(narrationInput, { target: { value: 'Operator custom narration' } });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Run Safety Check/i }));
+
+    await waitFor(() => {
+      expect(tallyService.previewExpenseVouchers).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByText(/Check the vendor ledger for advances against this ref/i),
+      ).not.toBeInTheDocument();
+    });
+    expect((within(dialog).getByLabelText(/Narration/i) as HTMLTextAreaElement).value).toBe(
+      'Operator custom narration',
+    );
+  });
+
+  it('hides Compliance & AI Firewall panel in preview dialog when aiFirewallEnabled is false', async () => {
+    vi.mocked(tallyService.getSettings).mockResolvedValueOnce({
+      ...baseSettings,
+      aiFirewallEnabled: false,
+    });
+    vi.mocked(tallyService.previewExpenseVouchers).mockResolvedValueOnce(
+      makeExpensePreviewsFixture({
+        isPaidByClearingAgent: false,
+        cha: null,
+      }),
+    );
+
+    renderTallyExpenses('/tally-expenses?expenseInvoiceId=EXP-CHA-1');
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByLabelText(/Narration/i);
+
+    expect(
+      within(dialog).queryByText(/Compliance & AI Firewall/i),
+    ).not.toBeInTheDocument();
+  });
 });

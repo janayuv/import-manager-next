@@ -291,6 +291,12 @@ func TestClient_MockHTTP_CollectionsAndTimeout(t *testing.T) {
 				</VOUCHERTYPE>
 			</COLLECTION></DATA></BODY></ENVELOPE>`))
 		case strings.Contains(body, "ImpMgrPendingBills"):
+			if !strings.Contains(body, "<CHILDOF>Customs Duty Advance</CHILDOF>") {
+				t.Errorf("FetchPendingBills request must scope by <CHILDOF>:\n%s", body)
+			}
+			if strings.Contains(body, "<BELONGSTO>") {
+				t.Errorf("FetchPendingBills request must not include <BELONGSTO>:\n%s", body)
+			}
 			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><COLLECTION>
 				<BILL NAME="4808561/03.11.26">
 					<NAME>4808561/03.11.26</NAME>

@@ -64,6 +64,7 @@ type ExpenseMapperInput struct {
 	Today                   string // YYYY-MM-DD override for deterministic TODAY voucher date
 	PendingPartyBills       []TallyPendingBill
 	PartyBillsLoaded        bool
+	PartyBillsOfflineReason string
 	PendingCHABills         []TallyPendingBill
 	CHABillsLoaded          bool
 	HasLocalCHARefLog       bool
@@ -926,6 +927,9 @@ func buildExpenseBillLines(
 		return nil, "", "", "", err
 	}
 	partyBillwise := resolveLedgerBillwise(input.LedgerBillwise, providerLedger, true)
+	if !partyBillwise || strings.TrimSpace(providerLedger) == "" {
+		partyWarn = ""
+	}
 	partyLine := models.TallyVoucherLine{
 		Ledger:        providerLedger,
 		RefNo:         vendorRef,
@@ -1035,7 +1039,16 @@ func resolvePartyAutoRefType(input ExpenseMapperInput, vendorRef string) (refTyp
 
 	billsLoaded := input.PartyBillsLoaded || len(input.PendingPartyBills) > 0
 	if !billsLoaded {
-		return "New Ref", ExpensePurposeNew, "Offline preview -> New Ref", "Check the vendor ledger for advances against this ref", nil
+		if offlineReason := strings.TrimSpace(input.PartyBillsOfflineReason); offlineReason != "" {
+			return "New Ref", ExpensePurposeNew,
+				fmt.Sprintf("Offline preview (%s) -> New Ref", offlineReason),
+				fmt.Sprintf("Tally live bill check unavailable (%s) — defaulting to New Ref. Check the vendor ledger for advances against this ref.", offlineReason),
+				nil
+		}
+		return "New Ref", ExpensePurposeNew,
+			"Offline preview (Tally not connected) -> New Ref",
+			"Tally Prime is offline — defaulting to New Ref. Check the vendor ledger for advances against this ref.",
+			nil
 	}
 
 	for _, b := range input.PendingPartyBills {

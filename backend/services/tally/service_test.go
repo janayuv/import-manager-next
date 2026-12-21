@@ -226,8 +226,10 @@ func (e *testEnv) configureDefaultSettingsAndMappings(serverURL string, livePush
 		BOEAdvanceRefType:      "New Ref",
 		ReadTimeoutSec:         2,
 		WriteTimeoutSec:        2,
-		LivePushEnabled:        livePush,
-		RequireDeliveryForPush: true,
+		LivePushEnabled:           livePush,
+		RequireDeliveryForPush:    true,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 	})
 	if err != nil {
 		e.t.Fatalf("SaveSettings: %v", err)
@@ -421,8 +423,10 @@ func TestPushVoucher_LivePushDisabledBlock(t *testing.T) {
 		InvoiceSupplierRefType: "New Ref",
 		BOEAdvanceRefType:      "New Ref",
 		ReadTimeoutSec:         2,
-		WriteTimeoutSec:        2,
-		LivePushEnabled:        true,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 	}); err == nil {
 		t.Fatalf("expected non-Administrator Manager to be rejected when toggling LivePushEnabled=true")
 	}
@@ -472,8 +476,10 @@ func TestPushVoucher_CompanyGUIDLockAndBooksPeriod(t *testing.T) {
 		InvoiceSupplierRefType: "New Ref",
 		BOEAdvanceRefType:      "New Ref",
 		ReadTimeoutSec:         2,
-		WriteTimeoutSec:        2,
-		LivePushEnabled:        true,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 	})
 	if err != nil {
 		t.Fatalf("update lock date: %v", err)
@@ -610,8 +616,10 @@ func TestPushVoucher_AgstRefMissingOrInsufficientBill(t *testing.T) {
 		InvoiceSupplierRefType: "New Ref",
 		BOEAdvanceRefType:      "Agst Ref",
 		ReadTimeoutSec:         2,
-		WriteTimeoutSec:        2,
-		LivePushEnabled:        true,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 	})
 	if err != nil {
 		t.Fatalf("SaveSettings Agst Ref: %v", err)
@@ -1279,8 +1287,10 @@ func TestDeliveryGate_BlocksPushAndXMLExportWhenRequireDeliveryEnabled(t *testin
 		BOEAdvanceRefType:      "New Ref",
 		ReadTimeoutSec:         2,
 		WriteTimeoutSec:        2,
-		LivePushEnabled:        true,
-		RequireDeliveryForPush: false,
+		LivePushEnabled:           true,
+		RequireDeliveryForPush:    false,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 	})
 	if err != nil {
 		t.Fatalf("SaveSettings RequireDeliveryForPush=false: %v", err)
@@ -1727,5 +1737,61 @@ func TestManualDone_DriftDetectionAfterSourceChange(t *testing.T) {
 	}
 	if !rows[0].ChangedAfterPush || !rows[0].BOEChangedAfterPush || len(rows[0].DriftDiffs) == 0 {
 		t.Fatalf("expected ChangedAfterPush=true, BOEChangedAfterPush=true, and non-empty DriftDiffs, got %+v", rows[0])
+	}
+}
+
+func TestShipmentSafety_DisableCheck5AndCheck6Toggles(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	_, err := env.svc.SaveSettings(models.TallySettingsInput{
+		ServerURL:                 srv.URL,
+		TallyCompanyName:          "Test Import Company",
+		TallyCompanyGUID:          "guid-abc-123",
+		TallyLockDate:             "2026-03-31",
+		InvoiceVoucherType:        "Purchase",
+		BOEVoucherType:            "Import Purchases",
+		DefaultPurchaseLedger:     "Raw Materials - Imported",
+		IGSTLedger:                "IGST Receivable (IMPORT)",
+		CustomsDutyLedger:         "Customs Duty Paid(Raw Matl)",
+		CustomsAdvanceLedger:      "Customs Duty Advance",
+		InvoiceSupplierRefType:    "New Ref",
+		BOEAdvanceRefType:         "New Ref",
+		ReadTimeoutSec:            2,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		RequireDeliveryForPush:    false,
+		AIFirewallStrictBlock:     true,
+		LiveDuplicateCheckEnabled: false,
+		AIFirewallEnabled:         false,
+	})
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	rep, err := env.svc.RunSafetyCheck(env.defaultPushReq(tally.EntryKindInvoice))
+	if err != nil {
+		t.Fatalf("RunSafetyCheck: %v", err)
+	}
+	if !rep.CanPush {
+		t.Fatalf("expected CanPush=true when Check 5 & Check 6 are disabled, got blocking=%v", rep.BlockingReasons)
+	}
+
+	var chk5, chk6 models.TallySafetyCheck
+	for _, c := range rep.Checks {
+		if c.ID == "live_duplicate_check" {
+			chk5 = c
+		}
+		if c.ID == "ai_compliance_firewall" {
+			chk6 = c
+		}
+	}
+	if chk5.Status != "SKIPPED" || !chk5.Passed {
+		t.Fatalf("expected Check 5 SKIPPED+Passed, got %+v", chk5)
+	}
+	if chk6.Status != "SKIPPED" || !chk6.Passed {
+		t.Fatalf("expected Check 6 SKIPPED+Passed, got %+v", chk6)
 	}
 }

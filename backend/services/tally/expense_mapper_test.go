@@ -1494,3 +1494,93 @@ func TestBuildExpenseVoucher_EdgeCasesAndOverrides(t *testing.T) {
 		t.Fatalf("expected override to update RefType and Purpose to SETTLE, got %+v", ovParty)
 	}
 }
+
+func TestBuildExpenseVoucherPreview_OfflineReasonsAndSuppression(t *testing.T) {
+	baseIn := ExpenseMapperInput{
+		CompanyID: "COMP-1",
+		EntryKind: EntryKindExpenseBill,
+		Invoice: models.ExpenseInvoice{
+			ID:                "EXP-OFF-1",
+			ShipmentID:        "SHP-OFF-1",
+			ServiceProviderID: "SP-OFF",
+			InvoiceNo:         "INV-OFF-1",
+			InvoiceDate:       "2026-11-10",
+			Currency:          "INR",
+			Lines: []models.ExpenseLine{
+				{ExpenseTypeID: "ET-1", ExpenseTypeName: "Professional Fees", AmountPaise: 1000000},
+			},
+		},
+		Shipment: models.Shipment{
+			ID:            "SHP-OFF-1",
+			InvoiceNumber: "SHP/01",
+			InvoiceDate:   "2026-11-01",
+			ShipmentMode:  "SEA_LCL",
+		},
+		ProviderMapping: models.TallyServiceProviderMapping{
+			ServiceProviderID: "SP-OFF",
+			TallyLedgerName:   "Offline Vendor",
+		},
+		ExpenseTypeMappings: []models.TallyExpenseTypeMapping{
+			{ExpenseTypeID: "ET-1", TallyExpenseLedger: "Professional Fees"},
+		},
+		PartyBillsLoaded: false,
+	}
+
+	// 1. Empty PartyBillsOfflineReason -> clear "Tally Prime is offline" message
+	prevDefault, err := BuildExpenseVoucherPreview(baseIn)
+	if err != nil {
+		t.Fatalf("default offline preview failed: %v", err)
+	}
+	if !strings.Contains(prevDefault.AutoRefReason, "Tally not connected") {
+		t.Fatalf("expected AutoRefReason to mention Tally not connected, got %q", prevDefault.AutoRefReason)
+	}
+	if !slicesContainsSubstring(prevDefault.Warnings, "Tally Prime is offline") ||
+		!slicesContainsSubstring(prevDefault.Warnings, "Check the vendor ledger for advances") {
+		t.Fatalf("expected clear offline advance warning, got %v", prevDefault.Warnings)
+	}
+
+	// 2. Custom PartyBillsOfflineReason appears in AutoRefReason and Warnings
+	customIn := baseIn
+	customIn.PartyBillsOfflineReason = "Tally pending-bills lookup timed out"
+	prevCustom, err := BuildExpenseVoucherPreview(customIn)
+	if err != nil {
+		t.Fatalf("custom offline preview failed: %v", err)
+	}
+	if !strings.Contains(prevCustom.AutoRefReason, "Tally pending-bills lookup timed out") {
+		t.Fatalf("expected AutoRefReason to include custom reason, got %q", prevCustom.AutoRefReason)
+	}
+	if !slicesContainsSubstring(prevCustom.Warnings, "Tally pending-bills lookup timed out") {
+		t.Fatalf("expected Warnings to include custom reason, got %v", prevCustom.Warnings)
+	}
+
+	// 3. Suppressed when vendor ledger has bill-by-bill disabled
+	noBillwiseIn := baseIn
+	noBillwiseIn.LedgerBillwise = map[string]bool{"offline vendor": false}
+	prevNoBillwise, err := BuildExpenseVoucherPreview(noBillwiseIn)
+	if err != nil {
+		t.Fatalf("non-billwise preview failed: %v", err)
+	}
+	if slicesContainsSubstring(prevNoBillwise.Warnings, "Check the vendor ledger for advances") {
+		t.Fatalf("expected advance warning suppressed when bill-by-bill is off, got %v", prevNoBillwise.Warnings)
+	}
+
+	// 4. Suppressed when vendor ledger is unmapped
+	unmappedIn := baseIn
+	unmappedIn.ProviderMapping.TallyLedgerName = ""
+	prevUnmapped, err := BuildExpenseVoucherPreview(unmappedIn)
+	if err != nil {
+		t.Fatalf("unmapped vendor preview failed: %v", err)
+	}
+	if slicesContainsSubstring(prevUnmapped.Warnings, "Check the vendor ledger for advances") {
+		t.Fatalf("expected advance warning suppressed when vendor ledger unmapped, got %v", prevUnmapped.Warnings)
+	}
+}
+
+func slicesContainsSubstring(items []string, substr string) bool {
+	for _, it := range items {
+		if strings.Contains(it, substr) {
+			return true
+		}
+	}
+	return false
+}

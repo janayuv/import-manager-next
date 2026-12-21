@@ -1160,14 +1160,16 @@ export function TallyVoucherPreviewDialog({
           )}
         </div>
 
-        <TallyAIFirewallPanel
-          targetKind="SHIPMENT_VOUCHER"
-          targetId={shipmentId || ''}
-          entryKind={kind}
-          sourceHash={preview.sourceHash || ''}
-          canPushPerm={canPushPerm}
-          onChanged={() => void handleRunSafetyCheck()}
-        />
+        {effectiveSettings?.aiFirewallEnabled !== false && (
+          <TallyAIFirewallPanel
+            targetKind="SHIPMENT_VOUCHER"
+            targetId={shipmentId || ''}
+            entryKind={kind}
+            sourceHash={preview.sourceHash || ''}
+            canPushPerm={canPushPerm}
+            onChanged={() => void handleRunSafetyCheck()}
+          />
+        )}
       </div>
     );
   };

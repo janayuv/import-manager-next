@@ -1330,4 +1330,68 @@ describe('TallyBatchExpensePreviewDialog', () => {
     expect(tallyService.previewExpenseVouchers).toHaveBeenCalledWith('EXP-DIRECT-1');
     expect(tallyService.previewExpenseVouchers).not.toHaveBeenCalledWith('EXP-CHA-1');
   });
+
+  it('19. batch safety check silently refreshes offline preview warnings when booksPeriodVerified is true', async () => {
+    const baseDirect = makeExpensePreviewsFixture({
+      expenseInvoiceId: 'EXP-DIRECT-1',
+      isPaidByClearingAgent: false,
+      cha: null,
+      partyRefAutoReason: 'Offline preview (Tally Prime is offline or unreachable) -> New Ref',
+      bill: {
+        ...makeExpensePreviewsFixture().bill!,
+        expenseInvoiceId: 'EXP-DIRECT-1',
+        autoRefReason: 'Offline preview (Tally Prime is offline or unreachable) -> New Ref',
+        warnings: [
+          'Tally live bill check unavailable (Tally Prime is offline or unreachable) — defaulting to New Ref. Check the vendor ledger for advances against this ref.',
+        ],
+      },
+    });
+    const refreshedDirect = makeExpensePreviewsFixture({
+      expenseInvoiceId: 'EXP-DIRECT-1',
+      isPaidByClearingAgent: false,
+      cha: null,
+      partyRefAutoReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
+      bill: {
+        ...makeExpensePreviewsFixture().bill!,
+        expenseInvoiceId: 'EXP-DIRECT-1',
+        autoRefReason: 'No pending Dr advance for KINVLCL262715765/09.10.26 in Tally -> New Ref',
+        warnings: [],
+      },
+    });
+
+    vi.mocked(tallyService.previewExpenseVouchers)
+      .mockResolvedValueOnce(baseDirect)
+      .mockResolvedValueOnce(refreshedDirect);
+
+    render(
+      <TallyBatchExpensePreviewDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        shipment={shipmentGroup}
+        items={[{ row: rowById('EXP-DIRECT-1'), scope: 'BILL_ONLY' }]}
+        settings={liveSettings}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Check the vendor ledger for advances against this ref/i),
+    ).toBeInTheDocument();
+
+    const narrationInput = screen.getByLabelText(/Narration/i) as HTMLTextAreaElement;
+    fireEvent.change(narrationInput, { target: { value: 'Batch custom narration' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Safety Checks \(All\)/i }));
+
+    await waitFor(() => {
+      expect(tallyService.previewExpenseVouchers).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Check the vendor ledger for advances against this ref/i),
+      ).not.toBeInTheDocument();
+    });
+    expect((screen.getByLabelText(/Narration/i) as HTMLTextAreaElement).value).toBe(
+      'Batch custom narration',
+    );
+  });
 });

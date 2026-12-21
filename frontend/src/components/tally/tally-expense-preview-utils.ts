@@ -42,6 +42,16 @@ export function allocOverrideKey(ledger: string, refNo: string): string {
   return `${ledger.trim().toLowerCase()}::${refNo.trim().toLowerCase()}`;
 }
 
+export function hasOfflinePreviewState(preview?: TallyVoucherPreview | null): boolean {
+  if (!preview) return false;
+  if ((preview.autoRefReason ?? '').trim().toLowerCase().startsWith('offline preview')) {
+    return true;
+  }
+  return (preview.warnings ?? []).some((w) =>
+    w.toLowerCase().includes('check the vendor ledger for advances'),
+  );
+}
+
 export const CHECK_STATUS_VARIANT: Record<string, BadgeProps['variant']> = {
   PASS: 'success',
   WARN: 'warning',

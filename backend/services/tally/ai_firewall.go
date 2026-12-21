@@ -659,6 +659,12 @@ func buildCheck6Firewall(
 		Status: checkStatusPass,
 		Passed: true,
 	}
+	if !settings.AIFirewallEnabled {
+		chk.Status = checkStatusSkipped
+		chk.Passed = true
+		chk.Message = "Disabled in Tally Settings (Check 6 skipped)"
+		return chk, nil, nil
+	}
 	if preview == nil || db == nil {
 		chk.Status = checkStatusSkipped
 		chk.Message = "Skipped because voucher preview is unavailable"

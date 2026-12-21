@@ -24,6 +24,8 @@ export const baseSettings: TallySettings = {
   livePushEnabled: false,
   requireDeliveryForPush: true,
   aiFirewallStrictBlock: false,
+  liveDuplicateCheckEnabled: true,
+  aiFirewallEnabled: true,
   expenseVoucherType: 'Expenses Journal',
   expenseCgstLedger: 'CGST Receivable',
   expenseSgstLedger: 'SGST Receivable',

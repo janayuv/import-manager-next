@@ -388,6 +388,11 @@ func (s *Service) ListEligibleExpenseInvoices(search string) ([]models.TallyExpe
 	return out, nil
 }
 
+const (
+	previewCompanyProbeTimeout = 2500 * time.Millisecond
+	previewPendingBillsTimeout = 5 * time.Second
+)
+
 // PreviewExpenseVouchers builds EXPENSE_BILL and optional EXPENSE_CHA_REIMB previews alongside
 // eligibility, mapping status, AUTO ref resolution reasons, and historical logs.
 func (s *Service) PreviewExpenseVouchers(expenseInvoiceID string) (models.TallyExpensePreviews, error) {
@@ -428,32 +433,50 @@ func (s *Service) PreviewExpenseVouchers(expenseInvoiceID string) (models.TallyE
 	// Best-effort quick live pending bill fetch when company is configured so AUTO ref types show live Tally reasons
 	var pendingPartyBills, pendingCHABills []TallyPendingBill
 	var partyLoaded, chaLoaded bool
-	if strings.TrimSpace(ctxData.settings.TallyCompanyName) != "" || strings.TrimSpace(ctxData.settings.TallyCompanyGUID) != "" {
-		if client, cErr := s.newTallyClient(ctxData.settings); cErr == nil {
-			liveCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			if companies, compErr := client.GetLoadedCompanies(liveCtx); compErr == nil {
-				if _, matchedCo, blk, _ := CheckLoadedCompanyGUID(ctxData.settings, companies); len(blk) == 0 && matchedCo != nil {
-					if pl := strings.TrimSpace(ctxData.providerMapping.TallyLedgerName); pl != "" {
-						if bills, bErr := client.FetchPendingBills(liveCtx, matchedCo.Name, pl); bErr == nil {
-							pendingPartyBills = bills
-							partyLoaded = true
-						}
-					}
-					if ctxData.inv.IsPaidByClearingAgent {
-						if cl := strings.TrimSpace(ctxData.chaMapping.TallyLedgerName); cl != "" {
-							if bills, bErr := client.FetchPendingBills(liveCtx, matchedCo.Name, cl); bErr == nil {
-								pendingCHABills = bills
-								chaLoaded = true
-							}
-						}
+	var partyOfflineReason string
+	if strings.TrimSpace(ctxData.settings.TallyCompanyName) == "" && strings.TrimSpace(ctxData.settings.TallyCompanyGUID) == "" {
+		partyOfflineReason = "Tally company not configured"
+	} else if client, cErr := s.newTallyClient(ctxData.settings); cErr != nil {
+		partyOfflineReason = "invalid Tally server URL"
+	} else {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), previewCompanyProbeTimeout)
+		companies, compErr := client.GetLoadedCompanies(probeCtx)
+		probeCancel()
+		if compErr != nil {
+			if errors.Is(compErr, context.DeadlineExceeded) {
+				partyOfflineReason = "Tally Prime did not respond in time"
+			} else {
+				partyOfflineReason = "Tally Prime is offline or unreachable"
+			}
+		} else if _, matchedCo, blk, _ := CheckLoadedCompanyGUID(ctxData.settings, companies); len(blk) > 0 || matchedCo == nil {
+			partyOfflineReason = "configured Tally company is not open in Tally Prime"
+		} else {
+			billsCtx, billsCancel := context.WithTimeout(context.Background(), previewPendingBillsTimeout)
+			pl := strings.TrimSpace(ctxData.providerMapping.TallyLedgerName)
+			if pl == "" {
+				partyOfflineReason = "service provider ledger not mapped"
+			} else if bills, bErr := client.FetchPendingBills(billsCtx, matchedCo.Name, pl); bErr == nil {
+				pendingPartyBills = bills
+				partyLoaded = true
+			} else if errors.Is(bErr, context.DeadlineExceeded) {
+				partyOfflineReason = "Tally pending-bills lookup timed out"
+			} else {
+				partyOfflineReason = fmt.Sprintf("Tally pending-bills lookup failed: %v", bErr)
+			}
+			if ctxData.inv.IsPaidByClearingAgent {
+				if cl := strings.TrimSpace(ctxData.chaMapping.TallyLedgerName); cl != "" {
+					if bills, bErr := client.FetchPendingBills(billsCtx, matchedCo.Name, cl); bErr == nil {
+						pendingCHABills = bills
+						chaLoaded = true
 					}
 				}
 			}
-			cancel()
+			billsCancel()
 		}
 	}
 
 	billIn := buildExpenseMapperInput(db, compID, EntryKindExpenseBill, ctxData, models.TallyExpensePushRequest{}, pendingPartyBills, partyLoaded, pendingCHABills, chaLoaded)
+	billIn.PartyBillsOfflineReason = partyOfflineReason
 	billPrev, billErr := BuildExpenseVoucherPreview(billIn)
 	if billErr != nil {
 		out.BillError = billErr.Error()
@@ -1801,8 +1824,9 @@ func (s *Service) evaluateExpenseSafety(
 		return expenseSafetyEvalResult{}, err
 	}
 
-	buildPreview := func(pendingParty, pendingCHA []TallyPendingBill, partyLoaded, chaLoaded bool) (*models.TallyVoucherPreview, error) {
+	buildPreview := func(pendingParty, pendingCHA []TallyPendingBill, partyLoaded, chaLoaded bool, partyOfflineReason string) (*models.TallyVoucherPreview, error) {
 		in := buildExpenseMapperInput(db, compID, kind, ctxData, req, pendingParty, partyLoaded, pendingCHA, chaLoaded)
+		in.PartyBillsOfflineReason = partyOfflineReason
 		p, pErr := BuildExpenseVoucherPreview(in)
 		if pErr != nil {
 			return nil, pErr
@@ -1810,7 +1834,7 @@ func (s *Service) evaluateExpenseSafety(
 		return &p, nil
 	}
 
-	previewPtr, previewErr := buildPreview(nil, nil, false, false)
+	previewPtr, previewErr := buildPreview(nil, nil, false, false, "")
 
 	report := models.TallySafetyReport{
 		ShipmentID:          ctxData.inv.ShipmentID,
@@ -1827,7 +1851,7 @@ func (s *Service) evaluateExpenseSafety(
 	effectiveBillDate := firstNonEmpty(chk1BillDate, req.BillVoucherDate)
 	if chk1BillDate != "" && req.BillVoucherDate != chk1BillDate {
 		req.BillVoucherDate = chk1BillDate
-		if rebuilt, rErr := buildPreview(nil, nil, false, false); rErr == nil {
+		if rebuilt, rErr := buildPreview(nil, nil, false, false, ""); rErr == nil {
 			previewPtr = rebuilt
 		}
 	}
@@ -1846,7 +1870,10 @@ func (s *Service) evaluateExpenseSafety(
 			chk2.Message = previewErr.Error()
 		}
 
-		detChk6 := runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+		var detChk6 []models.TallyAIAuditFinding
+		if ctxData.settings.AIFirewallEnabled {
+			detChk6 = runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+		}
 		chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindExpenseVoucher, ctxData.inv.ID, kind, ctxData.settings, previewPtr, detChk6)
 
 		report.Checks = []models.TallySafetyCheck{
@@ -1921,11 +1948,16 @@ func (s *Service) evaluateExpenseSafety(
 				// Fetch live pending bills for AUTO RefType resolution before Check 4/5
 				var pendingParty, pendingCHA []TallyPendingBill
 				var partyLoaded, chaLoaded bool
+				var partyOfflineReason string
 				if kind == EntryKindExpenseBill && strings.TrimSpace(ctxData.providerMapping.TallyLedgerName) != "" &&
 					strings.TrimSpace(req.PartyRefTypeOverride) == "" {
 					if bills, bErr := client.FetchPendingBills(ctx, matchedCo.Name, ctxData.providerMapping.TallyLedgerName); bErr == nil {
 						pendingParty = bills
 						partyLoaded = true
+					} else if errors.Is(bErr, context.DeadlineExceeded) {
+						partyOfflineReason = "Tally pending-bills lookup timed out"
+					} else {
+						partyOfflineReason = fmt.Sprintf("Tally pending-bills lookup failed: %v", bErr)
 					}
 				}
 				if kind == EntryKindExpenseCHAReimb && strings.TrimSpace(ctxData.chaMapping.TallyLedgerName) != "" &&
@@ -1936,8 +1968,8 @@ func (s *Service) evaluateExpenseSafety(
 					}
 				}
 				var rebuildErr error
-				if lErr == nil || partyLoaded || chaLoaded {
-					if rebuilt, rErr := buildPreview(pendingParty, pendingCHA, partyLoaded, chaLoaded); rErr == nil {
+				if lErr == nil || partyLoaded || chaLoaded || partyOfflineReason != "" {
+					if rebuilt, rErr := buildPreview(pendingParty, pendingCHA, partyLoaded, chaLoaded, partyOfflineReason); rErr == nil {
 						previewPtr = rebuilt
 					} else {
 						rebuildErr = rErr
@@ -1955,17 +1987,27 @@ func (s *Service) evaluateExpenseSafety(
 				default:
 					chk4, liveVTypes, blk4, warn4 = checkExpenseLiveMastersAndBillwiseWithMasters(ctx, client, matchedCo.Name, previewPtr, liveLedgers, liveVTypes)
 				}
-				vTypesForScan := ctxData.cachedVTypes
-				if len(liveVTypes) > 0 {
-					vTypesForScan = liveVTypes
+				if ctxData.settings.LiveDuplicateCheckEnabled {
+					vTypesForScan := ctxData.cachedVTypes
+					if len(liveVTypes) > 0 {
+						vTypesForScan = liveVTypes
+					}
+					journalTypes := collectJournalVoucherTypes(previewPtr.VoucherType, vTypesForScan)
+					chk5, adoptExisting, blk5, warn5 = CheckExpenseLiveDuplicateAndAdopt(
+						ctx, client, matchedCo.Name, *previewPtr, journalTypes,
+						vendorRef, ctxData.providerMapping.TallyLedgerName,
+						chaRef, ctxData.chaMapping.TallyLedgerName,
+						xmlLogID,
+					)
+				} else {
+					chk5 = models.TallySafetyCheck{
+						ID:      "live_duplicate_check",
+						Name:    "Live Tally Duplicate Check",
+						Status:  checkStatusSkipped,
+						Passed:  true,
+						Message: "Disabled in Tally Settings (Check 5 skipped)",
+					}
 				}
-				journalTypes := collectJournalVoucherTypes(previewPtr.VoucherType, vTypesForScan)
-				chk5, adoptExisting, blk5, warn5 = CheckExpenseLiveDuplicateAndAdopt(
-					ctx, client, matchedCo.Name, *previewPtr, journalTypes,
-					vendorRef, ctxData.providerMapping.TallyLedgerName,
-					chaRef, ctxData.chaMapping.TallyLedgerName,
-					xmlLogID,
-				)
 			} else {
 				skipMsg := "Skipped because configured Tally company is not loaded"
 				if previewErr != nil {
@@ -2007,7 +2049,10 @@ func (s *Service) evaluateExpenseSafety(
 		report.BooksPeriodVerified = true
 	}
 
-	detChk6 := runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+	var detChk6 []models.TallyAIAuditFinding
+	if ctxData.settings.AIFirewallEnabled {
+		detChk6 = runDeterministicExpenseFirewall(db, ctxData.inv, ctxData.settings, previewPtr)
+	}
 	chk6, blk6, warn6 := buildCheck6Firewall(db, targetKindExpenseVoucher, ctxData.inv.ID, kind, ctxData.settings, previewPtr, detChk6)
 
 	report.Checks = []models.TallySafetyCheck{chk1, chk2, chk3, chk4, chk5, chk6}

@@ -21,6 +21,8 @@ type TallySettings struct {
 	LivePushEnabled           bool   `json:"livePushEnabled"`
 	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
 	AIFirewallStrictBlock     bool   `json:"aiFirewallStrictBlock"`
+	LiveDuplicateCheckEnabled bool   `json:"liveDuplicateCheckEnabled"`
+	AIFirewallEnabled         bool   `json:"aiFirewallEnabled"`
 	ExpenseVoucherType        string `json:"expenseVoucherType"`
 	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
 	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`
@@ -56,6 +58,8 @@ type TallySettingsInput struct {
 	LivePushEnabled           bool   `json:"livePushEnabled"`
 	RequireDeliveryForPush    bool   `json:"requireDeliveryForPush"`
 	AIFirewallStrictBlock     bool   `json:"aiFirewallStrictBlock"`
+	LiveDuplicateCheckEnabled bool   `json:"liveDuplicateCheckEnabled"`
+	AIFirewallEnabled         bool   `json:"aiFirewallEnabled"`
 	ExpenseVoucherType        string `json:"expenseVoucherType"`
 	ExpenseCGSTLedger         string `json:"expenseCgstLedger"`
 	ExpenseSGSTLedger         string `json:"expenseSgstLedger"`

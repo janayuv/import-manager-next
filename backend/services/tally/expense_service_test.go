@@ -215,6 +215,8 @@ func (e *expenseTestEnv) configureExpenseDefaults(serverURL string, livePush boo
 		WriteTimeoutSec:           2,
 		LivePushEnabled:           livePush,
 		RequireDeliveryForPush:    false,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
 		ExpenseVoucherType:        "Expenses Journal",
 		ExpenseCGSTLedger:         "CGST Receivable",
 		ExpenseSGSTLedger:         "SGST Receivable",
@@ -1120,13 +1122,15 @@ func TestExpenseService_GoLiveDateAndGSTStateSanityWarning(t *testing.T) {
 	}
 	env.configureExpenseDefaults(srv.URL, true)
 	if _, err := env.svc.SaveSettings(models.TallySettingsInput{
-		ServerURL:          srv.URL,
-		TallyCompanyName:   "Test Import Company",
-		TallyCompanyGUID:   "guid-abc-123",
-		TallyLockDate:      "2026-03-31",
-		LivePushEnabled:    true,
-		ExpenseGoLiveDate:  "2026-10-01",
-		ExpenseVoucherType: "Expenses Journal",
+		ServerURL:                 srv.URL,
+		TallyCompanyName:          "Test Import Company",
+		TallyCompanyGUID:          "guid-abc-123",
+		TallyLockDate:             "2026-03-31",
+		LivePushEnabled:           true,
+		LiveDuplicateCheckEnabled: true,
+		AIFirewallEnabled:         true,
+		ExpenseGoLiveDate:         "2026-10-01",
+		ExpenseVoucherType:        "Expenses Journal",
 	}); err != nil {
 		t.Fatalf("SaveSettings go-live date: %v", err)
 	}
@@ -1513,5 +1517,198 @@ func TestExpenseService_StaleCacheBillwiseMismatchRebuildsPreviewAndXML(t *testi
 	chk, _, blk, _ := tally.CheckExpenseLiveMastersAndBillwise(context.Background(), client, "Test Import Company", &stalePreview)
 	if chk.Passed || len(blk) != 2 {
 		t.Fatalf("expected direct CheckExpenseLiveMastersAndBillwise on un-rebuilt stale preview to block both lines, got chk=%+v blk=%v", chk, blk)
+	}
+}
+
+func TestPreviewExpenseVouchers_OfflineAndLivePendingBillReasons(t *testing.T) {
+	env := setupExpenseTestEnv(t, "COMP-1")
+	inv := env.createDirectInvoice(env.providerDirectID, "PREV-01", "2026-11-19", 1000000, false)
+
+	// 1. Tally unreachable -> warning and PartyRefAutoReason clearly explain Tally Prime is offline/unreachable
+	env.configureExpenseDefaults("http://127.0.0.1:1", true)
+	offlinePrev, err := env.svc.PreviewExpenseVouchers(inv.ID)
+	if err != nil {
+		t.Fatalf("PreviewExpenseVouchers(offline) failed: %v", err)
+	}
+	if offlinePrev.Bill == nil {
+		t.Fatalf("expected Bill preview in offline mode")
+	}
+	if !strings.Contains(offlinePrev.PartyRefAutoReason, "Tally Prime is offline or unreachable") {
+		t.Fatalf("expected PartyRefAutoReason to explain unreachable Tally, got %q", offlinePrev.PartyRefAutoReason)
+	}
+	foundOfflineWarn := false
+	for _, w := range offlinePrev.Bill.Warnings {
+		if strings.Contains(w, "Tally Prime is offline or unreachable") && strings.Contains(w, "Check the vendor ledger for advances") {
+			foundOfflineWarn = true
+			break
+		}
+	}
+	if !foundOfflineWarn {
+		t.Fatalf("expected Bill.Warnings to explain unreachable Tally, got %v", offlinePrev.Bill.Warnings)
+	}
+
+	// 2. Tally online and FetchPendingBills succeeds with 0 pending bills -> no advance warning
+	mockCfg := newDefaultExpenseMockTally()
+	srv := startMockExpenseTallyServer(t, mockCfg)
+	env.configureExpenseDefaults(srv.URL, true)
+
+	onlinePrev, err := env.svc.PreviewExpenseVouchers(inv.ID)
+	if err != nil {
+		t.Fatalf("PreviewExpenseVouchers(online) failed: %v", err)
+	}
+	if onlinePrev.Bill == nil {
+		t.Fatalf("expected Bill preview in online mode")
+	}
+	if !strings.Contains(onlinePrev.PartyRefAutoReason, "No pending Dr advance") {
+		t.Fatalf("expected live PartyRefAutoReason, got %q", onlinePrev.PartyRefAutoReason)
+	}
+	for _, w := range onlinePrev.Bill.Warnings {
+		if strings.Contains(w, "Check the vendor ledger for advances") {
+			t.Fatalf("did not expect advance warning when Tally online returned pending bills, got %v", onlinePrev.Bill.Warnings)
+		}
+	}
+
+	// 3. Tally online but FetchPendingBills returns an error -> warning includes lookup failure reason
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bBytes, _ := io.ReadAll(r.Body)
+		body := string(bBytes)
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case strings.Contains(body, "ImpMgrLoadedCompanies"):
+			_, _ = w.Write([]byte(mockCfg.companiesXML))
+		case strings.Contains(body, "ImpMgrPendingBills"):
+			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><LINEERROR>Invalid collection</LINEERROR></DATA></BODY></ENVELOPE>`))
+		default:
+			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`))
+		}
+	}))
+	defer errSrv.Close()
+
+	env.configureExpenseDefaults(errSrv.URL, true)
+	errPrev, err := env.svc.PreviewExpenseVouchers(inv.ID)
+	if err != nil {
+		t.Fatalf("PreviewExpenseVouchers(errSrv) failed: %v", err)
+	}
+	foundLookupErr := false
+	for _, w := range errPrev.Bill.Warnings {
+		if strings.Contains(w, "Tally pending-bills lookup failed") {
+			foundLookupErr = true
+			break
+		}
+	}
+	if !foundLookupErr {
+		t.Fatalf("expected Bill.Warnings to include pending-bills lookup failure, got %v", errPrev.Bill.Warnings)
+	}
+}
+
+func TestExpenseSafety_DisableCheck5AndCheck6Toggles(t *testing.T) {
+	env := setupExpenseTestEnv(t, "COMP-1")
+	inv := env.createDirectInvoice(env.providerDirectID, "TOG-01", "2026-11-19", 1000000, false)
+
+	mockCfg := newDefaultExpenseMockTally()
+	// Make ImpMgrJournalVouchers fail if called — Check 5 disabled MUST NOT call it!
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case strings.Contains(body, "ImpMgrLoadedCompanies"):
+			_, _ = w.Write([]byte(mockCfg.companiesXML))
+		case strings.Contains(body, "ImpMgrLedgers"):
+			_, _ = w.Write([]byte(mockCfg.ledgersXML))
+		case strings.Contains(body, "ImpMgrVoucherTypes"):
+			_, _ = w.Write([]byte(mockCfg.voucherTypesXML))
+		case strings.Contains(body, "ImpMgrPendingBills"):
+			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`))
+		case strings.Contains(body, "ImpMgrJournalVouchers"):
+			mockCfg.mu.Lock()
+			mockCfg.journalFetchCalls++
+			mockCfg.mu.Unlock()
+			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><LINEERROR>Should not be called</LINEERROR></DATA></BODY></ENVELOPE>`))
+		default:
+			_, _ = w.Write([]byte(`<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`))
+		}
+	}))
+	defer srv.Close()
+
+	env.configureExpenseDefaults(srv.URL, true)
+	_, err := env.svc.SaveSettings(models.TallySettingsInput{
+		ServerURL:                 srv.URL,
+		TallyCompanyName:          "Test Import Company",
+		TallyCompanyGUID:          "guid-abc-123",
+		TallyLockDate:             "2026-03-31",
+		InvoiceVoucherType:        "Purchase",
+		BOEVoucherType:            "Import Purchases",
+		DefaultPurchaseLedger:     "Raw Materials - Imported",
+		IGSTLedger:                "IGST Receivable (IMPORT)",
+		CustomsDutyLedger:         "Customs Duty Paid(Raw Matl)",
+		CustomsAdvanceLedger:      "Customs Duty Advance",
+		InvoiceSupplierRefType:    "New Ref",
+		BOEAdvanceRefType:         "New Ref",
+		ReadTimeoutSec:            2,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		RequireDeliveryForPush:    false,
+		AIFirewallStrictBlock:     true,
+		LiveDuplicateCheckEnabled: false,
+		AIFirewallEnabled:         false,
+		ExpenseVoucherType:        "Expenses Journal",
+		ExpenseCGSTLedger:         "CGST Receivable",
+		ExpenseSGSTLedger:         "SGST Receivable",
+		ExpenseIGSTLedger:         "IGST Receivable",
+		ExpenseTDSLedger:          "TDS - Contract",
+		ExpenseRoundOffLedger:     "Round Off",
+		ExpenseDefaultVoucherDate: "TODAY",
+		ExpenseLineRefSource:      "AUTO",
+	})
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	gotSettings, err := env.svc.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	if gotSettings.LiveDuplicateCheckEnabled || gotSettings.AIFirewallEnabled {
+		t.Fatalf("expected both toggles false, got dup=%v ai=%v", gotSettings.LiveDuplicateCheckEnabled, gotSettings.AIFirewallEnabled)
+	}
+
+	var dbDup, dbAI int
+	if err := env.db.QueryRow(`SELECT live_duplicate_check_enabled, ai_firewall_enabled FROM tally_settings WHERE id = 1`).Scan(&dbDup, &dbAI); err != nil {
+		t.Fatalf("query DB flags: %v", err)
+	}
+	if dbDup != 0 || dbAI != 0 {
+		t.Fatalf("expected DB flags (0, 0), got (%d, %d)", dbDup, dbAI)
+	}
+
+	rep, err := env.svc.RunExpenseSafetyCheck(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: inv.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-11-25",
+	})
+	if err != nil {
+		t.Fatalf("RunExpenseSafetyCheck: %v", err)
+	}
+	if !rep.CanPush {
+		t.Fatalf("expected CanPush=true when Check 5 & Check 6 are disabled, got blocking=%v", rep.BlockingReasons)
+	}
+	if mockCfg.journalFetchCalls != 0 {
+		t.Fatalf("expected 0 journalFetchCalls when Check 5 is disabled, got %d", mockCfg.journalFetchCalls)
+	}
+
+	var chk5, chk6 models.TallySafetyCheck
+	for _, c := range rep.Checks {
+		if c.ID == "live_duplicate_check" {
+			chk5 = c
+		}
+		if c.ID == "ai_compliance_firewall" {
+			chk6 = c
+		}
+	}
+	if chk5.Status != "SKIPPED" || !chk5.Passed {
+		t.Fatalf("expected Check 5 SKIPPED+Passed, got %+v", chk5)
+	}
+	if chk6.Status != "SKIPPED" || !chk6.Passed {
+		t.Fatalf("expected Check 6 SKIPPED+Passed, got %+v", chk6)
 	}
 }

@@ -109,6 +109,8 @@ const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
   livePushEnabled: false,
   requireDeliveryForPush: true,
   aiFirewallStrictBlock: false,
+  liveDuplicateCheckEnabled: true,
+  aiFirewallEnabled: true,
   expenseVoucherType: 'Expenses Journal',
   expenseCgstLedger: 'CGST Receivable',
   expenseSgstLedger: 'SGST Receivable',
@@ -142,6 +144,8 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
     livePushEnabled: Boolean(s.livePushEnabled),
     requireDeliveryForPush: Boolean(s.requireDeliveryForPush),
     aiFirewallStrictBlock: Boolean(s.aiFirewallStrictBlock),
+    liveDuplicateCheckEnabled: s.liveDuplicateCheckEnabled ?? true,
+    aiFirewallEnabled: s.aiFirewallEnabled ?? true,
     expenseVoucherType: s.expenseVoucherType || 'Expenses Journal',
     expenseCgstLedger: s.expenseCgstLedger || 'CGST Receivable',
     expenseSgstLedger: s.expenseSgstLedger || 'SGST Receivable',
@@ -1391,6 +1395,46 @@ export function TallyMappingPage() {
 
               <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/20 p-3">
                 <div className="space-y-0.5">
+                  <Label htmlFor="tally-live-duplicate-check-toggle" className="text-sm font-medium">
+                    Enable Live Tally Duplicate Check (Check 5)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    When enabled, scans existing vouchers in Tally Prime for duplicates before pushing. Disable if full-FY voucher scans time out on large companies (local push lock and bill-wise checks remain active).
+                  </p>
+                </div>
+                <Switch
+                  id="tally-live-duplicate-check-toggle"
+                  aria-label="Enable Live Tally Duplicate Check (Check 5)"
+                  checked={settingsForm.liveDuplicateCheckEnabled}
+                  disabled={!canEdit}
+                  onCheckedChange={(checked) =>
+                    setSettingsForm((prev) => ({ ...prev, liveDuplicateCheckEnabled: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/20 p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tally-ai-firewall-toggle" className="text-sm font-medium">
+                    Enable Compliance &amp; AI Firewall (Check 6)
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    When enabled, runs pre-push deterministic GST/TDS compliance checks and shows the AI Compliance Firewall panel in voucher previews.
+                  </p>
+                </div>
+                <Switch
+                  id="tally-ai-firewall-toggle"
+                  aria-label="Enable Compliance & AI Firewall (Check 6)"
+                  checked={settingsForm.aiFirewallEnabled}
+                  disabled={!canEdit}
+                  onCheckedChange={(checked) =>
+                    setSettingsForm((prev) => ({ ...prev, aiFirewallEnabled: checked }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-muted/20 p-3">
+                <div className="space-y-0.5">
                   <Label htmlFor="tally-ai-strict-block" className="text-sm font-medium">
                     Strict-block HIGH_RISK AI Firewall findings (Check 6)
                   </Label>
@@ -1402,7 +1446,7 @@ export function TallyMappingPage() {
                   id="tally-ai-strict-block"
                   aria-label="Strict-block HIGH_RISK AI Firewall findings"
                   checked={settingsForm.aiFirewallStrictBlock}
-                  disabled={!canEdit}
+                  disabled={!canEdit || !settingsForm.aiFirewallEnabled}
                   onCheckedChange={(checked) =>
                     setSettingsForm((prev) => ({ ...prev, aiFirewallStrictBlock: checked }))
                   }

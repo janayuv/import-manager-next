@@ -110,6 +110,8 @@ const defaultSettings = {
   livePushEnabled: false,
   requireDeliveryForPush: true,
   aiFirewallStrictBlock: false,
+  liveDuplicateCheckEnabled: true,
+  aiFirewallEnabled: true,
   expenseVoucherType: 'Expenses Journal',
   expenseCgstLedger: 'CGST Receivable',
   expenseSgstLedger: 'SGST Receivable',
@@ -939,6 +941,43 @@ describe('TallyMappingPage', () => {
       expect(tallyService.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
           requireDeliveryForPush: true,
+        }),
+      );
+    });
+  });
+
+  it('toggles Check 5 (Live Duplicate Check) and Check 6 (Compliance & AI Firewall), disables strict-block when Check 6 is off, and persists via saveSettings', async () => {
+    renderPage();
+
+    const check5Switch = await screen.findByRole('switch', {
+      name: /Enable Live Tally Duplicate Check \(Check 5\)/i,
+    });
+    const check6Switch = screen.getByRole('switch', {
+      name: /Enable Compliance & AI Firewall \(Check 6\)/i,
+    });
+    const strictBlockSwitch = screen.getByRole('switch', {
+      name: /Strict-block HIGH_RISK AI Firewall findings/i,
+    });
+
+    expect(check5Switch).toBeChecked();
+    expect(check6Switch).toBeChecked();
+    expect(strictBlockSwitch).toBeEnabled();
+
+    fireEvent.click(check5Switch);
+    fireEvent.click(check6Switch);
+
+    expect(check5Switch).not.toBeChecked();
+    expect(check6Switch).not.toBeChecked();
+    expect(strictBlockSwitch).toBeDisabled();
+
+    const saveButtons = screen.getAllByRole('button', { name: /Save Settings/i });
+    fireEvent.click(saveButtons[0]!);
+
+    await waitFor(() => {
+      expect(tallyService.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          liveDuplicateCheckEnabled: false,
+          aiFirewallEnabled: false,
         }),
       );
     });

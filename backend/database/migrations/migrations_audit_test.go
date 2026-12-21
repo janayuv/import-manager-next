@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 39 {
-		t.Fatalf("expected 39 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 40 {
+		t.Fatalf("expected 40 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -878,8 +878,8 @@ func TestMigration0039_GmailV2AndVendorMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run (0039) failed: %v", err)
 	}
-	if res.CurrentVersion != 39 || res.AppliedCount != 1 {
-		t.Fatalf("expected v39 AppliedCount=1, got %+v", res)
+	if res.CurrentVersion < 39 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=39 and AppliedCount>=1, got %+v", res)
 	}
 
 	// Verify existing row preserved with proposal_seq = 1 and source_attachment_key = 'EMAIL_SHIPMENT'.
@@ -942,5 +942,40 @@ func TestMigration0039_GmailV2AndVendorMemory(t *testing.T) {
 	}
 	if fkIssues != 0 {
 		t.Fatalf("expected 0 foreign key issues after 0039 rebuild, got %d", fkIssues)
+	}
+}
+
+func TestMigration0040_TallySafetyCheckToggles(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.23.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion < 40 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=40 and AppliedCount>=1, got %+v", res)
+	}
+
+	var dupEnabled, aiEnabled int
+	if err := db.QueryRowContext(ctx, `
+		SELECT live_duplicate_check_enabled, ai_firewall_enabled
+		FROM tally_settings WHERE id = 1
+	`).Scan(&dupEnabled, &aiEnabled); err != nil {
+		t.Fatalf("read safety check toggles default: %v", err)
+	}
+	if dupEnabled != 1 || aiEnabled != 1 {
+		t.Fatalf("expected live_duplicate_check_enabled=1 and ai_firewall_enabled=1 by default, got (%d, %d)", dupEnabled, aiEnabled)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE tally_settings SET live_duplicate_check_enabled = 2 WHERE id = 1`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject live_duplicate_check_enabled=2")
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE tally_settings SET ai_firewall_enabled = 2 WHERE id = 1`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject ai_firewall_enabled=2")
 	}
 }
