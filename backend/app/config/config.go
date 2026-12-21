@@ -9,7 +9,7 @@ import (
 
 const (
 	AppName    = "Import Manager"
-	AppVersion = "2.20.2"
+	AppVersion = "2.21.0"
 )
 
 // Config holds immutable startup configuration derived from CLI args, environment, and Windows AppData paths.

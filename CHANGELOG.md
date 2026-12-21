@@ -2,6 +2,19 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.21.0] - 2026-12-21
+
+### Added
+- **Tally Safety Check Toggles (`0040_tally_safety_check_toggles.sql`, `backend/services/tally/`, `frontend/src/pages/TallyMappingPage.tsx`)**:
+  - Added `live_duplicate_check_enabled` (Check 5) and `ai_firewall_enabled` (Check 6) settings (default enabled) with switches in **Tally Name Mapping → Connection & Settings**, allowing operators to disable full-FY Tally duplicate scans or the Compliance & AI Firewall without blocking live push (local push lock and live bill-wise checks remain active).
+  - Hid `TallyAIFirewallPanel` in Shipment and Expense Voucher Preview dialogs and disabled the Strict-block toggle when Check 6 is disabled.
+
+### Fixed
+- **Tally Expense Voucher Preview Warnings & Pending-Bill Lookup (`backend/services/tally/client.go`, `expense_mapper.go`, `expense_service.go`, `frontend/src/components/tally/`)**:
+  - Scoped `FetchPendingBills` TDL query by `<CHILDOF>` ledger instead of `<BELONGSTO>Yes</BELONGSTO>`, split preview probe (`2.5s`) and pending-bill (`5s`) timeouts, surfaced exact offline/lookup-failure reasons in preview warnings and `AUTO Ref Resolution`, and suppressed advance warnings when bill-by-bill is off or the vendor ledger is unmapped.
+  - Silently refreshed offline previews in `TallyExpensePreviewDialog` and `TallyBatchExpensePreviewDialog` after `Run Safety Check` succeeds live while preserving operator edits.
+  - Raised the minimum read-timeout floor in `FetchJournalVouchersInFY` from `10s` to `30s` to reduce Check 5 full-FY journal scan timeouts on large Tally companies.
+
 ## [2.20.2] - 2026-12-21
 
 ### Fixed
