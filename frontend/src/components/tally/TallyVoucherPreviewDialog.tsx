@@ -1208,7 +1208,7 @@ export function TallyVoucherPreviewDialog({
                 title={`Shipment not eligible: ${previews.ineligibleReason || 'Blocked'}`}
                 description={
                   previews.ineligibleReason === 'Awaiting Delivery'
-                    ? 'Delivery must be marked completed before XML export or pushing to Tally (or disable "Require delivery done before Ready / Push" in Tally Settings). You can still mark vouchers as Done Manually below.'
+                    ? 'Delivery must be completed (all containers delivered or moved to our warehouse) before XML export or pushing to Tally (or disable "Require delivery done before Ready / Push" in Tally Settings). You can still mark vouchers as Done Manually below.'
                     : 'Resolve the BOE reconciliation or override block before exporting XML or pushing to Tally.'
                 }
               />

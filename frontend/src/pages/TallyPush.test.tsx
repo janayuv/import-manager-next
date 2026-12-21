@@ -1441,7 +1441,7 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
     // Awaiting Delivery banner explains delivery completion requirement
     expect(await within(dialog).findByText(/Shipment not eligible: Awaiting Delivery/i)).toBeInTheDocument();
     expect(
-      within(dialog).getByText(/Delivery must be marked completed/i),
+      within(dialog).getByText(/Delivery must be completed/i),
     ).toBeInTheDocument();
 
     // Invoice tab shows Manual Done badge, disables XML/Push/Push Both, hides Verify/Reset Push Lock

@@ -246,19 +246,19 @@ func (e *testEnv) configureDefaultSettingsAndMappings(serverURL string, livePush
 }
 
 type mockTallyConfig struct {
-	mu                 sync.Mutex
-	companiesXML       string
-	ledgersXML         string
-	voucherTypesXML    string
-	pendingBillsXML    string
-	existingVouchers   string
-	importResponseXML  string
-	importResponseFn   func(body string) string
-	importDelay        time.Duration
-	importStartedCh    chan struct{}
-	importReleaseCh    chan struct{}
-	importCalls        int
-	findExistingCalls  int
+	mu                sync.Mutex
+	companiesXML      string
+	ledgersXML        string
+	voucherTypesXML   string
+	pendingBillsXML   string
+	existingVouchers  string
+	importResponseXML string
+	importResponseFn  func(body string) string
+	importDelay       time.Duration
+	importStartedCh   chan struct{}
+	importReleaseCh   chan struct{}
+	importCalls       int
+	findExistingCalls int
 }
 
 func newDefaultMockTally() *mockTallyConfig {
@@ -284,8 +284,8 @@ func newDefaultMockTally() *mockTallyConfig {
 			<VOUCHERTYPE NAME="Purchase"><NAME>Purchase</NAME><PARENT>Purchase</PARENT><NUMBERINGMETHOD>Automatic</NUMBERINGMETHOD></VOUCHERTYPE>
 			<VOUCHERTYPE NAME="Import Purchases"><NAME>Import Purchases</NAME><PARENT>Purchase</PARENT><NUMBERINGMETHOD>Automatic</NUMBERINGMETHOD></VOUCHERTYPE>
 		</COLLECTION></DATA></BODY></ENVELOPE>`,
-		pendingBillsXML: `<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`,
-		existingVouchers: `<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`,
+		pendingBillsXML:   `<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`,
+		existingVouchers:  `<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>`,
 		importResponseXML: `<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED><ERRORS>0</ERRORS><LASTVCHID>9001</LASTVCHID><VCHNUMBER>PUR/26-27/001</VCHNUMBER></RESPONSE>`,
 	}
 }
@@ -1325,6 +1325,67 @@ func TestDeliveryGate_BlocksPushAndXMLExportWhenRequireDeliveryEnabled(t *testin
 	pushOK, err := env.svc.PushVoucher(req)
 	if err != nil || pushOK.Status != "PUSHED" {
 		t.Fatalf("expected PushVoucher to succeed when RequireDeliveryForPush=false, got res=%+v err=%v", pushOK, err)
+	}
+}
+
+func TestDeliveryGate_WarehouseContainersCountAsDelivered(t *testing.T) {
+	env := setupTestEnv(t, "COMP-1")
+	mockCfg := newDefaultMockTally()
+	srv := startMockTallyServer(t, mockCfg)
+	env.configureDefaultSettingsAndMappings(srv.URL, true)
+
+	if _, err := env.db.Exec(`UPDATE shipments SET status = 'partially-delivered', factory_delivery_date = '', date_of_delivery = '' WHERE id = ?`, env.shipmentID); err != nil {
+		t.Fatalf("update shipment status: %v", err)
+	}
+
+	if _, err := env.db.Exec(`INSERT INTO shipment_containers (id, shipment_id, container_number, delivery_status) VALUES
+		('CNT-1', ?, 'CONT-001', 'DELIVERED'),
+		('CNT-2', ?, 'CONT-002', 'IN_TRANSIT')`, env.shipmentID, env.shipmentID); err != nil {
+		t.Fatalf("insert containers: %v", err)
+	}
+
+	rowsBefore, err := env.svc.ListEligibleShipments("")
+	if err != nil || len(rowsBefore) != 1 {
+		t.Fatalf("ListEligibleShipments before warehouse move: len=%d err=%v", len(rowsBefore), err)
+	}
+	if rowsBefore[0].Eligible || rowsBefore[0].EligibilityBadge != "Awaiting Delivery" || rowsBefore[0].DeliveryDone {
+		t.Fatalf("expected Awaiting Delivery and DeliveryDone=false while one container is IN_TRANSIT, got %+v", rowsBefore[0])
+	}
+
+	if _, err := env.db.Exec(`UPDATE shipment_containers SET delivery_status = 'IN_WAREHOUSE' WHERE id = 'CNT-2'`); err != nil {
+		t.Fatalf("update container to IN_WAREHOUSE: %v", err)
+	}
+
+	rowsAfter, err := env.svc.ListEligibleShipments("")
+	if err != nil || len(rowsAfter) != 1 {
+		t.Fatalf("ListEligibleShipments after warehouse move: len=%d err=%v", len(rowsAfter), err)
+	}
+	if !rowsAfter[0].Eligible || rowsAfter[0].EligibilityBadge != "Ready" || !rowsAfter[0].DeliveryDone {
+		t.Fatalf("expected Eligible=true Badge='Ready' DeliveryDone=true after moving to warehouse, got %+v", rowsAfter[0])
+	}
+
+	previews, err := env.svc.PreviewShipmentVouchers(env.shipmentID)
+	if err != nil {
+		t.Fatalf("PreviewShipmentVouchers: %v", err)
+	}
+	if !previews.Eligible || previews.IneligibleReason != "" {
+		t.Fatalf("expected preview Eligible=true, got eligible=%v reason=%q", previews.Eligible, previews.IneligibleReason)
+	}
+
+	req := models.TallyPushRequest{
+		ShipmentID:   env.shipmentID,
+		EntryKind:    tally.EntryKindInvoice,
+		VoucherDate:  "2026-12-16",
+		PrimaryRefNo: previews.Invoice.PrimaryRefNo,
+		BOERefNo:     previews.Invoice.BOERefNo,
+		Narration:    previews.Invoice.Narration,
+	}
+	xmlRes, err := env.svc.ExportVoucherXML(req)
+	if err != nil {
+		t.Fatalf("expected ExportVoucherXML to succeed when all containers delivered or in warehouse, got %v", err)
+	}
+	if xmlRes.XMLContent == "" {
+		t.Fatalf("expected non-empty XMLContent")
 	}
 }
 

@@ -40,7 +40,14 @@ func CheckLocalLockAndEligibility(
 
 	var blockReasons []string
 
-	eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, requireDelivery)
+	var containers ContainerDeliverySummary
+	if db != nil && requireDelivery {
+		if sum, cErr := loadContainerDeliverySummary(db, strings.TrimSpace(ctx.Shipment.ID)); cErr == nil {
+			containers = sum
+		}
+	}
+
+	eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, requireDelivery, containers)
 	if !eligible {
 		reason := fmt.Sprintf("shipment is not eligible for Tally push (%s)", badge)
 		blockReasons = append(blockReasons, reason)

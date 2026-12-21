@@ -905,6 +905,10 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 	if err != nil {
 		return nil, err
 	}
+	containersByShipment, err := batchLoadContainerDeliverySummaries(db, shipmentIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]models.TallyPushQueueRow, 0, len(baseRows))
 	for _, sr := range baseRows {
@@ -918,8 +922,9 @@ func (s *Service) ListEligibleShipments(search string) ([]models.TallyPushQueueR
 			boe = boeByID[targetBOEID]
 		}
 
-		deliveryDone := IsShipmentDeliveryDone(sr.sh.Status, sr.sh.FactoryDeliveryDate, sr.sh.DateOfDelivery)
-		eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush)
+		containers := containersByShipment[sr.sh.ID]
+		deliveryDone := IsShipmentDeliveryDone(sr.sh.Status, sr.sh.FactoryDeliveryDate, sr.sh.DateOfDelivery, containers)
+		eligible, badge := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush, containers)
 
 		row := models.TallyPushQueueRow{
 			ShipmentID:        sr.sh.ID,
@@ -1011,7 +1016,11 @@ func (s *Service) PreviewShipmentVouchers(shipmentID string) (models.TallyShipme
 	if err != nil {
 		return models.TallyShipmentPreviews{}, err
 	}
-	eligible, reason := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush)
+	containers, err := loadContainerDeliverySummary(db, strings.TrimSpace(shipmentID))
+	if err != nil {
+		return models.TallyShipmentPreviews{}, err
+	}
+	eligible, reason := EvaluateEligibilityWithDelivery(ctx, boe, settings.RequireDeliveryForPush, containers)
 
 	out := models.TallyShipmentPreviews{
 		ShipmentID: strings.TrimSpace(shipmentID),
@@ -2476,6 +2485,62 @@ func batchLoadBOEDetails(db *sql.DB, boeIDs []string) (map[string]*models.BOEDet
 		_ = rows.Close()
 	}
 	return out, nil
+}
+
+func batchLoadContainerDeliverySummaries(db *sql.DB, shipmentIDs []string) (map[string]ContainerDeliverySummary, error) {
+	out := make(map[string]ContainerDeliverySummary, len(shipmentIDs))
+	if len(shipmentIDs) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(shipmentIDs); start += batchQueryChunkSize {
+		end := min(start+batchQueryChunkSize, len(shipmentIDs))
+		chunk := shipmentIDs[start:end]
+		placeholders, args := inPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT shipment_id, UPPER(TRIM(COALESCE(delivery_status,''))), COUNT(*)
+			FROM shipment_containers
+			WHERE deleted_at IS NULL AND shipment_id IN (%s)
+			GROUP BY shipment_id, UPPER(TRIM(COALESCE(delivery_status,'')))`, placeholders)
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("batch load shipment_containers: %w", err)
+		}
+		for rows.Next() {
+			var shipmentID, status string
+			var count int
+			if scanErr := rows.Scan(&shipmentID, &status, &count); scanErr != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("batch load shipment_containers: %w", scanErr)
+			}
+			sum := out[shipmentID]
+			sum.Total += count
+			switch status {
+			case "DELIVERED":
+				sum.Delivered += count
+			case "IN_WAREHOUSE":
+				sum.InWarehouse += count
+			}
+			out[shipmentID] = sum
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("batch load shipment_containers: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func loadContainerDeliverySummary(db *sql.DB, shipmentID string) (ContainerDeliverySummary, error) {
+	sid := strings.TrimSpace(shipmentID)
+	if sid == "" {
+		return ContainerDeliverySummary{}, nil
+	}
+	byID, err := batchLoadContainerDeliverySummaries(db, []string{sid})
+	if err != nil {
+		return ContainerDeliverySummary{}, err
+	}
+	return byID[sid], nil
 }
 
 func batchLoadRankedTallyLogs(db *sql.DB, shipmentIDs []string, baselineOnly bool) (map[shipmentKindKey]models.TallyVoucherLog, error) {

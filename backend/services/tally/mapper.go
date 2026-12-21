@@ -31,33 +31,58 @@ type VoucherSourceInputs = models.TallyVoucherSourceInputs
 // MapperInput carries all source records, settings, ledger mappings, and optional operator overrides
 // required to deterministically construct an INVOICE or BOE TallyVoucherPreview.
 type MapperInput struct {
-	CompanyID            string
-	EntryKind            string // "INVOICE" or "BOE"
-	Context              models.BOECalculationContext
-	BOE                  *models.BOEDetail
-	Supplier             models.Supplier
-	Settings             models.TallySettings
-	SupplierLedgerName   string
-	SupplierBillwise     bool
-	PurchaseLedgerName   string
-	PurchaseBillwise     bool
-	IGSTBillwise         bool
-	CustomsDutyBillwise  bool
+	CompanyID             string
+	EntryKind             string // "INVOICE" or "BOE"
+	Context               models.BOECalculationContext
+	BOE                   *models.BOEDetail
+	Supplier              models.Supplier
+	Settings              models.TallySettings
+	SupplierLedgerName    string
+	SupplierBillwise      bool
+	PurchaseLedgerName    string
+	PurchaseBillwise      bool
+	IGSTBillwise          bool
+	CustomsDutyBillwise   bool
 	AdvanceBillwise       bool
 	NumberingMethod       string
 	VoucherDateOverride   string
 	VoucherNumberOverride string
 	PrimaryRefNoOverride  string
-	BOERefNoOverride     string
-	NarrationOverride    string
+	BOERefNoOverride      string
+	NarrationOverride     string
 }
 
-// IsShipmentDeliveryDone reports whether a shipment has completed factory delivery.
-func IsShipmentDeliveryDone(status, factoryDeliveryDate, dateOfDelivery string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
+// ContainerDeliverySummary counts a shipment's active (non-deleted) containers by delivery_status.
+type ContainerDeliverySummary struct {
+	Total       int
+	Delivered   int
+	InWarehouse int
+}
+
+// AllAtOurPremises reports whether the shipment has at least one container and every container
+// is either DELIVERED (factory) or IN_WAREHOUSE (our own warehouse, which counts as delivered for Tally).
+func (c ContainerDeliverySummary) AllAtOurPremises() bool {
+	return c.Total > 0 && c.Delivered+c.InWarehouse >= c.Total
+}
+
+// IsShipmentDeliveryDone reports whether a shipment has completed delivery to our premises
+// (factory delivery or our own warehouse, which counts as delivered for Tally).
+func IsShipmentDeliveryDone(status, factoryDeliveryDate, dateOfDelivery string, containers ContainerDeliverySummary) bool {
+	st := strings.ToLower(strings.TrimSpace(status))
+	switch st {
 	case "finalized", "closed", "completed", "delivered":
 		return true
-	case "partially-delivered", "in-warehouse", "cancelled":
+	case "cancelled":
+		return false
+	}
+	if containers.AllAtOurPremises() {
+		return true
+	}
+	switch st {
+	case "in-warehouse":
+		// No container rows to inspect: the shipment-level status is the only signal, and our warehouse counts as delivered.
+		return containers.Total == 0
+	case "partially-delivered":
 		return false
 	default:
 		return strings.TrimSpace(factoryDeliveryDate) != "" || strings.TrimSpace(dateOfDelivery) != ""
@@ -67,12 +92,12 @@ func IsShipmentDeliveryDone(status, factoryDeliveryDate, dateOfDelivery string) 
 // EvaluateEligibility checks whether a shipment's latest BOE calculation and linked BOE satisfy
 // all Tally Preview/Push prerequisites and returns a user-facing status badge when ineligible.
 func EvaluateEligibility(ctx models.BOECalculationContext, boe *models.BOEDetail) (bool, string) {
-	return EvaluateEligibilityWithDelivery(ctx, boe, false)
+	return EvaluateEligibilityWithDelivery(ctx, boe, false, ContainerDeliverySummary{})
 }
 
 // EvaluateEligibilityWithDelivery checks whether a shipment's latest BOE calculation, linked BOE,
 // and (when requireDelivery is true) delivery completion satisfy Tally Preview/Push prerequisites.
-func EvaluateEligibilityWithDelivery(ctx models.BOECalculationContext, boe *models.BOEDetail, requireDelivery bool) (bool, string) {
+func EvaluateEligibilityWithDelivery(ctx models.BOECalculationContext, boe *models.BOEDetail, requireDelivery bool, containers ContainerDeliverySummary) (bool, string) {
 	if !ctx.HasSaved {
 		return false, "Awaiting BOE Data"
 	}
@@ -92,7 +117,7 @@ func EvaluateEligibilityWithDelivery(ctx models.BOECalculationContext, boe *mode
 		}
 		return false, status
 	}
-	if requireDelivery && !IsShipmentDeliveryDone(ctx.Shipment.Status, ctx.Shipment.FactoryDeliveryDate, ctx.Shipment.DateOfDelivery) {
+	if requireDelivery && !IsShipmentDeliveryDone(ctx.Shipment.Status, ctx.Shipment.FactoryDeliveryDate, ctx.Shipment.DateOfDelivery, containers) {
 		return false, "Awaiting Delivery"
 	}
 	return true, "Ready"
