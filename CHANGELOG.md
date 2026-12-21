@@ -2,6 +2,12 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.20.2] - 2026-12-21
+
+### Fixed
+- **Tally Voucher Push — Warehouse Delivery Eligibility (`backend/services/tally/mapper.go`, `service.go`, `safety.go`, `frontend/src/components/tally/TallyVoucherPreviewDialog.tsx`)**:
+  - Updated `IsShipmentDeliveryDone` and `EvaluateEligibilityWithDelivery` to treat `IN_WAREHOUSE` containers as delivered (our own premises) in the Shipment Voucher Queue, preview, XML export, and live push checks, while keeping shipments with any `PENDING` or `IN_TRANSIT` container at `Awaiting Delivery`.
+
 ## [2.20.1] - 2026-12-20
 
 ### Fixed
