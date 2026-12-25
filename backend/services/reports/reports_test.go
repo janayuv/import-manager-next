@@ -35,7 +35,7 @@ func setupReportsTest(t *testing.T) (*reports.Service, *sql.DB) {
 		t.Fatalf("admin setup: %v", err)
 	}
 
-	return reports.NewService(db, secSvc), db
+	return reports.NewService(db, secSvc, auditSvc), db
 }
 
 func TestPartPeriodAnalysisEndToEnd(t *testing.T) {

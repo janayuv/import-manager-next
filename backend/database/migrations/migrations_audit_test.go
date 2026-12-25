@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 40 {
-		t.Fatalf("expected 40 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 42 {
+		t.Fatalf("expected 42 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -977,5 +977,139 @@ func TestMigration0040_TallySafetyCheckToggles(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE tally_settings SET ai_firewall_enabled = 2 WHERE id = 1`); err == nil {
 		t.Fatalf("expected CHECK constraint to reject ai_firewall_enabled=2")
+	}
+}
+
+func TestMigration0041_ShipmentReportDescriptionColumn(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.24.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion < 41 {
+		t.Fatalf("expected CurrentVersion>=41, got %+v", res)
+	}
+
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(shipments)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(shipments): %v", err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		if name == "report_description" {
+			found = true
+			if strings.ToUpper(colType) != "TEXT" {
+				t.Fatalf("expected report_description type TEXT, got %q", colType)
+			}
+			if notNull != 0 {
+				t.Fatalf("expected report_description to be nullable (notnull=0), got %d", notNull)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected report_description column on shipments table")
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-M41', 'Test Sup', 'KR', 't@sup.kr', 1)`); err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		VALUES ('SHP-M41', 'SUP-M41', 'INV-M41', '2026-09-01', 'General', 1000, 'USD', 'CIF')
+	`); err != nil {
+		t.Fatalf("insert shipment without report_description: %v", err)
+	}
+	var desc sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT report_description FROM shipments WHERE id = 'SHP-M41'`).Scan(&desc); err != nil {
+		t.Fatalf("select report_description: %v", err)
+	}
+	if desc.Valid {
+		t.Fatalf("expected NULL report_description by default, got %q", desc.String)
+	}
+}
+
+func TestMigration0042_ShipmentPaymentReportExcludedColumn(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.24.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run failed: %v", err)
+	}
+	if res.CurrentVersion < 42 {
+		t.Fatalf("expected CurrentVersion>=42, got %+v", res)
+	}
+
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(shipments)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(shipments): %v", err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		if name == "payment_report_excluded" {
+			found = true
+			if strings.ToUpper(colType) != "INTEGER" {
+				t.Fatalf("expected payment_report_excluded type INTEGER, got %q", colType)
+			}
+			if notNull != 0 {
+				t.Fatalf("expected payment_report_excluded to be nullable, got notnull=%d", notNull)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected payment_report_excluded column on shipments table")
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-M42', 'Test Sup 42', 'KR', 't42@sup.kr', 1)`); err != nil {
+		t.Fatalf("insert supplier: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm)
+		VALUES ('SHP-M42', 'SUP-M42', 'INV-M42', '2026-09-01', 'Sample', 100, 'USD', 'CIF')
+	`); err != nil {
+		t.Fatalf("insert shipment: %v", err)
+	}
+	var excl sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT payment_report_excluded FROM shipments WHERE id = 'SHP-M42'`).Scan(&excl); err != nil {
+		t.Fatalf("select payment_report_excluded: %v", err)
+	}
+	if excl.Valid {
+		t.Fatalf("expected NULL payment_report_excluded by default, got %d", excl.Int64)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE shipments SET payment_report_excluded = 1 WHERE id = 'SHP-M42'`); err != nil {
+		t.Fatalf("expected payment_report_excluded=1 to succeed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE shipments SET payment_report_excluded = 0 WHERE id = 'SHP-M42'`); err != nil {
+		t.Fatalf("expected payment_report_excluded=0 to succeed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE shipments SET payment_report_excluded = 2 WHERE id = 'SHP-M42'`); err == nil {
+		t.Fatalf("expected CHECK constraint to reject payment_report_excluded=2")
 	}
 }

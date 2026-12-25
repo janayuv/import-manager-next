@@ -194,7 +194,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	shipSvc.SetChecklistProvider(expSvc)
 	shipWizSvc.SetChecklistProvider(expSvc)
 	expRepSvc := expense_reports.NewService(dbMgr.DB(), securitySvc)
-	repSvc := reports.NewService(dbMgr.DB(), securitySvc)
+	repSvc := reports.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	rodtepSvc := rodtep.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	cepaSvc := cepa.NewService(dbMgr.DB(), securitySvc)
 	dashSvc := dashboard.NewService(dbMgr.DB(), securitySvc, auditSvc)

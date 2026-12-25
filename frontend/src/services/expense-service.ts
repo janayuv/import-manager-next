@@ -22,6 +22,13 @@ import type {
   ExpenseTypeInput,
   LandedCostFilter,
   LandedCostReport,
+  MonthlyImportAnnexureRow,
+  MonthlyImportCurrencyTotal,
+  MonthlyImportExcludedRow,
+  MonthlyImportMissingDateShipment,
+  MonthlyImportReport,
+  MonthlyImportReportRequest,
+  MonthlyImportSummaryRow,
   PartBOERow,
   PartExpenseRow,
   PartItemMasterInfo,
@@ -34,11 +41,15 @@ import type {
   ResolvedTaxRates,
   ServiceProvider,
   ServiceProviderInput,
+  SetShipmentPaymentReportExclusionRequest,
+  SetShipmentPaymentReportExclusionResult,
   ShipmentExpenseChecklist,
   ShipmentExpenseChecklistItem,
   StandardRulePreviewItem,
   StandardRulesPreview,
   StandardRulesSeedResult,
+  UpdateReportDescriptionRequest,
+  UpdateReportDescriptionResult,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -61,6 +72,13 @@ export type {
   ExpenseTypeInput,
   LandedCostFilter,
   LandedCostReport,
+  MonthlyImportAnnexureRow,
+  MonthlyImportCurrencyTotal,
+  MonthlyImportExcludedRow,
+  MonthlyImportMissingDateShipment,
+  MonthlyImportReport,
+  MonthlyImportReportRequest,
+  MonthlyImportSummaryRow,
   PartBOERow,
   PartExpenseRow,
   PartItemMasterInfo,
@@ -73,11 +91,15 @@ export type {
   ResolvedTaxRates,
   ServiceProvider,
   ServiceProviderInput,
+  SetShipmentPaymentReportExclusionRequest,
+  SetShipmentPaymentReportExclusionResult,
   ShipmentExpenseChecklist,
   ShipmentExpenseChecklistItem,
   StandardRulePreviewItem,
   StandardRulesPreview,
   StandardRulesSeedResult,
+  UpdateReportDescriptionRequest,
+  UpdateReportDescriptionResult,
 };
 
 const ExpensesBindings = wrapServiceBindings(RawExpensesBindings);
@@ -245,5 +267,22 @@ export const reportsService = {
   },
   searchParts(query: string, limit = 20): Promise<PartLookupItem[]> {
     return ReportBindings.SearchParts(query, limit).then((r) => r ?? []);
+  },
+  getMonthlyImportReport(req: MonthlyImportReportRequest): Promise<MonthlyImportReport> {
+    return ReportBindings.GetMonthlyImportReport(req);
+  },
+  updateShipmentReportDescription(req: UpdateReportDescriptionRequest): Promise<UpdateReportDescriptionResult> {
+    return ReportBindings.UpdateShipmentReportDescription(req);
+  },
+  getMonthlyImportExcludedCategories(): Promise<string[]> {
+    return ReportBindings.GetMonthlyImportExcludedCategories().then((r) => r ?? []);
+  },
+  setMonthlyImportExcludedCategories(categories: string[]): Promise<string[]> {
+    return ReportBindings.SetMonthlyImportExcludedCategories(categories).then((r) => r ?? []);
+  },
+  setShipmentPaymentReportExclusion(
+    req: SetShipmentPaymentReportExclusionRequest,
+  ): Promise<SetShipmentPaymentReportExclusionResult> {
+    return ReportBindings.SetShipmentPaymentReportExclusion(req);
   },
 };

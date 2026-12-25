@@ -136,4 +136,21 @@ describe('AppShell overdue insurance badge', () => {
       expect(screen.queryByLabelText(/overdue insurance polic/i)).not.toBeInTheDocument();
     });
   });
+
+  it('shows Monthly Import Report link under Expenses & Reports pointing to /reports/monthly-imports', async () => {
+    vi.mocked(insuranceService.getOverdueCount).mockResolvedValue(0);
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const groupBtn = await screen.findByRole('button', { name: /Expenses & Reports/i });
+    fireEvent.click(groupBtn);
+
+    const link = await screen.findByRole('link', { name: /Monthly Import Report/i });
+    expect(link).toHaveAttribute('href', '/reports/monthly-imports');
+  });
 });

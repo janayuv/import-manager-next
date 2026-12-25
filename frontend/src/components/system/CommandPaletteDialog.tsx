@@ -201,6 +201,15 @@ export function CommandPaletteDialog({
         action: () => nav('/part-analysis'),
       },
       {
+        id: 'nav-monthly-import-report',
+        title: 'Monthly Import Report',
+        subtitle: 'Monthly premises-received import shipments (Annexure & Summary Excel)',
+        category: 'Customs & ERP',
+        icon: FileSpreadsheet,
+        keywords: ['monthly', 'annexure', 'payment approval', 'import report', 'warehouse'],
+        action: () => nav('/reports/monthly-imports'),
+      },
+      {
         id: 'nav-rodtep',
         title: 'RoDTEP Scrips',
         subtitle: 'Manage RoDTEP e-scrips, BOE allocations, and ICEGATE reconciliations',

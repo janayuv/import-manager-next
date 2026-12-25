@@ -144,7 +144,7 @@ func TestCopilot_All12ToolsAndPersistence(t *testing.T) {
 	svc := ai_copilot.NewService(db, sec, aud, ai_copilot.ServiceDeps{
 		AIRunner:       fakeAI,
 		Dashboard:      dashboard.NewService(db, sec, aud),
-		Reports:        reports.NewService(db, sec),
+		Reports:        reports.NewService(db, sec, aud),
 		CEPA:           cepa.NewService(db, sec),
 		RoDTEP:         rodtep.NewService(db, sec, aud),
 		ExpenseReports: expense_reports.NewService(db, sec),

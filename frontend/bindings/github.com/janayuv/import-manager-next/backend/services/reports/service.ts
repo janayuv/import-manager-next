@@ -41,11 +41,31 @@ export function GetLandedCostReport(filter: models$0.LandedCostFilter): $Cancell
 }
 
 /**
+ * GetMonthlyImportExcludedCategories returns the configured goods categories auto-excluded from payment approval reports.
+ */
+export function GetMonthlyImportExcludedCategories(): $CancellablePromise<string[]> {
+    return $Call.ByID(1926497485).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * GetMonthlyImportReport returns all import shipments whose goods reached our premises
+ * (factory or warehouse) during the requested calendar month, along with supplier-currency
+ * summaries, currency grand totals, and arrived-but-undated shipments.
+ */
+export function GetMonthlyImportReport(req: models$0.MonthlyImportReportRequest): $CancellablePromise<models$0.MonthlyImportReport> {
+    return $Call.ByID(760836881, req).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
+/**
  * GetPartPeriodAnalysis evaluates a comprehensive 360-degree period view across Shipments, Item Master, BOE, and Expenses.
  */
 export function GetPartPeriodAnalysis(req: models$0.PartPeriodAnalysisRequest): $CancellablePromise<models$0.PartPeriodAnalysisResult> {
     return $Call.ByID(645421639, req).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -54,7 +74,7 @@ export function GetPartPeriodAnalysis(req: models$0.PartPeriodAnalysisRequest): 
  */
 export function SearchParts(query: string, limit: number): $CancellablePromise<models$0.PartLookupItem[]> {
     return $Call.ByID(2588885947, query, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -65,8 +85,40 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
     return $Call.ByID(2428696651, db);
 }
 
+/**
+ * SetMonthlyImportExcludedCategories persists the list of goods categories auto-excluded from payment approval reports.
+ */
+export function SetMonthlyImportExcludedCategories(categories: string[]): $CancellablePromise<string[]> {
+    return $Call.ByID(3289765929, categories).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * SetShipmentPaymentReportExclusion sets or clears a shipment's manual exclusion override (allowed on frozen shipments).
+ */
+export function SetShipmentPaymentReportExclusion(req: models$0.SetShipmentPaymentReportExclusionRequest): $CancellablePromise<models$0.SetShipmentPaymentReportExclusionResult> {
+    return $Call.ByID(1229696391, req).then(($result: any) => {
+        return $$createType6($result);
+    });
+}
+
+/**
+ * UpdateShipmentReportDescription persists shipments.report_description (allowed even on frozen shipments)
+ * and records an immutable audit trail entry.
+ */
+export function UpdateShipmentReportDescription(req: models$0.UpdateReportDescriptionRequest): $CancellablePromise<models$0.UpdateReportDescriptionResult> {
+    return $Call.ByID(3383285020, req).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
 // Private type creation functions
 const $$createType0 = models$0.LandedCostReport.createFrom;
-const $$createType1 = models$0.PartPeriodAnalysisResult.createFrom;
-const $$createType2 = models$0.PartLookupItem.createFrom;
-const $$createType3 = $Create.Array($$createType2);
+const $$createType1 = $Create.Array($Create.Any);
+const $$createType2 = models$0.MonthlyImportReport.createFrom;
+const $$createType3 = models$0.PartPeriodAnalysisResult.createFrom;
+const $$createType4 = models$0.PartLookupItem.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = models$0.SetShipmentPaymentReportExclusionResult.createFrom;
+const $$createType7 = models$0.UpdateReportDescriptionResult.createFrom;

@@ -183,9 +183,11 @@ var readOnlyAllowedMethods = map[string]bool{
 	"github.com/janayuv/import-manager-next/backend/services/recycle_bin.Service.QueryDeletedRecords":      true,
 
 	// Reports Service
-	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetLandedCostReport":   true,
-	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetPartPeriodAnalysis": true,
-	"github.com/janayuv/import-manager-next/backend/services/reports.Service.SearchParts":           true,
+	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetLandedCostReport":               true,
+	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetMonthlyImportExcludedCategories": true,
+	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetMonthlyImportReport":             true,
+	"github.com/janayuv/import-manager-next/backend/services/reports.Service.GetPartPeriodAnalysis":              true,
+	"github.com/janayuv/import-manager-next/backend/services/reports.Service.SearchParts":                        true,
 
 	// RoDTEP Service
 	"github.com/janayuv/import-manager-next/backend/services/rodtep.Service.GetBOEDebitReport":   true,

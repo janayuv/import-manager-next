@@ -6,18 +6,20 @@ import (
 	"strings"
 
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
 
 // Service queries report_view for Landed Cost analysis (excluding IGST) and 14-column CSV exports.
 type Service struct {
-	db  *sql.DB
-	sec *security.Service
+	db    *sql.DB
+	sec   *security.Service
+	audit *audit.Service
 }
 
-func NewService(db *sql.DB, sec *security.Service) *Service {
-	return &Service{db: db, sec: sec}
+func NewService(db *sql.DB, sec *security.Service, aud *audit.Service) *Service {
+	return &Service{db: db, sec: sec, audit: aud}
 }
 
 // SetDB rebinds the service to an active database handle.
