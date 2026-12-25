@@ -2,6 +2,16 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.22.0] - 2026-12-25
+
+### Added
+- **Monthly Import Report (`0041_shipment_report_description.sql`, `backend/services/reports/monthly_imports.go`, `frontend/src/lib/monthly-import-export.ts`, `frontend/src/pages/MonthlyImportReportPage.tsx`)**:
+  - Added **Expenses & Reports → Monthly Import Report** (`/reports/monthly-imports`) reporting all non-cancelled shipments whose goods reached our premises (factory or warehouse) in the selected month, treating warehouse receipts (`route_type='WAREHOUSE'` with `gate_in_date`) as delivered in the month they entered the warehouse and using `MAX` container arrival date for multi-container shipments.
+  - Surfaced arrived shipments lacking a usable receipt date in a `MissingDate` warning banner without failing the report.
+  - Added nullable `shipments.report_description` with inline audited editing (permitted on frozen shipments for `data.write` users) and unconfirmed fallback suggestions (`latest supplier description → max 3 distinct item descriptions → goods_category`) with a pre-export confirmation warning.
+  - Built an exact-format 2-sheet ExcelJS exporter (`Annexure` + `Summary`) with live `SUMIFS`/`SUMIF` formulas, `EUR → EURO` workbook mapping, `KRW/USD/EURO` currency ordering, UTC-safe `DD-MM-YYYY` dates, and A4 print setup (full-month export independent of screen filters).
+  - Added **Sample / Non-Payment Material Exclusion Controls (`0042_shipment_payment_report_exclusion.sql`)** with configurable auto-excluded goods categories (`Sample`, `FOC`, etc.), per-shipment audited manual Exclude/Restore (permitted on frozen shipments), and an on-screen `Excluded` audit tab (never included in Summary totals or Excel export).
+
 ## [2.21.0] - 2026-12-21
 
 ### Added
