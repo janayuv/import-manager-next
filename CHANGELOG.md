@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.22.1] - 2026-12-27
+
+### Fixed
+- **Tally Expense Live Duplicate Check (Check 5) & Match Scan (`backend/services/tally/expense_safety.go`, `expense_service.go`, `backend/models/tally.go`)**:
+  - Tightened `CheckExpenseLiveDuplicateAndAdopt` to match existing service provider invoice numbers in Tally whether entered with `/DD.MM.YY`, bare without a date suffix, or with alternate date formats/separators, while preserving boundary and `/TDS` guards so distinct invoices (e.g., `500` vs `5000` or `500/2`), other service providers, and shared CHA reimbursement invoices (`377A`) never falsely block.
+  - Extended Check 5 and `ScanTallyExpenseMatches` to also inspect voucher `<REFERENCE>` on Credit party lines (catching non-bill-wise ledgers) and to scan `Purchase`-family voucher types in addition to `Journal`-family voucher types.
+  - Added Check 4 `NEW` pending-bill fallback matching on the service provider ledger so bare/alternate-date pending bills in Tally still block even when Check 5 is disabled.
+
 ## [2.22.0] - 2026-12-25
 
 ### Added
