@@ -693,7 +693,7 @@ type TallyExpenseScanMatch struct {
 	TallyVoucherNumber  string `json:"tallyVoucherNumber"`
 	TallyVoucherType    string `json:"tallyVoucherType"`
 	TallyVoucherDate    string `json:"tallyVoucherDate"`
-	MatchedBy           string `json:"matchedBy"` // "REMOTEID", "ALLOCATION_MATCH"
+	MatchedBy           string `json:"matchedBy"` // "REMOTEID", "ALLOCATION_MATCH", "REFERENCE_MATCH"
 	ExpectedAmountINR   int64  `json:"expectedAmountInr"`
 	TallyAmountINR      int64  `json:"tallyAmountInr"`
 	Message             string `json:"message"`

@@ -253,14 +253,15 @@ type mockExpenseTallyConfig struct {
 	companiesXML       string
 	ledgersXML         string
 	voucherTypesXML    string
-	pendingBillsByLdg  map[string]string
-	journalVouchersXML string
-	existingVouchers   string
-	importResponseFn   func(body string) string
-	importDelay        time.Duration
-	pendingBillsCalls  int
-	journalFetchCalls  int
-	importCalls        int
+	pendingBillsByLdg   map[string]string
+	journalVouchersXML  string
+	existingVouchers    string
+	importResponseFn    func(body string) string
+	importDelay         time.Duration
+	pendingBillsCalls   int
+	journalFetchCalls   int
+	lastJournalFetchReq string
+	importCalls         int
 }
 
 func newDefaultExpenseMockTally() *mockExpenseTallyConfig {
@@ -341,6 +342,7 @@ func startMockExpenseTallyServer(t *testing.T, cfg *mockExpenseTallyConfig) *htt
 		case strings.Contains(body, "ImpMgrJournalVouchers"):
 			cfg.mu.Lock()
 			cfg.journalFetchCalls++
+			cfg.lastJournalFetchReq = body
 			resp := cfg.journalVouchersXML
 			cfg.mu.Unlock()
 			_, _ = w.Write([]byte(resp))
@@ -1710,5 +1712,311 @@ func TestExpenseSafety_DisableCheck5AndCheck6Toggles(t *testing.T) {
 	}
 	if chk6.Status != "SKIPPED" || !chk6.Passed {
 		t.Fatalf("expected Check 6 SKIPPED+Passed, got %+v", chk6)
+	}
+}
+
+func TestExpenseSafety_Check5TightenedServiceProviderInvoiceDuplicate(t *testing.T) {
+	env := setupExpenseTestEnv(t, "COMP-1")
+	mockCfg := newDefaultExpenseMockTally()
+	srv := startMockExpenseTallyServer(t, mockCfg)
+	env.configureExpenseDefaults(srv.URL, true)
+
+	// 1. Plain invoice number in bill allocation (no /DD.MM.YY) -> BLOCKED
+	invPlain := env.createDirectInvoice(env.providerDirectID, "INV-PLAIN-10", "2026-10-15", 1000000, true)
+	mockCfg.mu.Lock()
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2001</MASTERID>
+			<VOUCHERNUMBER>J-10</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261015</DATE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>CU Global Logistics</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>INV-PLAIN-10</NAME>
+					<BILLTYPE>New Ref</BILLTYPE>
+					<AMOUNT>11800.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	if res, err := env.svc.PushExpenseVoucher(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: invPlain.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-10-16",
+	}); err == nil || res.Status != "BLOCKED" || !strings.Contains(res.Message, "J-10") {
+		t.Fatalf("expected plain invoice no in bill allocation to block naming J-10, got res=%+v err=%v", res, err)
+	}
+
+	// 2. Different date format / date suffix in bill allocation -> BLOCKED
+	invDate := env.createDirectInvoice(env.providerDirectID, "INV-DATE-20", "2026-10-15", 1000000, true)
+	mockCfg.mu.Lock()
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2002</MASTERID>
+			<VOUCHERNUMBER>J-20</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>CU Global Logistics</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>INV-DATE-20/16-10-2026</NAME>
+					<BILLTYPE>New Ref</BILLTYPE>
+					<AMOUNT>11800.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	if res, err := env.svc.PushExpenseVoucher(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: invDate.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-10-16",
+	}); err == nil || res.Status != "BLOCKED" || !strings.Contains(res.Message, "J-20") {
+		t.Fatalf("expected alternate date suffix in bill allocation to block naming J-20, got res=%+v err=%v", res, err)
+	}
+
+	// 3. Non-bill-wise ledger with invoice no only in <REFERENCE> -> BLOCKED + ScanTallyExpenseMatches REFERENCE_MATCH
+	invRef := env.createDirectInvoice(env.providerDirectID, "INV-REF-30", "2026-10-15", 1000000, true)
+	mockCfg.mu.Lock()
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2003</MASTERID>
+			<VOUCHERNUMBER>J-30</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<REFERENCE>INV-REF-30</REFERENCE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>CU Global Logistics</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	if res, err := env.svc.PushExpenseVoucher(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: invRef.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-10-16",
+	}); err == nil || res.Status != "BLOCKED" || !strings.Contains(res.Message, "J-30") {
+		t.Fatalf("expected <REFERENCE> match on Cr ledger to block naming J-30, got res=%+v err=%v", res, err)
+	}
+
+	scanMatches, err := env.svc.ScanTallyExpenseMatches([]string{invRef.ID})
+	if err != nil {
+		t.Fatalf("ScanTallyExpenseMatches(invRef): %v", err)
+	}
+	if len(scanMatches) != 1 || scanMatches[0].MatchedBy != "REFERENCE_MATCH" || scanMatches[0].TallyVoucherNumber != "J-30" {
+		t.Fatalf("expected single REFERENCE_MATCH for J-30, got %+v", scanMatches)
+	}
+
+	// 4. Booked as Purchase voucher -> TDL filter includes Purchase and Push blocks
+	invPur := env.createDirectInvoice(env.providerDirectID, "INV-PUR-40", "2026-10-15", 1000000, true)
+	mockCfg.mu.Lock()
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2004</MASTERID>
+			<VOUCHERNUMBER>PUR-40</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<REFERENCE>INV-PUR-40</REFERENCE>
+			<PARTYLEDGERNAME>CU Global Logistics</PARTYLEDGERNAME>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>CU Global Logistics</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	if res, err := env.svc.PushExpenseVoucher(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: invPur.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-10-16",
+	}); err == nil || res.Status != "BLOCKED" || !strings.Contains(res.Message, "PUR-40") {
+		t.Fatalf("expected Purchase voucher duplicate to block naming PUR-40, got res=%+v err=%v", res, err)
+	}
+	mockCfg.mu.Lock()
+	lastReq := mockCfg.lastJournalFetchReq
+	mockCfg.mu.Unlock()
+	if !strings.Contains(lastReq, `$VoucherTypeName = &#34;Purchase&#34;`) && !strings.Contains(lastReq, `$VoucherTypeName = "Purchase"`) {
+		t.Fatalf("expected outgoing TDL query to include Purchase voucher type, got:\n%s", lastReq)
+	}
+
+	// 5. False-positive guards:
+	// 5a. Same invoice number on a DIFFERENT service provider ledger must NOT block
+	// 5b. Numeric prefix "500" must NOT block "5000" or "500/2"
+	invOtherProvider := env.createDirectInvoice(env.providerDirectID, "INV-SAME-50", "2026-10-15", 1000000, true)
+	inv5000 := env.createDirectInvoice(env.providerDirectID, "5000", "2026-10-15", 1000000, true)
+	inv500Slash2 := env.createDirectInvoice(env.providerDirectID, "500/2", "2026-10-15", 1000000, true)
+
+	mockCfg.mu.Lock()
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2005</MASTERID>
+			<VOUCHERNUMBER>J-50</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<REFERENCE>INV-SAME-50</REFERENCE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>Ennore Cargo</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>INV-SAME-50</NAME>
+					<BILLTYPE>New Ref</BILLTYPE>
+					<AMOUNT>11800.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+		<VOUCHER>
+			<MASTERID>2006</MASTERID>
+			<VOUCHERNUMBER>J-500</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<REFERENCE>500</REFERENCE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>CU Global Logistics</LEDGERNAME>
+				<AMOUNT>11600.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>500</NAME>
+					<BILLTYPE>New Ref</BILLTYPE>
+					<AMOUNT>11800.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	for _, tc := range []struct {
+		name string
+		inv  models.ExpenseInvoice
+	}{
+		{"different_provider", invOtherProvider},
+		{"numeric_5000", inv5000},
+		{"suffix_500_2", inv500Slash2},
+	} {
+		res, err := env.svc.PushExpenseVoucher(models.TallyExpensePushRequest{
+			ExpenseInvoiceID: tc.inv.ID,
+			EntryKind:        tally.EntryKindExpenseBill,
+			VoucherDate:      "2026-10-16",
+		})
+		if err != nil || res.Status != "PUSHED" {
+			t.Fatalf("false-positive guard %s failed: expected PUSHED, got res=%+v err=%v", tc.name, res, err)
+		}
+	}
+
+	// 5c. Shared CHA reimbursement invoice (377A) for Vendor Bill 1 must NOT block CHA reimb for distinct Vendor Bill 2
+	chaInv2 := env.createCHAInvoice("VENDOR-BILL-2", "2026-10-15", "377A", "2026-10-14", 1000000)
+	if _, err := env.svc.MarkExpenseManualDone(models.TallyExpenseManualDoneRequest{
+		ExpenseInvoiceID:   chaInv2.ID,
+		EntryKind:          tally.EntryKindExpenseBill,
+		TallyVoucherNumber: "234",
+		VoucherDate:        "2026-10-16",
+	}); err != nil {
+		t.Fatalf("MarkExpenseManualDone(chaInv2 BILL): %v", err)
+	}
+	mockCfg.mu.Lock()
+	mockCfg.pendingBillsByLdg["Ennore Cargo"] = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<BILL NAME="VENDOR-BILL-2/15.10.26"><NAME>VENDOR-BILL-2/15.10.26</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261016</BILLDATE><CLOSINGBALANCE>11800.00 Cr</CLOSINGBALANCE></BILL>
+		<BILL NAME="VENDOR-BILL-2/15.10.26/TDS"><NAME>VENDOR-BILL-2/15.10.26/TDS</NAME><PARENT>Ennore Cargo</PARENT><BILLDATE>20261016</BILLDATE><CLOSINGBALANCE>200.00 Dr</CLOSINGBALANCE></BILL>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.pendingBillsByLdg["MANTHRA SHIPPING"] = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<BILL NAME="377A/14.10.26"><NAME>377A/14.10.26</NAME><PARENT>MANTHRA SHIPPING</PARENT><BILLDATE>20261016</BILLDATE><CLOSINGBALANCE>51684.00 Cr</CLOSINGBALANCE></BILL>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.journalVouchersXML = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<VOUCHER>
+			<MASTERID>2007</MASTERID>
+			<VOUCHERNUMBER>233</VOUCHERNUMBER>
+			<VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+			<DATE>20261016</DATE>
+			<REFERENCE>VENDOR-BILL-1/10.10.26</REFERENCE>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>Ennore Cargo</LEDGERNAME>
+				<AMOUNT>-19518.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>VENDOR-BILL-1/10.10.26</NAME>
+					<BILLTYPE>Agst Ref</BILLTYPE>
+					<AMOUNT>-19855.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+			<ALLLEDGERENTRIES.LIST>
+				<LEDGERNAME>MANTHRA SHIPPING</LEDGERNAME>
+				<AMOUNT>19518.00</AMOUNT>
+				<BILLALLOCATIONS.LIST>
+					<NAME>377A/14.10.26</NAME>
+					<BILLTYPE>New Ref</BILLTYPE>
+					<AMOUNT>19855.00</AMOUNT>
+				</BILLALLOCATIONS.LIST>
+			</ALLLEDGERENTRIES.LIST>
+		</VOUCHER>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	chaRep, err := env.svc.RunExpenseSafetyCheck(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: chaInv2.ID,
+		EntryKind:        tally.EntryKindExpenseCHAReimb,
+		VoucherDate:      "2026-10-16",
+	})
+	if err != nil {
+		t.Fatalf("RunExpenseSafetyCheck(chaInv2 CHA): %v", err)
+	}
+	if !chaRep.CanPush {
+		t.Fatalf("expected shared CHA invoice 377A for distinct vendor bill to pass, got blocking=%v", chaRep.BlockingReasons)
+	}
+
+	// 6. Check 4 NEW fallback when Check 5 is disabled (bare invoice no in FetchPendingBills)
+	invChk4 := env.createDirectInvoice(env.providerDirectID, "INV-CHK4-60", "2026-10-15", 1000000, true)
+	if _, err := env.svc.SaveSettings(models.TallySettingsInput{
+		ServerURL:                 srv.URL,
+		TallyCompanyName:          "Test Import Company",
+		TallyCompanyGUID:          "guid-abc-123",
+		TallyLockDate:             "2026-03-31",
+		InvoiceVoucherType:        "Purchase",
+		BOEVoucherType:            "Import Purchases",
+		DefaultPurchaseLedger:     "Raw Materials - Imported",
+		IGSTLedger:                "IGST Receivable (IMPORT)",
+		CustomsDutyLedger:         "Customs Duty Paid(Raw Matl)",
+		CustomsAdvanceLedger:      "Customs Duty Advance",
+		InvoiceSupplierRefType:    "New Ref",
+		BOEAdvanceRefType:         "New Ref",
+		ReadTimeoutSec:            2,
+		WriteTimeoutSec:           2,
+		LivePushEnabled:           true,
+		RequireDeliveryForPush:    false,
+		AIFirewallStrictBlock:     true,
+		LiveDuplicateCheckEnabled: false,
+		AIFirewallEnabled:         false,
+		ExpenseVoucherType:        "Expenses Journal",
+		ExpenseCGSTLedger:         "CGST Receivable",
+		ExpenseSGSTLedger:         "SGST Receivable",
+		ExpenseIGSTLedger:         "IGST Receivable",
+		ExpenseTDSLedger:          "TDS - Contract",
+		ExpenseRoundOffLedger:     "Round Off",
+		ExpenseDefaultVoucherDate: "TODAY",
+		ExpenseLineRefSource:      "AUTO",
+	}); err != nil {
+		t.Fatalf("SaveSettings(disable Check 5): %v", err)
+	}
+	mockCfg.mu.Lock()
+	mockCfg.pendingBillsByLdg["CU Global Logistics"] = `<ENVELOPE><BODY><DATA><COLLECTION>
+		<BILL NAME="INV-CHK4-60"><NAME>INV-CHK4-60</NAME><PARENT>CU Global Logistics</PARENT><BILLDATE>20261015</BILLDATE><CLOSINGBALANCE>11800.00 Cr</CLOSINGBALANCE></BILL>
+	</COLLECTION></DATA></BODY></ENVELOPE>`
+	mockCfg.mu.Unlock()
+
+	repChk4, err := env.svc.RunExpenseSafetyCheck(models.TallyExpensePushRequest{
+		ExpenseInvoiceID: invChk4.ID,
+		EntryKind:        tally.EntryKindExpenseBill,
+		VoucherDate:      "2026-10-16",
+	})
+	if err != nil {
+		t.Fatalf("RunExpenseSafetyCheck(Check 4 fallback): %v", err)
+	}
+	if repChk4.CanPush {
+		t.Fatalf("expected Check 4 NEW fallback to block bare invoice INV-CHK4-60 when Check 5 is disabled")
 	}
 }

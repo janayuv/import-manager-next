@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/janayuv/import-manager-next/backend/models"
@@ -600,10 +601,18 @@ func checkExpenseLiveMastersAndBillwiseWithMasters(
 
 			case ExpensePurposeNew:
 				sameSideDebit := strings.EqualFold(strings.TrimSpace(alloc.DrCr), "Dr")
+				if matchedBill == nil && preview.EntryKind == EntryKindExpenseBill && ln.IsPartyLedger {
+					var rawInvNo string
+					if preview.ExpenseSourceInputs != nil {
+						rawInvNo = preview.ExpenseSourceInputs.InvoiceNo
+					}
+					vendorInvNo := extractBaseInvoiceNo(rawInvNo, targetRef)
+					matchedBill = findPendingBillMatchingInvoice(pendingBills, targetRef, vendorInvNo, sameSideDebit)
+				}
 				if matchedBill != nil && matchedBill.IsDebit == sameSideDebit {
 					blockReasons = append(blockReasons, fmt.Sprintf(
 						"duplicate bill %q already exists on the %s side in Tally for ledger %q (%d INR pending) — run Mark Done if already entered",
-						targetRef, alloc.DrCr, liveLedger.Name, matchedBill.PendingRupees,
+						matchedBill.Name, alloc.DrCr, liveLedger.Name, matchedBill.PendingRupees,
 					))
 				}
 			}
@@ -691,12 +700,20 @@ func CheckExpenseLiveDuplicateAndAdopt(
 
 	records, err := client.FetchJournalVouchersInFY(ctx, companyName, fyStart, fyEnd, journalVoucherTypes)
 	if err != nil {
-		msg := fmt.Sprintf("failed to scan existing Journal vouchers in Tally: %v", err)
+		msg := fmt.Sprintf("failed to scan existing expense vouchers in Tally: %v", err)
 		check.Status = checkStatusBlock
 		check.Passed = false
 		check.Message = msg
 		return check, nil, []string{msg}, nil
 	}
+
+	var rawVendorInvNo, rawCHAInvNo string
+	if preview.ExpenseSourceInputs != nil {
+		rawVendorInvNo = preview.ExpenseSourceInputs.InvoiceNo
+		rawCHAInvNo = preview.ExpenseSourceInputs.CHAReimburseInvoiceNo
+	}
+	vendorInvNo := extractBaseInvoiceNo(rawVendorInvNo, vendorRef)
+	chaInvNo := extractBaseInvoiceNo(rawCHAInvNo, chaRef)
 
 	targetRemote := strings.TrimSpace(preview.RemoteID)
 	targetVchType := strings.TrimSpace(preview.VoucherType)
@@ -746,13 +763,24 @@ func CheckExpenseLiveDuplicateAndAdopt(
 		}
 	}
 
-	// 3. Allocation scan across any Journal-family voucher (catches clubbed vouchers like Vch 253)
+	// 3. Allocation & Reference scan across any Journal-family or Purchase-family voucher (catches clubbed/manual/Purchase/billwise-off vouchers)
 	for _, rec := range records {
 		if preview.EntryKind == EntryKindExpenseBill {
-			if alloc := findJournalLedgerAllocation(rec, vendorLedger, vendorRef); alloc != nil && !alloc.IsDebit {
+			if alloc := findJournalLedgerAllocationBySide(rec, vendorLedger, vendorRef, vendorInvNo, false); alloc != nil {
 				msg := fmt.Sprintf(
-					"duplicate expense bill already exists in Tally for %q ref %s (Voucher #%s, MasterID %s) — use Mark Done to adopt it",
-					vendorLedger, vendorRef, rec.VoucherNumber, rec.MasterID,
+					"duplicate expense bill already exists in Tally for %q ref %s (%s #%s, MasterID %s) — use Mark Done to adopt it",
+					vendorLedger, alloc.Name, rec.VoucherType, rec.VoucherNumber, rec.MasterID,
+				)
+				check.Status = checkStatusBlock
+				check.Passed = false
+				check.Message = msg
+				return check, nil, []string{msg}, nil
+			}
+			if hasJournalLedgerSide(rec, vendorLedger, false) &&
+				matchesExpenseInvoiceRef(rec.Reference, vendorRef, vendorInvNo) {
+				msg := fmt.Sprintf(
+					"duplicate expense invoice already exists in Tally for %q reference %s (%s #%s, MasterID %s) — use Mark Done to adopt it",
+					vendorLedger, rec.Reference, rec.VoucherType, rec.VoucherNumber, rec.MasterID,
 				)
 				check.Status = checkStatusBlock
 				check.Passed = false
@@ -760,13 +788,24 @@ func CheckExpenseLiveDuplicateAndAdopt(
 				return check, nil, []string{msg}, nil
 			}
 		} else if preview.EntryKind == EntryKindExpenseCHAReimb {
-			vAlloc := findJournalLedgerAllocation(rec, vendorLedger, vendorRef)
-			cAlloc := findJournalLedgerAllocation(rec, chaLedger, chaRef)
-			if vAlloc != nil && vAlloc.IsDebit && (vAlloc.BillType == "" || strings.EqualFold(vAlloc.BillType, "Agst Ref")) &&
-				cAlloc != nil && !cAlloc.IsDebit {
+			vAlloc := findJournalLedgerAllocationBySide(rec, vendorLedger, vendorRef, vendorInvNo, true)
+			cAlloc := findJournalLedgerAllocationBySide(rec, chaLedger, chaRef, chaInvNo, false)
+			if vAlloc != nil && (vAlloc.BillType == "" || strings.EqualFold(vAlloc.BillType, "Agst Ref")) && cAlloc != nil {
 				msg := fmt.Sprintf(
-					"CHA reimbursement transfer already exists in Tally for %s -> %s (Voucher #%s, MasterID %s) — use Mark Done to adopt it",
-					vendorRef, chaRef, rec.VoucherNumber, rec.MasterID,
+					"CHA reimbursement transfer already exists in Tally for %s -> %s (%s #%s, MasterID %s) — use Mark Done to adopt it",
+					vAlloc.Name, cAlloc.Name, rec.VoucherType, rec.VoucherNumber, rec.MasterID,
+				)
+				check.Status = checkStatusBlock
+				check.Passed = false
+				check.Message = msg
+				return check, nil, []string{msg}, nil
+			}
+			if hasJournalLedgerSide(rec, vendorLedger, true) &&
+				hasJournalLedgerSide(rec, chaLedger, false) &&
+				matchesCHAReimbReference(rec.Reference, vendorRef, vendorInvNo) {
+				msg := fmt.Sprintf(
+					"CHA reimbursement transfer already exists in Tally for %q -> %q reference %s (%s #%s, MasterID %s) — use Mark Done to adopt it",
+					vendorLedger, chaLedger, rec.Reference, rec.VoucherType, rec.VoucherNumber, rec.MasterID,
 				)
 				check.Status = checkStatusBlock
 				check.Passed = false
@@ -799,10 +838,75 @@ func CheckExpenseLiveDuplicateAndAdopt(
 	return check, nil, nil, nil
 }
 
-func findJournalLedgerAllocation(rec TallyJournalVoucherRecord, ledgerName, refName string) *TallyJournalBillAllocation {
+var expenseDateSuffixRe = regexp.MustCompile(
+	`^(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{2}|\d{4})|\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[-\s][A-Za-z]{3}[-\s](?:\d{2}|\d{4}))$`,
+)
+
+func extractBaseInvoiceNo(sourceInvoiceNo, fallbackRef string) string {
+	if s := strings.TrimSpace(sourceInvoiceNo); s != "" {
+		return s
+	}
+	ref := strings.TrimSpace(fallbackRef)
+	if ref == "" {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToUpper(ref), "/TDS") {
+		ref = strings.TrimSpace(ref[:len(ref)-4])
+	}
+	if idx := strings.LastIndex(ref, "/"); idx > 0 {
+		if expenseDateSuffixRe.MatchString(strings.TrimSpace(ref[idx+1:])) {
+			return strings.TrimSpace(ref[:idx])
+		}
+	}
+	return ref
+}
+
+func matchesExpenseInvoiceRef(candidate, exactRef, baseInvoiceNo string) bool {
+	cand := strings.TrimSpace(candidate)
+	if cand == "" {
+		return false
+	}
+	exact := strings.TrimSpace(exactRef)
+	base := strings.TrimSpace(baseInvoiceNo)
+
+	wantTDS := strings.HasSuffix(strings.ToUpper(exact), "/TDS") || strings.HasSuffix(strings.ToUpper(base), "/TDS")
+	if !wantTDS && strings.HasSuffix(strings.ToUpper(cand), "/TDS") {
+		return false
+	}
+
+	if exact != "" && strings.EqualFold(cand, exact) {
+		return true
+	}
+	if base != "" && strings.EqualFold(cand, base) {
+		return true
+	}
+
+	if base != "" && len(cand) > len(base) && strings.EqualFold(cand[:len(base)], base) {
+		tail := cand[len(base):]
+		switch tail[0] {
+		case '/', '-', ' ', '\t':
+		default:
+			return false
+		}
+		suffix := strings.TrimSpace(tail)
+		if strings.HasPrefix(suffix, "/") || strings.HasPrefix(suffix, "-") {
+			suffix = strings.TrimSpace(suffix[1:])
+		}
+		lowerSuffix := strings.ToLower(suffix)
+		for _, prefix := range []string{"dated ", "dt. ", "dt.", "dt "} {
+			if strings.HasPrefix(lowerSuffix, prefix) {
+				suffix = strings.TrimSpace(suffix[len(prefix):])
+				break
+			}
+		}
+		return expenseDateSuffixRe.MatchString(suffix)
+	}
+	return false
+}
+
+func findJournalLedgerAllocationBySide(rec TallyJournalVoucherRecord, ledgerName, exactRef, baseInvoiceNo string, wantDebit bool) *TallyJournalBillAllocation {
 	targetLedger := strings.TrimSpace(ledgerName)
-	targetRef := strings.TrimSpace(refName)
-	if targetLedger == "" || targetRef == "" {
+	if targetLedger == "" {
 		return nil
 	}
 	for i := range rec.LedgerEntries {
@@ -812,9 +916,42 @@ func findJournalLedgerAllocation(rec TallyJournalVoucherRecord, ledgerName, refN
 		}
 		for j := range le.BillAllocations {
 			ba := &le.BillAllocations[j]
-			if strings.EqualFold(strings.TrimSpace(ba.Name), targetRef) {
+			if ba.IsDebit == wantDebit && matchesExpenseInvoiceRef(ba.Name, exactRef, baseInvoiceNo) {
 				return ba
 			}
+		}
+	}
+	return nil
+}
+
+func hasJournalLedgerSide(rec TallyJournalVoucherRecord, ledgerName string, wantDebit bool) bool {
+	target := strings.TrimSpace(ledgerName)
+	if target == "" {
+		return false
+	}
+	if len(rec.LedgerEntries) == 0 {
+		if !wantDebit {
+			return strings.EqualFold(strings.TrimSpace(rec.PartyLedgerName), target)
+		}
+		return false
+	}
+	for _, le := range rec.LedgerEntries {
+		if strings.EqualFold(strings.TrimSpace(le.LedgerName), target) && le.IsDebit == wantDebit {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCHAReimbReference(ref, vendorRef, vendorInvNo string) bool {
+	return matchesExpenseInvoiceRef(ref, vendorRef, vendorInvNo) ||
+		matchesExpenseInvoiceRef(ref, vendorRef+"/TDS", vendorInvNo+"/TDS")
+}
+
+func findPendingBillMatchingInvoice(bills []TallyPendingBill, exactRef, baseInvoiceNo string, wantDebit bool) *TallyPendingBill {
+	for i := range bills {
+		if bills[i].IsDebit == wantDebit && matchesExpenseInvoiceRef(bills[i].Name, exactRef, baseInvoiceNo) {
+			return &bills[i]
 		}
 	}
 	return nil

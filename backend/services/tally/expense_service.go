@@ -1578,6 +1578,8 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 		remoteID       string
 		vendorRef      string
 		chaRef         string
+		vendorInvNo    string
+		chaInvNo       string
 		vendorLedger   string
 		chaLedger      string
 		expectedAmtINR int64
@@ -1607,7 +1609,8 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 			continue
 		}
 
-		vendorRef := fmt.Sprintf("%s/%s", strings.TrimSpace(inv.InvoiceNo), formatDDMMYY(invDateNorm))
+		vendorInvNo := strings.TrimSpace(inv.InvoiceNo)
+		vendorRef := fmt.Sprintf("%s/%s", vendorInvNo, formatDDMMYY(invDateNorm))
 		vendorLedger := strings.TrimSpace(spMap[inv.ServiceProviderID].TallyLedgerName)
 
 		if !activeLocks[expenseKindKey{expenseInvoiceID: inv.ID, entryKind: EntryKindExpenseBill}] {
@@ -1621,6 +1624,7 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 					fyEnd:          fyEnd,
 					remoteID:       buildExpenseRemoteID(compID, inv.ID, EntryKindExpenseBill),
 					vendorRef:      vendorRef,
+					vendorInvNo:    vendorInvNo,
 					vendorLedger:   vendorLedger,
 					expectedAmtINR: amounts.grossINR,
 				})
@@ -1630,7 +1634,8 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 		if inv.IsPaidByClearingAgent && chaDateNorm != "" && !activeLocks[expenseKindKey{expenseInvoiceID: inv.ID, entryKind: EntryKindExpenseCHAReimb}] {
 			fyLabel, fyStart, fyEnd, fyErr := indianFinancialYear(chaDateNorm)
 			if fyErr == nil {
-				chaRef := fmt.Sprintf("%s/%s", strings.TrimSpace(inv.CHAReimburseInvoiceNo), formatDDMMYY(chaDateNorm))
+				chaInvNo := strings.TrimSpace(inv.CHAReimburseInvoiceNo)
+				chaRef := fmt.Sprintf("%s/%s", chaInvNo, formatDDMMYY(chaDateNorm))
 				chaLedger := strings.TrimSpace(spMap[inv.ClearingAgentID].TallyLedgerName)
 				candidates = append(candidates, scanCandidate{
 					rec:            rec,
@@ -1641,6 +1646,8 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 					remoteID:       buildExpenseRemoteID(compID, inv.ID, EntryKindExpenseCHAReimb),
 					vendorRef:      vendorRef,
 					chaRef:         chaRef,
+					vendorInvNo:    vendorInvNo,
+					chaInvNo:       chaInvNo,
 					vendorLedger:   vendorLedger,
 					chaLedger:      chaLedger,
 					expectedAmtINR: amounts.netPartyINR,
@@ -1704,12 +1711,12 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 			}
 		}
 
-		// 2. Allocation scan match
+		// 2. Allocation & Reference scan match
 		if matched == nil {
 			for i := range vouchers {
 				v := &vouchers[i]
 				if cand.kind == EntryKindExpenseBill {
-					if alloc := findJournalLedgerAllocation(*v, cand.vendorLedger, cand.vendorRef); alloc != nil && !alloc.IsDebit {
+					if alloc := findJournalLedgerAllocationBySide(*v, cand.vendorLedger, cand.vendorRef, cand.vendorInvNo, false); alloc != nil {
 						matched = v
 						matchedBy = "ALLOCATION_MATCH"
 						tallyAmt = alloc.AmountINR
@@ -1718,17 +1725,31 @@ func (s *Service) ScanTallyExpenseMatches(expenseInvoiceIDs []string) ([]models.
 						}
 						break
 					}
+					if hasJournalLedgerSide(*v, cand.vendorLedger, false) &&
+						matchesExpenseInvoiceRef(v.Reference, cand.vendorRef, cand.vendorInvNo) {
+						matched = v
+						matchedBy = "REFERENCE_MATCH"
+						tallyAmt = effectiveJournalAmountINR(*v)
+						break
+					}
 				} else {
-					vAlloc := findJournalLedgerAllocation(*v, cand.vendorLedger, cand.vendorRef)
-					cAlloc := findJournalLedgerAllocation(*v, cand.chaLedger, cand.chaRef)
-					if vAlloc != nil && vAlloc.IsDebit && (vAlloc.BillType == "" || strings.EqualFold(vAlloc.BillType, "Agst Ref")) &&
-						cAlloc != nil && !cAlloc.IsDebit {
+					vAlloc := findJournalLedgerAllocationBySide(*v, cand.vendorLedger, cand.vendorRef, cand.vendorInvNo, true)
+					cAlloc := findJournalLedgerAllocationBySide(*v, cand.chaLedger, cand.chaRef, cand.chaInvNo, false)
+					if vAlloc != nil && (vAlloc.BillType == "" || strings.EqualFold(vAlloc.BillType, "Agst Ref")) && cAlloc != nil {
 						matched = v
 						matchedBy = "ALLOCATION_MATCH"
 						tallyAmt = effectiveJournalAmountINR(*v)
 						if tallyAmt == 0 {
 							tallyAmt = cAlloc.AmountINR
 						}
+						break
+					}
+					if hasJournalLedgerSide(*v, cand.vendorLedger, true) &&
+						hasJournalLedgerSide(*v, cand.chaLedger, false) &&
+						matchesCHAReimbReference(v.Reference, cand.vendorRef, cand.vendorInvNo) {
+						matched = v
+						matchedBy = "REFERENCE_MATCH"
+						tallyAmt = effectiveJournalAmountINR(*v)
 						break
 					}
 				}
@@ -2288,6 +2309,7 @@ func lookupExpenseBillVoucherDate(db *sql.DB, expenseInvoiceID string) string {
 	return strings.TrimSpace(vDate)
 }
 
+// collectJournalVoucherTypes collects Journal-family and Purchase-family voucher types for expense duplicate scanning.
 func collectJournalVoucherTypes(configuredType string, vtypes []models.TallyVoucherType) []string {
 	seen := make(map[string]struct{})
 	var out []string
@@ -2306,12 +2328,15 @@ func collectJournalVoucherTypes(configuredType string, vtypes []models.TallyVouc
 
 	add(configuredType)
 	for _, vt := range vtypes {
-		if strings.EqualFold(strings.TrimSpace(vt.ParentType), "Journal") ||
-			strings.EqualFold(strings.TrimSpace(vt.Name), "Journal") {
+		parent := strings.TrimSpace(vt.ParentType)
+		name := strings.TrimSpace(vt.Name)
+		if strings.EqualFold(parent, "Journal") || strings.EqualFold(name, "Journal") ||
+			strings.EqualFold(parent, "Purchase") || strings.EqualFold(name, "Purchase") {
 			add(vt.Name)
 		}
 	}
 	add("Journal")
+	add("Purchase")
 	return out
 }
 
