@@ -2,6 +2,22 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.23.0] - 2026-12-28
+
+### Added
+- **Payments & Annexure Generator Overhaul (`0043_payments_integrity_and_batches.sql`, `0044_payments_phase4_compliance_and_tally.sql`)**:
+  - **Derived Ledger & FY Voucher Numbering**: Rebuilt payment/PO/invoice balance tracking from `payment_allocations JOIN payments` (`DRAFT`/`PROCESSED` reserve balances), added `payment_voucher_counters` (`PAY/YY-YY/0001`), `ADVANCE_ADJUSTMENT` zero-cash payment type, strict server-side supplier/currency (`EUR/EURO`, `KRW/JPY`) guards, and nullable `inr_equivalent` (leaving legacy non-INR `fx=1.0` blank).
+  - **RBAC, Multi-AD Bank Accounts & Lifecycle**: Added dedicated `payment.approve` permission, `company_bank_accounts` manager (supporting multiple AD banks such as Shinhan Bank, KEB Hana Bank, Citi Bank with `tally_ledger_name` and `ad_code`), Draft/Confirm/Cancel lifecycle, same-AD-bank mismatch warning between advance and balance payments, CBIC rate hint vs confirmed bank FX rate, and currency-grouped KPI summaries.
+  - **Approval Annexures & Monthly Approval Batches**: Upgraded ExcelJS (live `SUM()` formulas, Draft banners, `KRW`/`JPY` formatting) and jsPDF (company logo, IEC/GSTIN/PAN, overflow-safe wrapping, `Page X of Y` footers) annexures with currency-aware amount-in-words, added multi-supplier Monthly Approval Batch (`MAB/YY-YY/0001`) creation directly from the **Monthly Import Report**, and added an optional Page 1 AD Bank Remittance Covering Sheet (RBI Purpose Code `S0101`/`S0102`/`S0103`, charges bearer `OUR`/`SHA`/`BEN`, zero reference to abolished Form A1).
+  - **Treasury UX & Remittance Documents**: Extracted `ProcessPaymentDialog` (beneficiary Missing SWIFT warning, currency-lock pills, 4 allocation strategies) and `PaymentDetailDrawer` (sandboxed remittance attachments including `FORM_145_146`), plus status/currency/date-preset filters and Payment Register Excel export (with optional Realized FX columns).
+  - **Realized Forex Gain/Loss & Oct 2026 FEMA Aging Monitor**: Added `ForexGainLossTab` comparing confirmed bank FX rates against latest `boe_calculations` booking rates, and `FEMAAgingTab` tracking unpaid import invoices against supplier contract due dates and AD bank extended due dates alongside open PO advances.
+  - **Tally Prime Payment Voucher Integration**: Added `tally_payment_logs` and `PreviewPaymentVoucher` / `ExportPaymentVoucherXML` / `PushPaymentVoucher` building balanced whole-INR Accounting-mode `Payment` vouchers (Supplier `Agst Ref`/`Advance`, Realized Forex Gain/Loss, Bank Charges, AD Bank ledger) gated by `tally.push`, `LivePushEnabled`, `TallyLockDate`, and idempotency locks.
+
+### Fixed
+- Loaded PO milestones in `ListPurchaseOrders` and auto-resolved blank `po_milestone_id`, preventing unrecorded PO advances, double-paid balances, and stuck `PARTIALLY_PAID` / `OVER_INVOICED` reconciliation states.
+- Updated `DeletePurchaseOrder` and Gmail Agent retry idempotency to ignore `CANCELLED` payments.
+- Updated `readonly_guard_dev.go` / `readonly_guard_test.go` for new Tally Payment RPC methods, `bootstrap_test.go` to v44, and `shipment_wizard/wizard_test.go` for draft balance reservation.
+
 ## [2.22.1] - 2026-12-27
 
 ### Fixed
