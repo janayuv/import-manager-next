@@ -19,11 +19,66 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 import * as models$0 from "../../models/models.js";
 
 /**
+ * ApproveApprovalBatch marks a Monthly Approval Batch as APPROVED (requires payment.approve).
+ */
+export function ApproveApprovalBatch(batchID: string): $CancellablePromise<models$0.ApprovalBatch> {
+    return $Call.ByID(1623640924, batchID).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * CancelApprovalBatch cancels a Monthly Approval Batch and its DRAFT vouchers (requires payment.approve).
+ */
+export function CancelApprovalBatch(batchID: string, reason: string): $CancellablePromise<models$0.ApprovalBatch> {
+    return $Call.ByID(3134745361, batchID, reason).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
+ * CancelPayment cancels a DRAFT or PROCESSED payment and releases allocated PO/invoice balances.
+ */
+export function CancelPayment(id: string, reason: string): $CancellablePromise<models$0.Payment> {
+    return $Call.ByID(1275218058, id, reason).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * CheckPOSameBankWarning checks if remitting via the selected AD bank differs from prior PO advances.
+ */
+export function CheckPOSameBankWarning(poIDs: string[], bankAccountID: string, bankName: string): $CancellablePromise<models$0.BankMismatchWarning[]> {
+    return $Call.ByID(3050521797, poIDs, bankAccountID, bankName).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * ConfirmPayment promotes a DRAFT payment to PROCESSED with mandatory UTR and actual bank FX rate.
+ */
+export function ConfirmPayment(input: models$0.ConfirmPaymentInput): $CancellablePromise<models$0.Payment> {
+    return $Call.ByID(3011877708, input).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * CreateApprovalBatch creates a consolidated Monthly Approval Batch with one DRAFT voucher per (Supplier, Currency).
+ */
+export function CreateApprovalBatch(input: models$0.CreateApprovalBatchInput): $CancellablePromise<models$0.ApprovalBatch> {
+    return $Call.ByID(4035205359, input).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
+/**
  * CreatePayment processes a new payment voucher, records allocations, and updates milestones.
+ * Creating a PROCESSED payment directly requires payment.approve; DRAFT requires data.write.
  */
 export function CreatePayment(input: models$0.PaymentInput): $CancellablePromise<models$0.Payment> {
     return $Call.ByID(829920368, input).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType1($result);
     });
 }
 
@@ -32,8 +87,22 @@ export function CreatePayment(input: models$0.PaymentInput): $CancellablePromise
  */
 export function CreatePurchaseOrder(input: models$0.PurchaseOrderInput): $CancellablePromise<models$0.PurchaseOrder> {
     return $Call.ByID(1782846963, input).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType4($result);
     });
+}
+
+/**
+ * DeleteCompanyBankAccount removes or deactivates a corporate AD bank account.
+ */
+export function DeleteCompanyBankAccount(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3751320145, id);
+}
+
+/**
+ * DeletePaymentAttachment deletes a payment attachment record and its underlying file.
+ */
+export function DeletePaymentAttachment(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3893753568, id);
 }
 
 /**
@@ -48,7 +117,7 @@ export function DeletePurchaseOrder(id: string): $CancellablePromise<void> {
  */
 export function GeneratePaymentAnnexure(paymentID: string, companyName: string): $CancellablePromise<models$0.PaymentAnnexure> {
     return $Call.ByID(1174802225, paymentID, companyName).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType5($result);
     });
 }
 
@@ -57,7 +126,34 @@ export function GeneratePaymentAnnexure(paymentID: string, companyName: string):
  */
 export function GetAdvanceReconciliation(supplierID: string): $CancellablePromise<models$0.AdvanceReconciliationSummary[]> {
     return $Call.ByID(2594320233, supplierID).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType7($result);
+    });
+}
+
+/**
+ * GetApprovalBatchAnnexure compiles the consolidated multi-supplier approval annexure for a batch.
+ */
+export function GetApprovalBatchAnnexure(batchID: string): $CancellablePromise<models$0.ApprovalBatchAnnexure> {
+    return $Call.ByID(2904667375, batchID).then(($result: any) => {
+        return $$createType8($result);
+    });
+}
+
+/**
+ * GetFEMAPaymentAgingMonitor returns unpaid import invoices tracked against contract/AD-bank due dates and open PO advances.
+ */
+export function GetFEMAPaymentAgingMonitor(): $CancellablePromise<models$0.FEMAAgingMonitorReport | null> {
+    return $Call.ByID(743378911).then(($result: any) => {
+        return $$createType10($result);
+    });
+}
+
+/**
+ * GetForexGainLossReport aggregates realized FX gain/loss across processed non-INR payment vouchers.
+ */
+export function GetForexGainLossReport(req: models$0.PaymentPageRequest): $CancellablePromise<models$0.ForexGainLossReport | null> {
+    return $Call.ByID(238020162, req).then(($result: any) => {
+        return $$createType12($result);
     });
 }
 
@@ -66,8 +162,8 @@ export function GetAdvanceReconciliation(supplierID: string): $CancellablePromis
  */
 export function GetMaterialTracking(supplierID: string, search: string): $CancellablePromise<[models$0.MaterialTrackingItem[], models$0.MaterialTrackingSummary]> {
     return $Call.ByID(3161391906, supplierID, search).then(($result: any) => {
-        $result[0] = $$createType6($result[0]);
-        $result[1] = $$createType7($result[1]);
+        $result[0] = $$createType14($result[0]);
+        $result[1] = $$createType15($result[1]);
         return $result;
     });
 }
@@ -77,7 +173,25 @@ export function GetMaterialTracking(supplierID: string, search: string): $Cancel
  */
 export function GetPayment(id: string): $CancellablePromise<models$0.Payment> {
     return $Call.ByID(2324690880, id).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType1($result);
+    });
+}
+
+/**
+ * GetPaymentForexAnalysis returns realized FX gain/loss analysis for a payment voucher against BOE booking rates.
+ */
+export function GetPaymentForexAnalysis(paymentID: string): $CancellablePromise<models$0.PaymentForexAnalysis | null> {
+    return $Call.ByID(1556979568, paymentID).then(($result: any) => {
+        return $$createType17($result);
+    });
+}
+
+/**
+ * GetPaymentSummary returns server-computed KPI counts and currency-grouped totals.
+ */
+export function GetPaymentSummary(req: models$0.PaymentPageRequest): $CancellablePromise<models$0.PaymentSummary> {
+    return $Call.ByID(2655693944, req).then(($result: any) => {
+        return $$createType18($result);
     });
 }
 
@@ -86,7 +200,7 @@ export function GetPayment(id: string): $CancellablePromise<models$0.Payment> {
  */
 export function GetPurchaseOrder(id: string): $CancellablePromise<models$0.PurchaseOrder> {
     return $Call.ByID(587120803, id).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType4($result);
     });
 }
 
@@ -98,11 +212,47 @@ export function LinkInvoiceToPO(invoiceID: string, poID: string): $CancellablePr
 }
 
 /**
+ * ListAllPaymentsForRegister returns all matching payment vouchers for Payment Register export.
+ */
+export function ListAllPaymentsForRegister(req: models$0.PaymentPageRequest): $CancellablePromise<models$0.Payment[]> {
+    return $Call.ByID(2815942668, req).then(($result: any) => {
+        return $$createType19($result);
+    });
+}
+
+/**
+ * ListApprovalBatches lists all Monthly Approval Batches.
+ */
+export function ListApprovalBatches(): $CancellablePromise<models$0.ApprovalBatch[]> {
+    return $Call.ByID(3690884807).then(($result: any) => {
+        return $$createType20($result);
+    });
+}
+
+/**
+ * ListCompanyBankAccounts returns configured corporate AD bank accounts.
+ */
+export function ListCompanyBankAccounts(includeInactive: boolean): $CancellablePromise<models$0.CompanyBankAccount[]> {
+    return $Call.ByID(87483527, includeInactive).then(($result: any) => {
+        return $$createType22($result);
+    });
+}
+
+/**
  * ListInvoicePaymentCandidates returns outstanding commercial invoices ready for fund distribution.
  */
 export function ListInvoicePaymentCandidates(supplierID: string): $CancellablePromise<models$0.InvoicePaymentCandidate[]> {
     return $Call.ByID(2616600659, supplierID).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType24($result);
+    });
+}
+
+/**
+ * ListPaymentAttachments returns all attachments for a payment voucher.
+ */
+export function ListPaymentAttachments(paymentID: string): $CancellablePromise<models$0.PaymentAttachment[]> {
+    return $Call.ByID(1287346058, paymentID).then(($result: any) => {
+        return $$createType26($result);
     });
 }
 
@@ -111,7 +261,7 @@ export function ListInvoicePaymentCandidates(supplierID: string): $CancellablePr
  */
 export function ListPayments(req: models$0.PaymentPageRequest): $CancellablePromise<models$0.PaymentPage> {
     return $Call.ByID(779617961, req).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType27($result);
     });
 }
 
@@ -120,8 +270,15 @@ export function ListPayments(req: models$0.PaymentPageRequest): $CancellableProm
  */
 export function ListPurchaseOrders(req: models$0.PurchaseOrderPageRequest): $CancellablePromise<models$0.PurchaseOrderPage> {
     return $Call.ByID(4206370064, req).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType28($result);
     });
+}
+
+/**
+ * ReadPaymentAttachmentBase64 reads a stored payment attachment safely from disk and returns base64 bytes.
+ */
+export function ReadPaymentAttachmentBase64(id: string): $CancellablePromise<string> {
+    return $Call.ByID(2050223406, id);
 }
 
 /**
@@ -132,22 +289,80 @@ export function RecordMaterialReceipt(input: models$0.MaterialReceiptInput): $Ca
 }
 
 /**
+ * SaveCompanyBankAccount creates or updates a corporate AD bank account.
+ */
+export function SaveCompanyBankAccount(input: models$0.CompanyBankAccountInput): $CancellablePromise<models$0.CompanyBankAccount> {
+    return $Call.ByID(2042771707, input).then(($result: any) => {
+        return $$createType21($result);
+    });
+}
+
+/**
+ * SavePaymentAttachmentBase64 decodes and saves a payment document into the sandboxed attachmentsDir/payments folder.
+ */
+export function SavePaymentAttachmentBase64(paymentID: string, docType: string, fileName: string, mimeType: string, base64Data: string): $CancellablePromise<models$0.PaymentAttachment> {
+    return $Call.ByID(3129147397, paymentID, docType, fileName, mimeType, base64Data).then(($result: any) => {
+        return $$createType25($result);
+    });
+}
+
+/**
+ * SetAttachmentsDir configures the sandboxed root directory for payment attachments.
+ */
+export function SetAttachmentsDir(dir: string): $CancellablePromise<void> {
+    return $Call.ByID(2121828375, dir);
+}
+
+/**
  * SetDB rebinds the service and its repositories to an active database handle.
  */
 export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
     return $Call.ByID(3914623132, db);
 }
 
+/**
+ * UpdatePayment updates a DRAFT payment or (with payment.approve) metadata on a PROCESSED payment.
+ */
+export function UpdatePayment(input: models$0.UpdatePaymentInput): $CancellablePromise<models$0.Payment> {
+    return $Call.ByID(2177210451, input).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * UpdateShipmentContractDueDate updates supplier contract due date and AD bank extended due date (Oct 2026 FEMA rules).
+ */
+export function UpdateShipmentContractDueDate($in: models$0.UpdateShipmentDueDateInput): $CancellablePromise<void> {
+    return $Call.ByID(1132651147, $in);
+}
+
 // Private type creation functions
-const $$createType0 = models$0.Payment.createFrom;
-const $$createType1 = models$0.PurchaseOrder.createFrom;
-const $$createType2 = models$0.PaymentAnnexure.createFrom;
-const $$createType3 = models$0.AdvanceReconciliationSummary.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = models$0.MaterialTrackingItem.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = models$0.MaterialTrackingSummary.createFrom;
-const $$createType8 = models$0.InvoicePaymentCandidate.createFrom;
-const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = models$0.PaymentPage.createFrom;
-const $$createType11 = models$0.PurchaseOrderPage.createFrom;
+const $$createType0 = models$0.ApprovalBatch.createFrom;
+const $$createType1 = models$0.Payment.createFrom;
+const $$createType2 = models$0.BankMismatchWarning.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = models$0.PurchaseOrder.createFrom;
+const $$createType5 = models$0.PaymentAnnexure.createFrom;
+const $$createType6 = models$0.AdvanceReconciliationSummary.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = models$0.ApprovalBatchAnnexure.createFrom;
+const $$createType9 = models$0.FEMAAgingMonitorReport.createFrom;
+const $$createType10 = $Create.Nullable($$createType9);
+const $$createType11 = models$0.ForexGainLossReport.createFrom;
+const $$createType12 = $Create.Nullable($$createType11);
+const $$createType13 = models$0.MaterialTrackingItem.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = models$0.MaterialTrackingSummary.createFrom;
+const $$createType16 = models$0.PaymentForexAnalysis.createFrom;
+const $$createType17 = $Create.Nullable($$createType16);
+const $$createType18 = models$0.PaymentSummary.createFrom;
+const $$createType19 = $Create.Array($$createType1);
+const $$createType20 = $Create.Array($$createType0);
+const $$createType21 = models$0.CompanyBankAccount.createFrom;
+const $$createType22 = $Create.Array($$createType21);
+const $$createType23 = models$0.InvoicePaymentCandidate.createFrom;
+const $$createType24 = $Create.Array($$createType23);
+const $$createType25 = models$0.PaymentAttachment.createFrom;
+const $$createType26 = $Create.Array($$createType25);
+const $$createType27 = models$0.PaymentPage.createFrom;
+const $$createType28 = models$0.PurchaseOrderPage.createFrom;

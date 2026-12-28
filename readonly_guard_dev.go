@@ -253,8 +253,10 @@ var readOnlyAllowedMethods = map[string]bool{
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListEligibleShipments":       true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListExpensePushLogs":         true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListMappingSuggestions":      true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListPaymentPushLogs":         true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ListPushLogs":                true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewExpenseVouchers":      true,
+	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewPaymentVoucher":       true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.PreviewShipmentVouchers":     true,
 	"github.com/janayuv/import-manager-next/backend/services/tally.ControlService.ScanTallyExpenseMatches":     true,
 

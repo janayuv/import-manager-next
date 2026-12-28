@@ -60,6 +60,15 @@ export function ExportExpenseVoucherXML(req: models$0.TallyExpensePushRequest): 
 }
 
 /**
+ * ExportPaymentVoucherXML generates and records an offline Tally Payment XML export.
+ */
+export function ExportPaymentVoucherXML(req: models$0.TallyPaymentPushRequest): $CancellablePromise<models$0.TallyXMLResult> {
+    return $Call.ByID(328354430, req).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
  * ExportVoucherXML builds and records an offline Tally XML export for a voucher.
  */
 export function ExportVoucherXML(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyXMLResult> {
@@ -157,11 +166,20 @@ export function ListMappingSuggestions(status: string): $CancellablePromise<mode
 }
 
 /**
+ * ListPaymentPushLogs returns Tally payment voucher push logs for a payment voucher (or recent logs if empty).
+ */
+export function ListPaymentPushLogs(paymentID: string): $CancellablePromise<models$0.TallyPaymentLog[]> {
+    return $Call.ByID(3758605268, paymentID).then(($result: any) => {
+        return $$createType19($result);
+    });
+}
+
+/**
  * ListPushLogs returns Tally voucher push logs optionally filtered by shipment ID.
  */
 export function ListPushLogs(shipmentID: string): $CancellablePromise<models$0.TallyVoucherLog[]> {
     return $Call.ByID(91661288, shipmentID).then(($result: any) => {
-        return $$createType19($result);
+        return $$createType21($result);
     });
 }
 
@@ -170,7 +188,7 @@ export function ListPushLogs(shipmentID: string): $CancellablePromise<models$0.T
  */
 export function MarkExpenseManualDone(req: models$0.TallyExpenseManualDoneRequest): $CancellablePromise<models$0.TallyExpenseManualDoneResult> {
     return $Call.ByID(930698684, req).then(($result: any) => {
-        return $$createType20($result);
+        return $$createType22($result);
     });
 }
 
@@ -179,7 +197,7 @@ export function MarkExpenseManualDone(req: models$0.TallyExpenseManualDoneReques
  */
 export function MarkManualEntryDone(req: models$0.TallyManualDoneRequest): $CancellablePromise<models$0.TallyManualDoneResult> {
     return $Call.ByID(2085230264, req).then(($result: any) => {
-        return $$createType21($result);
+        return $$createType23($result);
     });
 }
 
@@ -188,7 +206,16 @@ export function MarkManualEntryDone(req: models$0.TallyManualDoneRequest): $Canc
  */
 export function PreviewExpenseVouchers(expenseInvoiceID: string): $CancellablePromise<models$0.TallyExpensePreviews> {
     return $Call.ByID(1560437464, expenseInvoiceID).then(($result: any) => {
-        return $$createType22($result);
+        return $$createType24($result);
+    });
+}
+
+/**
+ * PreviewPaymentVoucher builds a balanced whole-INR Tally Payment voucher preview for an import payment.
+ */
+export function PreviewPaymentVoucher(paymentID: string): $CancellablePromise<models$0.TallyPaymentPreviewBundle> {
+    return $Call.ByID(188676617, paymentID).then(($result: any) => {
+        return $$createType25($result);
     });
 }
 
@@ -197,7 +224,7 @@ export function PreviewExpenseVouchers(expenseInvoiceID: string): $CancellablePr
  */
 export function PreviewShipmentVouchers(shipmentID: string): $CancellablePromise<models$0.TallyShipmentPreviews> {
     return $Call.ByID(1810682476, shipmentID).then(($result: any) => {
-        return $$createType23($result);
+        return $$createType26($result);
     });
 }
 
@@ -206,7 +233,7 @@ export function PreviewShipmentVouchers(shipmentID: string): $CancellablePromise
  */
 export function PushBothExpenseVouchers(billReq: models$0.TallyExpensePushRequest, chaReq: models$0.TallyExpensePushRequest): $CancellablePromise<models$0.TallyExpensePushBothResult> {
     return $Call.ByID(2150631179, billReq, chaReq).then(($result: any) => {
-        return $$createType24($result);
+        return $$createType27($result);
     });
 }
 
@@ -215,7 +242,7 @@ export function PushBothExpenseVouchers(billReq: models$0.TallyExpensePushReques
  */
 export function PushBothVouchers(invoiceReq: models$0.TallyPushRequest, boeReq: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyPushBothResult> {
     return $Call.ByID(2951398343, invoiceReq, boeReq).then(($result: any) => {
-        return $$createType25($result);
+        return $$createType28($result);
     });
 }
 
@@ -224,7 +251,16 @@ export function PushBothVouchers(invoiceReq: models$0.TallyPushRequest, boeReq: 
  */
 export function PushExpenseVoucher(req: models$0.TallyExpensePushRequest): $CancellablePromise<models$0.TallyPushResult> {
     return $Call.ByID(2516183629, req).then(($result: any) => {
-        return $$createType26($result);
+        return $$createType29($result);
+    });
+}
+
+/**
+ * PushPaymentVoucher performs a live Tally Prime Payment voucher push with idempotency lock protection.
+ */
+export function PushPaymentVoucher(req: models$0.TallyPaymentPushRequest): $CancellablePromise<models$0.TallyPushResult> {
+    return $Call.ByID(1568589663, req).then(($result: any) => {
+        return $$createType29($result);
     });
 }
 
@@ -233,7 +269,7 @@ export function PushExpenseVoucher(req: models$0.TallyExpensePushRequest): $Canc
  */
 export function PushVoucher(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallyPushResult> {
     return $Call.ByID(4076551123, req).then(($result: any) => {
-        return $$createType26($result);
+        return $$createType29($result);
     });
 }
 
@@ -263,7 +299,7 @@ export function ResetPushLock(logID: string, reason: string): $CancellablePromis
  */
 export function RunExpenseSafetyCheck(req: models$0.TallyExpensePushRequest): $CancellablePromise<models$0.TallySafetyReport> {
     return $Call.ByID(2932923346, req).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType30($result);
     });
 }
 
@@ -281,7 +317,7 @@ export function RunPrePushAudit(targetKind: string, targetID: string, entryKind:
  */
 export function RunSafetyCheck(req: models$0.TallyPushRequest): $CancellablePromise<models$0.TallySafetyReport> {
     return $Call.ByID(309936630, req).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType30($result);
     });
 }
 
@@ -317,7 +353,7 @@ export function SaveSettings($in: models$0.TallySettingsInput): $CancellableProm
  */
 export function ScanTallyExpenseMatches(expenseInvoiceIDs: string[]): $CancellablePromise<models$0.TallyExpenseScanMatch[]> {
     return $Call.ByID(2320319269, expenseInvoiceIDs).then(($result: any) => {
-        return $$createType29($result);
+        return $$createType32($result);
     });
 }
 
@@ -335,7 +371,7 @@ export function SuggestUnmappedMappings(mappingKind: string): $CancellablePromis
  */
 export function SyncFromTally(): $CancellablePromise<models$0.TallySyncResult> {
     return $Call.ByID(2640753946).then(($result: any) => {
-        return $$createType30($result);
+        return $$createType33($result);
     });
 }
 
@@ -344,7 +380,7 @@ export function SyncFromTally(): $CancellablePromise<models$0.TallySyncResult> {
  */
 export function TestConnection(serverURL: string, readTimeoutSec: number): $CancellablePromise<models$0.TallyConnectionResult> {
     return $Call.ByID(1062770451, serverURL, readTimeoutSec).then(($result: any) => {
-        return $$createType31($result);
+        return $$createType34($result);
     });
 }
 
@@ -367,7 +403,7 @@ export function UndoManualEntryDone(logID: string, reason: string): $Cancellable
  */
 export function VerifyExpensePushStatus(logID: string): $CancellablePromise<models$0.TallyVerifyResult> {
     return $Call.ByID(1165691740, logID).then(($result: any) => {
-        return $$createType32($result);
+        return $$createType35($result);
     });
 }
 
@@ -376,7 +412,7 @@ export function VerifyExpensePushStatus(logID: string): $CancellablePromise<mode
  */
 export function VerifyPushStatus(logID: string): $CancellablePromise<models$0.TallyVerifyResult> {
     return $Call.ByID(718970644, logID).then(($result: any) => {
-        return $$createType32($result);
+        return $$createType35($result);
     });
 }
 
@@ -399,18 +435,21 @@ const $$createType14 = models$0.TallyExpenseLog.createFrom;
 const $$createType15 = $Create.Array($$createType14);
 const $$createType16 = models$0.TallyAIMappingSuggestion.createFrom;
 const $$createType17 = $Create.Array($$createType16);
-const $$createType18 = models$0.TallyVoucherLog.createFrom;
+const $$createType18 = models$0.TallyPaymentLog.createFrom;
 const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = models$0.TallyExpenseManualDoneResult.createFrom;
-const $$createType21 = models$0.TallyManualDoneResult.createFrom;
-const $$createType22 = models$0.TallyExpensePreviews.createFrom;
-const $$createType23 = models$0.TallyShipmentPreviews.createFrom;
-const $$createType24 = models$0.TallyExpensePushBothResult.createFrom;
-const $$createType25 = models$0.TallyPushBothResult.createFrom;
-const $$createType26 = models$0.TallyPushResult.createFrom;
-const $$createType27 = models$0.TallySafetyReport.createFrom;
-const $$createType28 = models$0.TallyExpenseScanMatch.createFrom;
-const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = models$0.TallySyncResult.createFrom;
-const $$createType31 = models$0.TallyConnectionResult.createFrom;
-const $$createType32 = models$0.TallyVerifyResult.createFrom;
+const $$createType20 = models$0.TallyVoucherLog.createFrom;
+const $$createType21 = $Create.Array($$createType20);
+const $$createType22 = models$0.TallyExpenseManualDoneResult.createFrom;
+const $$createType23 = models$0.TallyManualDoneResult.createFrom;
+const $$createType24 = models$0.TallyExpensePreviews.createFrom;
+const $$createType25 = models$0.TallyPaymentPreviewBundle.createFrom;
+const $$createType26 = models$0.TallyShipmentPreviews.createFrom;
+const $$createType27 = models$0.TallyExpensePushBothResult.createFrom;
+const $$createType28 = models$0.TallyPushBothResult.createFrom;
+const $$createType29 = models$0.TallyPushResult.createFrom;
+const $$createType30 = models$0.TallySafetyReport.createFrom;
+const $$createType31 = models$0.TallyExpenseScanMatch.createFrom;
+const $$createType32 = $Create.Array($$createType31);
+const $$createType33 = models$0.TallySyncResult.createFrom;
+const $$createType34 = models$0.TallyConnectionResult.createFrom;
+const $$createType35 = models$0.TallyVerifyResult.createFrom;

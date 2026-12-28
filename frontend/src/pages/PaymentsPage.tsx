@@ -1,17 +1,20 @@
 import * as React from 'react';
 import {
   Banknote,
-  CreditCard,
+  CheckCircle2,
   DollarSign,
   Download,
   FileCheck2,
   FileSpreadsheet,
   FileText,
+  Landmark,
+  Layers,
   Plus,
+  Printer,
   RefreshCw,
   Search,
-  Sparkles,
-  Wallet,
+  Trash2,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -43,299 +46,411 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { FEMAAgingTab } from '@/components/payments/FEMAAgingTab';
+import { ForexGainLossTab } from '@/components/payments/ForexGainLossTab';
+import { PaymentDetailDrawer } from '@/components/payments/PaymentDetailDrawer';
+import { ProcessPaymentDialog } from '@/components/payments/ProcessPaymentDialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { useModuleSettings } from '@/contexts/ThemeContext';
 import { useDebounce } from '@/hooks/useDebounce';
-import { formatCurrencyAmount } from '@/lib/format';
-import { exportPaymentAnnexureExcel, exportPaymentAnnexurePdf } from '@/lib/payment-annexure-export';
+import { formatCurrencyAmount, formatINR } from '@/lib/format';
+import {
+  exportApprovalBatchExcel,
+  exportApprovalBatchPdf,
+  exportPaymentAnnexureExcel,
+  exportPaymentAnnexurePdf,
+  exportPaymentRegisterExcel,
+  type RegisterForexEntry,
+} from '@/lib/payment-annexure-export';
+import { cbicRatesService } from '@/services/cbic-rates-service';
 import { supplierService, type Supplier } from '@/services/master-service';
 import {
   paymentPOService,
-  type InvoicePaymentCandidate,
+  type ApprovalBatch,
+  type ApprovalBatchAnnexure,
+  type CompanyBankAccount,
   type Payment,
-  type PaymentAllocationInput,
   type PaymentAnnexure,
-  type PaymentInput,
-  type PurchaseOrder,
+  type PaymentSummary,
 } from '@/services/payment-po-service';
 
 export function PaymentsPage() {
   const { hasPermission } = useAuth();
+  const { currentCompany } = useCompany();
   const canWrite = hasPermission('data.write');
+  const canApprove = hasPermission('payment.approve');
+  const canDelete = hasPermission('data.delete');
+  const canTallyPush = hasPermission('tally.push');
 
   const [payments, setPayments] = React.useState<Payment[]>([]);
+  const [summary, setSummary] = React.useState<PaymentSummary | null>(null);
+  const [bankAccounts, setBankAccounts] = React.useState<CompanyBankAccount[]>([]);
+  const [batches, setBatches] = React.useState<ApprovalBatch[]>([]);
+  const [pageView, setPageView] = React.useState<'vouchers' | 'batches' | 'fema' | 'forex'>('vouchers');
+  const [batchFilterId, setBatchFilterId] = React.useState('');
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const debouncedSearch = useDebounce(search, 250);
   const [supplierFilter, setSupplierFilter] = React.useState('all');
   const [typeFilter, setTypeFilter] = React.useState('all');
+  const [statusFilter, setStatusFilter] = React.useState('all');
+  const [currencyFilter, setCurrencyFilter] = React.useState('all');
+  const [startDate, setStartDate] = React.useState('');
+  const [endDate, setEndDate] = React.useState('');
+  const [exportingRegister, setExportingRegister] = React.useState(false);
   const { itemsPerPage: pageSize } = useModuleSettings('payments');
   const [page, setPage] = React.useState(1);
   const [totalCount, setTotalCount] = React.useState(0);
 
   React.useEffect(() => {
     setPage(1);
-  }, [pageSize, debouncedSearch, supplierFilter, typeFilter]);
+  }, [pageSize, debouncedSearch, supplierFilter, typeFilter, statusFilter, currencyFilter, startDate, endDate]);
 
-  // Modals
+  // Modals & Drawers
   const [createModalOpen, setCreateModalOpen] = React.useState(false);
+  const [detailDrawerOpen, setDetailDrawerOpen] = React.useState(false);
+  const [detailPaymentId, setDetailPaymentId] = React.useState<string | null>(null);
   const [annexureModalOpen, setAnnexureModalOpen] = React.useState(false);
   const [currentAnnexure, setCurrentAnnexure] = React.useState<PaymentAnnexure | null>(null);
-  const [submitting, setSubmitting] = React.useState(false);
+  const [includeInrInAnnexure, setIncludeInrInAnnexure] = React.useState(true);
+  const [sigPreparedBy, setSigPreparedBy] = React.useState(() => localStorage.getItem('annx_sig_prepared') || '');
+  const [sigCheckedBy, setSigCheckedBy] = React.useState(() => localStorage.getItem('annx_sig_checked') || 'Finance Manager');
+  const [sigApprovedBy, setSigApprovedBy] = React.useState(() => localStorage.getItem('annx_sig_approved') || 'Authorized Signatory');
+  const [batchAnnexureModalOpen, setBatchAnnexureModalOpen] = React.useState(false);
+  const [currentBatchAnnexure, setCurrentBatchAnnexure] = React.useState<ApprovalBatchAnnexure | null>(null);
+  const [cancelBatchTarget, setCancelBatchTarget] = React.useState<ApprovalBatch | null>(null);
+  const [cancelBatchReason, setCancelBatchReason] = React.useState('');
+  const [cancellingBatch, setCancellingBatch] = React.useState(false);
 
-  // Active creation workflow tab: 'multi_invoice' | 'single_invoice' | 'po_advance'
-  const [paymentWorkflow, setPaymentWorkflow] = React.useState<'multi_invoice' | 'single_invoice' | 'po_advance'>('multi_invoice');
+  // Confirm Draft Modal
+  const [confirmModalOpen, setConfirmModalOpen] = React.useState(false);
+  const [confirmTarget, setConfirmTarget] = React.useState<Payment | null>(null);
+  const [confirmUTR, setConfirmUTR] = React.useState('');
+  const [confirmRate, setConfirmRate] = React.useState<string>('');
+  const [confirmValueDate, setConfirmValueDate] = React.useState('');
+  const [confirmBankAccountId, setConfirmBankAccountId] = React.useState('');
+  const [confirmCbicHint, setConfirmCbicHint] = React.useState<number | null>(null);
+  const [confirming, setConfirming] = React.useState(false);
 
-  // Common payment header fields
-  const [paymentDate, setPaymentDate] = React.useState(new Date().toISOString().slice(0, 10));
-  const [selectedSupplierId, setSelectedSupplierId] = React.useState('');
-  const [paymentMode, setPaymentMode] = React.useState('WIRE_TRANSFER');
-  const [currency, setCurrency] = React.useState('USD');
-  const [bankName] = React.useState('State Bank of India');
-  const [bankAccountNo] = React.useState('30018899221');
-  const [referenceNumber, setReferenceNumber] = React.useState('');
-  const [paymentNotes, setPaymentNotes] = React.useState('');
+  // Cancel Modal
+  const [cancelModalOpen, setCancelModalOpen] = React.useState(false);
+  const [cancelTarget, setCancelTarget] = React.useState<Payment | null>(null);
+  const [cancelReason, setCancelReason] = React.useState('');
+  const [cancelling, setCancelling] = React.useState(false);
 
-  // Workflow 1: Multi-Invoice Fund Availability state
-  const [availableFunds, setAvailableFunds] = React.useState<number>(50000);
-  const [candidateInvoices, setCandidateInvoices] = React.useState<InvoicePaymentCandidate[]>([]);
-  const [invoiceAllocations, setInvoiceAllocations] = React.useState<Record<string, number>>({});
-  const [selectedInvoices, setSelectedInvoices] = React.useState<Record<string, boolean>>({});
+  // AD Bank Accounts Manager Modal
+  const [banksModalOpen, setBanksModalOpen] = React.useState(false);
+  const [editingBankId, setEditingBankId] = React.useState('');
+  const [bankFormName, setBankFormName] = React.useState('');
+  const [bankFormAcct, setBankFormAcct] = React.useState('');
+  const [bankFormBranch, setBankFormBranch] = React.useState('');
+  const [bankFormIFSC, setBankFormIFSC] = React.useState('');
+  const [bankFormSWIFT, setBankFormSWIFT] = React.useState('');
+  const [bankFormADCode, setBankFormADCode] = React.useState('');
+  const [bankFormTallyLedger, setBankFormTallyLedger] = React.useState('');
+  const [bankFormCurrencies, setBankFormCurrencies] = React.useState('USD,EUR,KRW,INR');
+  const [bankFormDefault, setBankFormDefault] = React.useState(false);
+  const [savingBank, setSavingBank] = React.useState(false);
 
-  // Workflow 2: Single Invoice state
-  const [singleInvoiceId, setSingleInvoiceId] = React.useState('');
-  const [singleGross, setSingleGross] = React.useState<number>(0);
-  const [singleAdvAdj, setSingleAdvAdj] = React.useState<number>(0);
-  const [singleDeduct, setSingleDeduct] = React.useState<number>(0);
+  const [annxIncludeCoveringLetter, setAnnxIncludeCoveringLetter] = React.useState(false);
+  const [annxPurposeCode, setAnnxPurposeCode] = React.useState('S0102');
+  const [annxChargesBearer, setAnnxChargesBearer] = React.useState('OUR');
 
-  // Workflow 3: PO Advance state
-  const [supplierPOs, setSupplierPOs] = React.useState<PurchaseOrder[]>([]);
-  const [selectedPOId, setSelectedPOId] = React.useState('');
-  const [selectedMilestoneId, setSelectedMilestoneId] = React.useState('');
-  const [advanceAmount, setAdvanceAmount] = React.useState<number>(0);
+  const buildFilterRequest = React.useCallback(
+    () => ({
+      search: debouncedSearch.trim(),
+      supplierId: supplierFilter === 'all' ? '' : supplierFilter,
+      paymentType: typeFilter === 'all' ? '' : typeFilter,
+      status: statusFilter === 'all' ? '' : statusFilter,
+      currency: currencyFilter === 'all' ? '' : currencyFilter,
+      startDate,
+      endDate,
+      page,
+      pageSize,
+    }),
+    [debouncedSearch, supplierFilter, typeFilter, statusFilter, currencyFilter, startDate, endDate, page, pageSize],
+  );
 
   const loadPayments = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await paymentPOService.listPayments({
-        search: debouncedSearch.trim(),
-        supplierId: supplierFilter === 'all' ? '' : supplierFilter,
-        paymentType: typeFilter === 'all' ? '' : typeFilter,
-        page,
-        pageSize,
-      });
+      const req = buildFilterRequest();
+      const [res, sumRes] = await Promise.all([
+        paymentPOService.listPayments(req),
+        typeof paymentPOService.getPaymentSummary === 'function'
+          ? paymentPOService.getPaymentSummary(req).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setPayments(res.items || []);
       setTotalCount(res.totalCount || 0);
+      setSummary(sumRes);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, supplierFilter, typeFilter, page, pageSize]);
+  }, [buildFilterRequest]);
+
+  const loadBankAccounts = React.useCallback(async () => {
+    if (typeof paymentPOService.listCompanyBankAccounts !== 'function') return;
+    try {
+      const accts = await paymentPOService.listCompanyBankAccounts(false);
+      setBankAccounts(accts || []);
+    } catch {
+      setBankAccounts([]);
+    }
+  }, []);
+
+  const loadBatches = React.useCallback(async () => {
+    if (typeof paymentPOService.listApprovalBatches !== 'function') return;
+    try {
+      const rows = await paymentPOService.listApprovalBatches();
+      setBatches(rows || []);
+    } catch {
+      setBatches([]);
+    }
+  }, []);
 
   React.useEffect(() => {
     loadPayments();
   }, [loadPayments]);
 
   React.useEffect(() => {
+    loadBankAccounts();
+    loadBatches();
     supplierService.list({ page: 1, pageSize: 200, search: '', status: '', sortBy: '', sortDir: '' }).then((res) => {
       setSuppliers(res.items || []);
     }).catch(() => {});
-  }, []);
+  }, [loadBankAccounts, loadBatches]);
 
-  // When selected supplier changes in payment modal, load candidates & POs
-  React.useEffect(() => {
-    if (!selectedSupplierId) {
-      setCandidateInvoices([]);
-      setSupplierPOs([]);
+  const applyDatePreset = (preset: 'this_month' | 'last_month' | 'this_fy' | 'clear') => {
+    const now = new Date();
+    if (preset === 'clear') {
+      setStartDate('');
+      setEndDate('');
       return;
     }
-
-    // Load unpaid invoices for this supplier
-    paymentPOService.listInvoiceCandidates(selectedSupplierId).then((candidates) => {
-      setCandidateInvoices(candidates || []);
-      // Reset allocations
-      setInvoiceAllocations({});
-      setSelectedInvoices({});
-      if (candidates && candidates.length > 0 && candidates[0]?.currency) {
-        setCurrency(candidates[0].currency);
-      }
-    }).catch(() => {});
-
-    // Load POs for this supplier with advance balance
-    paymentPOService.listPurchaseOrders({ supplierId: selectedSupplierId, page: 1, pageSize: 100 }).then((res) => {
-      setSupplierPOs(res.items || []);
-    }).catch(() => {});
-  }, [selectedSupplierId]);
-
-  const handleOpenCreateModal = () => {
-    setSelectedSupplierId(suppliers[0]?.id || '');
-    setPaymentDate(new Date().toISOString().slice(0, 10));
-    setPaymentMode('WIRE_TRANSFER');
-    setReferenceNumber(`UTR-${Date.now().toString().slice(-8)}`);
-    setPaymentNotes('');
-    setAvailableFunds(50000);
-    setCreateModalOpen(true);
-  };
-
-  // Auto-allocate available funds across invoices by due date (FIFO)
-  const handleAutoAllocate = () => {
-    let budget = Number(availableFunds) || 0;
-    const newAlloc: Record<string, number> = {};
-    const newSel: Record<string, boolean> = {};
-
-    // Invoices are already sorted chronologically (oldest / overdue first)
-    for (const inv of candidateInvoices) {
-      if (budget <= 0) break;
-      const need = inv.pendingBalance;
-      const allocate = Math.min(budget, need);
-      if (allocate > 0) {
-        newAlloc[inv.invoiceId] = Math.round(allocate * 100) / 100;
-        newSel[inv.invoiceId] = true;
-        budget -= allocate;
-      }
-    }
-
-    setInvoiceAllocations(newAlloc);
-    setSelectedInvoices(newSel);
-    toast.success(`Allocated ${(availableFunds - budget).toFixed(2)} across selected invoices as per terms`);
-  };
-
-  const totalAllocatedBatch = React.useMemo(() => {
-    return Object.entries(invoiceAllocations).reduce((acc, [invId, amount]) => {
-      return selectedInvoices[invId] ? acc + (Number(amount) || 0) : acc;
-    }, 0);
-  }, [invoiceAllocations, selectedInvoices]);
-
-  const remainingBudget = (Number(availableFunds) || 0) - totalAllocatedBatch;
-
-  // Handle PO selection for Advance payment
-  const handleSelectPO = (poId: string) => {
-    setSelectedPOId(poId);
-    const po = supplierPOs.find((p) => p.id === poId);
-    if (!po) return;
-    setCurrency(po.currency || 'USD');
-
-    // Default to the first unpaid advance milestone
-    const pendingMs = po.milestones?.find((m) => m.stageType === 'ADVANCE' && m.status !== 'PAID') || po.milestones?.[0];
-    if (pendingMs) {
-      setSelectedMilestoneId(pendingMs.id);
-      setAdvanceAmount(pendingMs.balanceAmount || pendingMs.amount);
-    } else {
-      setSelectedMilestoneId('');
-      setAdvanceAmount(po.advanceBalance || 0);
-    }
-  };
-
-  const handleSubmitPayment = async () => {
-    if (!selectedSupplierId) {
-      toast.error('Please select a supplier');
+    if (preset === 'this_month') {
+      const s = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
+      const e = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0));
+      setStartDate(s.toISOString().slice(0, 10));
+      setEndDate(e.toISOString().slice(0, 10));
       return;
     }
+    if (preset === 'last_month') {
+      const s = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1));
+      const e = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 0));
+      setStartDate(s.toISOString().slice(0, 10));
+      setEndDate(e.toISOString().slice(0, 10));
+      return;
+    }
+    const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    setStartDate(`${fyStartYear}-04-01`);
+    setEndDate(`${fyStartYear + 1}-03-31`);
+  };
 
-    setSubmitting(true);
+  const handleExportRegister = async () => {
+    setExportingRegister(true);
     try {
-      let allocations: PaymentAllocationInput[] = [];
-      let totalAmount = 0;
-      let payType = 'MULTI_INVOICE_BATCH';
-
-      if (paymentWorkflow === 'multi_invoice') {
-        payType = 'MULTI_INVOICE_BATCH';
-        for (const inv of candidateInvoices) {
-          const allocAmt = invoiceAllocations[inv.invoiceId];
-          if (selectedInvoices[inv.invoiceId] && allocAmt && allocAmt > 0) {
-            allocations.push({
-              invoiceId: inv.invoiceId,
-              shipmentId: inv.shipmentId,
-              grossAmount: allocAmt,
-              advanceAdjusted: 0,
-              deductions: 0,
-              notes: `Batch payment as per ${inv.paymentTerm}`,
-            });
-            totalAmount += allocAmt;
-          }
+      const req = buildFilterRequest();
+      const [rows, fxReport] = await Promise.all([
+        typeof paymentPOService.listAllPaymentsForRegister === 'function'
+          ? paymentPOService.listAllPaymentsForRegister(req)
+          : Promise.resolve(payments),
+        typeof paymentPOService.getForexGainLossReport === 'function'
+          ? paymentPOService.getForexGainLossReport(req).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const forexMap: Record<string, RegisterForexEntry> = {};
+      if (fxReport?.vouchers) {
+        for (const v of fxReport.vouchers) {
+          forexMap[v.paymentId] = {
+            bookedInr: v.totalBookedInr,
+            realizedForexDiff: v.netForexDiff,
+            missingBoeRateCount: v.missingBoeRateCount,
+          };
         }
-        if (allocations.length === 0) {
-          toast.error('Please select at least one invoice and allocate funds');
-          setSubmitting(false);
-          return;
-        }
-      } else if (paymentWorkflow === 'single_invoice') {
-        payType = 'SINGLE_INVOICE';
-        const inv = candidateInvoices.find((x) => x.invoiceId === singleInvoiceId);
-        if (!inv) {
-          toast.error('Please select an invoice');
-          setSubmitting(false);
-          return;
-        }
-        const netAmt = Math.max(0, singleGross - singleAdvAdj - singleDeduct);
-        allocations.push({
-          invoiceId: inv.invoiceId,
-          shipmentId: inv.shipmentId,
-          grossAmount: singleGross,
-          advanceAdjusted: singleAdvAdj,
-          deductions: singleDeduct,
-          notes: `Single invoice payment`,
-        });
-        totalAmount = netAmt;
-      } else if (paymentWorkflow === 'po_advance') {
-        payType = 'PO_ADVANCE';
-        if (!selectedPOId) {
-          toast.error('Please select a purchase order');
-          setSubmitting(false);
-          return;
-        }
-        if (advanceAmount <= 0) {
-          toast.error('Advance amount must be greater than zero');
-          setSubmitting(false);
-          return;
-        }
-        allocations.push({
-          poId: selectedPOId,
-          poMilestoneId: selectedMilestoneId,
-          grossAmount: advanceAmount,
-          advanceAdjusted: 0,
-          deductions: 0,
-          notes: `Advance payment for PO`,
-        });
-        totalAmount = advanceAmount;
       }
+      const label = [
+        statusFilter !== 'all' ? statusFilter : 'All Statuses',
+        currencyFilter !== 'all' ? currencyFilter : 'All Currencies',
+        startDate || endDate ? `${startDate || '...'} to ${endDate || '...'}` : 'All Dates',
+      ].join(' | ');
+      await exportPaymentRegisterExcel(rows, label, Object.keys(forexMap).length > 0 ? forexMap : undefined);
+      toast.success(`Exported ${rows.length} voucher(s) to Payment Register`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportingRegister(false);
+    }
+  };
 
-      const payload: PaymentInput = {
-        paymentDate,
-        supplierId: selectedSupplierId,
-        paymentType: payType,
-        paymentMode,
-        currency,
-        exchangeRate: 1.0,
-        totalAmount,
-        bankName,
-        bankAccountNo,
-        referenceNumber,
-        notes: paymentNotes,
-        allocations,
-      };
+  const handleOpenConfirmModal = (pay: Payment) => {
+    setConfirmTarget(pay);
+    setConfirmUTR(pay.referenceNumber || '');
+    setConfirmRate(pay.currency === 'INR' ? '1' : pay.exchangeRate && pay.exchangeRate !== 1 ? String(pay.exchangeRate) : '');
+    setConfirmValueDate(pay.valueDate || pay.paymentDate || new Date().toISOString().slice(0, 10));
+    setConfirmBankAccountId(pay.bankAccountId || '');
+    setConfirmCbicHint(null);
+    if (pay.currency && pay.currency !== 'INR') {
+      cbicRatesService
+        .getEffectiveRate(pay.currency, pay.paymentDate)
+        .then((res) => setConfirmCbicHint(res?.exchangeRate && res.exchangeRate > 0 ? res.exchangeRate : null))
+        .catch(() => setConfirmCbicHint(null));
+    }
+    setConfirmModalOpen(true);
+  };
 
-      const created = await paymentPOService.createPayment(payload);
-      toast.success(`Payment voucher ${created.voucherNumber} created successfully`);
-      setCreateModalOpen(false);
+  const handleConfirmSubmit = async () => {
+    if (!confirmTarget) return;
+    const rate = confirmTarget.currency === 'INR' ? 1.0 : Number(confirmRate) || 0;
+    setConfirming(true);
+    try {
+      const updated = await paymentPOService.confirmPayment({
+        paymentId: confirmTarget.id,
+        referenceNumber: confirmUTR.trim(),
+        exchangeRate: rate,
+        valueDate: confirmValueDate,
+        bankAccountId: confirmBankAccountId,
+      });
+      toast.success(`Payment ${updated.voucherNumber} confirmed`);
+      setConfirmModalOpen(false);
+      setConfirmTarget(null);
       loadPayments();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setSubmitting(false);
+      setConfirming(false);
+    }
+  };
+
+  const handleOpenCancelModal = (pay: Payment) => {
+    setCancelTarget(pay);
+    setCancelReason('');
+    setCancelModalOpen(true);
+  };
+
+  const handleCancelSubmit = async () => {
+    if (!cancelTarget) return;
+    setCancelling(true);
+    try {
+      const res = await paymentPOService.cancelPayment(cancelTarget.id, cancelReason.trim());
+      toast.success(`Payment ${res.voucherNumber} cancelled`);
+      setCancelModalOpen(false);
+      setCancelTarget(null);
+      loadPayments();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const resetBankForm = () => {
+    setEditingBankId('');
+    setBankFormName('');
+    setBankFormAcct('');
+    setBankFormBranch('');
+    setBankFormIFSC('');
+    setBankFormSWIFT('');
+    setBankFormADCode('');
+    setBankFormTallyLedger('');
+    setBankFormCurrencies('USD,EUR,KRW,INR');
+    setBankFormDefault(bankAccounts.length === 0);
+  };
+
+  const handleSaveBankAccount = async () => {
+    setSavingBank(true);
+    try {
+      await paymentPOService.saveCompanyBankAccount({
+        id: editingBankId || undefined,
+        bankName: bankFormName,
+        accountNumber: bankFormAcct,
+        branchName: bankFormBranch,
+        ifscCode: bankFormIFSC,
+        swiftCode: bankFormSWIFT,
+        adCode: bankFormADCode,
+        tallyLedgerName: bankFormTallyLedger,
+        supportedCurrencies: bankFormCurrencies,
+        isDefault: bankFormDefault,
+      });
+      toast.success('AD bank account saved');
+      resetBankForm();
+      loadBankAccounts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingBank(false);
+    }
+  };
+
+  const handleDeleteBankAccount = async (id: string) => {
+    try {
+      await paymentPOService.deleteCompanyBankAccount(id);
+      toast.success('AD bank account removed');
+      loadBankAccounts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleOpenAnnexure = async (paymentId: string) => {
     try {
-      const annx = await paymentPOService.generatePaymentAnnexure(paymentId, 'Acme Global Imports Ltd.');
+      const annx = await paymentPOService.generatePaymentAnnexure(paymentId, currentCompany?.name || '');
       setCurrentAnnexure(annx);
+      if (annx.preparedBy && !sigPreparedBy) setSigPreparedBy(annx.preparedBy);
       setAnnexureModalOpen(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleOpenBatchAnnexure = async (batchId: string) => {
+    try {
+      const annx = await paymentPOService.getApprovalBatchAnnexure(batchId);
+      setCurrentBatchAnnexure(annx);
+      setBatchAnnexureModalOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleApproveBatch = async (batchId: string) => {
+    try {
+      const res = await paymentPOService.approveApprovalBatch(batchId);
+      toast.success(`Batch ${res.batchNumber} approved`);
+      loadBatches();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelBatchSubmit = async () => {
+    if (!cancelBatchTarget) return;
+    setCancellingBatch(true);
+    try {
+      const res = await paymentPOService.cancelApprovalBatch(cancelBatchTarget.id, cancelBatchReason.trim());
+      toast.success(`Batch ${res.batchNumber} cancelled`);
+      setCancelBatchTarget(null);
+      setCancelBatchReason('');
+      loadBatches();
+      loadPayments();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancellingBatch(false);
+    }
+  };
+
+  const persistSignatories = (prep: string, chk: string, app: string) => {
+    setSigPreparedBy(prep);
+    setSigCheckedBy(chk);
+    setSigApprovedBy(app);
+    localStorage.setItem('annx_sig_prepared', prep);
+    localStorage.setItem('annx_sig_checked', chk);
+    localStorage.setItem('annx_sig_approved', app);
   };
 
   return (
@@ -348,12 +463,18 @@ export function PaymentsPage() {
             Execute batch multi-invoice payments based on fund availability, pay individual invoices, disburse PO advances, and create audit-ready payment annexures.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => { resetBankForm(); setBanksModalOpen(true); }}>
+            <Landmark className="mr-2 h-4 w-4" /> AD Banks ({bankAccounts.length})
+          </Button>
+          <Button variant="outline" size="sm" disabled={exportingRegister} onClick={() => void handleExportRegister()}>
+            <FileSpreadsheet className="mr-2 h-4 w-4 text-emerald-600" /> {exportingRegister ? 'Exporting...' : 'Export Register'}
+          </Button>
           <Button variant="outline" size="sm" onClick={loadPayments}>
             <RefreshCw className="mr-2 h-4 w-4" /> Refresh
           </Button>
           {canWrite && (
-            <Button size="sm" onClick={handleOpenCreateModal}>
+            <Button size="sm" onClick={() => setCreateModalOpen(true)}>
               <Plus className="mr-2 h-4 w-4" /> Process Payment
             </Button>
           )}
@@ -368,58 +489,101 @@ export function PaymentsPage() {
             <ReceiptIcon className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{totalCount}</div>
-            <p className="text-xs text-muted-foreground">Processed payment vouchers</p>
+            <div className="text-2xl font-bold">{summary ? summary.totalVouchers : totalCount}</div>
+            <p className="text-xs text-muted-foreground">
+              {summary
+                ? `${summary.processedCount} Processed · ${summary.draftCount} Draft · ${summary.cancelledCount} Cancelled`
+                : 'Processed & draft vouchers'}
+            </p>
           </CardContent>
         </Card>
 
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">PO Advances Paid</CardTitle>
+            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">By Workflow</CardTitle>
             <Banknote className="h-4 w-4 text-blue-600" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-blue-600">
-              {payments.filter((p) => p.paymentType === 'PO_ADVANCE').length}
+              {summary ? summary.poAdvanceCount : payments.filter((p) => p.paymentType === 'PO_ADVANCE').length}
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">PO Adv</span>
             </div>
-            <p className="text-xs text-muted-foreground">Staged advance disbursements</p>
+            <p className="text-xs text-muted-foreground">
+              {summary
+                ? `Batch: ${summary.multiBatchCount} · Single: ${summary.singleInvoiceCount} · Adj: ${summary.advanceAdjCount}`
+                : 'Active payment allocations'}
+            </p>
           </CardContent>
         </Card>
 
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">Multi-Invoice Batches</CardTitle>
+            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">Disbursed by Currency</CardTitle>
             <FileSpreadsheet className="h-4 w-4 text-purple-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-purple-600">
-              {payments.filter((p) => p.paymentType === 'MULTI_INVOICE_BATCH').length}
-            </div>
-            <p className="text-xs text-muted-foreground">Fund availability allocations</p>
+            {summary && summary.byCurrency && summary.byCurrency.length > 0 ? (
+              <div className="space-y-0.5">
+                {summary.byCurrency.map((ct) => (
+                  <div key={ct.currency} className="flex items-center justify-between text-xs font-semibold">
+                    <span className="text-muted-foreground">{ct.currency} ({ct.count})</span>
+                    <span className="text-purple-700">{formatCurrencyAmount(ct.totalAmount, ct.currency)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-sm font-medium text-muted-foreground">No active disbursements</div>
+            )}
           </CardContent>
         </Card>
 
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">Total Disbursed</CardTitle>
+            <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">INR Equivalent (Rated)</CardTitle>
             <DollarSign className="h-4 w-4 text-emerald-600" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-emerald-600">
-              {payments
-                .reduce((acc, p) => acc + (p.totalAmount || 0), 0)
-                .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {summary ? formatINR(summary.totalInrEquivalent) : '—'}
             </div>
-            <p className="text-xs text-muted-foreground">Total remittance across currencies</p>
+            <p className="text-xs text-muted-foreground">
+              {summary && summary.unratedNonInrCount > 0
+                ? `${summary.unratedNonInrCount} non-INR voucher(s) awaiting bank FX rate`
+                : 'Confirmed bank FX rate totals'}
+            </p>
           </CardContent>
         </Card>
       </div>
 
+      {/* View Switcher: Vouchers, Batches, FEMA Aging, Forex Gain/Loss */}
+      <Tabs value={pageView} onValueChange={(v) => setPageView(v as 'vouchers' | 'batches' | 'fema' | 'forex')} className="w-full">
+        <TabsList>
+          <TabsTrigger value="vouchers" className="text-xs gap-1.5">
+            <FileText className="h-3.5 w-3.5" /> Payment Vouchers ({totalCount})
+          </TabsTrigger>
+          <TabsTrigger value="batches" className="text-xs gap-1.5">
+            <Layers className="h-3.5 w-3.5" /> Monthly Approval Batches ({batches.length})
+          </TabsTrigger>
+          <TabsTrigger value="fema" className="text-xs gap-1.5">
+            FEMA / Due-Date Aging
+          </TabsTrigger>
+          <TabsTrigger value="forex" className="text-xs gap-1.5">
+            Forex Gain / Loss
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="vouchers" className="space-y-4 mt-4">
       {/* Filter Toolbar */}
       <Card>
         <CardContent className="p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-1 flex-wrap items-center gap-2">
+              {batchFilterId && (
+                <Badge variant="outline" className="gap-1.5 text-xs bg-blue-50 text-blue-800 border-blue-200">
+                  Batch Filter Active
+                  <button type="button" className="underline ml-1" onClick={() => setBatchFilterId('')}>Clear</button>
+                </Badge>
+              )}
               <div className="relative min-w-[240px] flex-1 sm:max-w-xs">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
@@ -444,7 +608,7 @@ export function PaymentsPage() {
               </Select>
 
               <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger aria-label="Filter by payment type" className="w-[170px] text-xs">
+                <SelectTrigger aria-label="Filter by payment type" className="w-[165px] text-xs">
                   <SelectValue placeholder="All Payment Types" />
                 </SelectTrigger>
                 <SelectContent>
@@ -452,8 +616,57 @@ export function PaymentsPage() {
                   <SelectItem value="PO_ADVANCE">PO Advance</SelectItem>
                   <SelectItem value="SINGLE_INVOICE">Single Invoice</SelectItem>
                   <SelectItem value="MULTI_INVOICE_BATCH">Multi-Invoice Batch</SelectItem>
+                  <SelectItem value="ADVANCE_ADJUSTMENT">Advance Adjustment</SelectItem>
                 </SelectContent>
               </Select>
+
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger aria-label="Filter by status" className="w-[135px] text-xs">
+                  <SelectValue placeholder="All Statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  <SelectItem value="DRAFT">Draft</SelectItem>
+                  <SelectItem value="PROCESSED">Processed</SelectItem>
+                  <SelectItem value="CANCELLED">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select value={currencyFilter} onValueChange={setCurrencyFilter}>
+                <SelectTrigger aria-label="Filter by currency" className="w-[130px] text-xs">
+                  <SelectValue placeholder="All Currencies" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Currencies</SelectItem>
+                  <SelectItem value="KRW">KRW</SelectItem>
+                  <SelectItem value="USD">USD</SelectItem>
+                  <SelectItem value="EUR">EUR</SelectItem>
+                  <SelectItem value="INR">INR</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Input
+                type="date"
+                aria-label="Start date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="w-[135px] text-xs"
+              />
+              <Input
+                type="date"
+                aria-label="End date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="w-[135px] text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <Button type="button" size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => applyDatePreset('this_month')}>This Month</Button>
+              <Button type="button" size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => applyDatePreset('last_month')}>Last Month</Button>
+              <Button type="button" size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => applyDatePreset('this_fy')}>This FY</Button>
+              {(startDate || endDate) && (
+                <Button type="button" size="sm" variant="ghost" className="h-7 text-[11px] text-muted-foreground" onClick={() => applyDatePreset('clear')}>Clear</Button>
+              )}
             </div>
           </div>
         </CardContent>
@@ -490,9 +703,22 @@ export function PaymentsPage() {
                   </TableCell>
                 </TableRow>
               ) : (
-                payments.map((pay) => (
+                payments
+                  .filter((pay) => !batchFilterId || pay.approvalBatchId === batchFilterId)
+                  .map((pay) => (
                   <TableRow key={pay.id} className="hover:bg-muted/40">
-                    <TableCell className="font-semibold text-primary">{pay.voucherNumber}</TableCell>
+                    <TableCell className="font-semibold text-primary">
+                      <button
+                        type="button"
+                        className="hover:underline text-left"
+                        onClick={() => {
+                          setDetailPaymentId(pay.id);
+                          setDetailDrawerOpen(true);
+                        }}
+                      >
+                        {pay.voucherNumber}
+                      </button>
+                    </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{pay.paymentDate}</TableCell>
                     <TableCell className="font-medium">{pay.supplierName}</TableCell>
                     <TableCell>
@@ -514,21 +740,60 @@ export function PaymentsPage() {
                       <div className="text-[11px] text-muted-foreground font-mono">{pay.referenceNumber || 'No Ref'}</div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{pay.bankName || 'Treasury'}</TableCell>
-                    <TableCell className="text-right font-bold text-emerald-700 whitespace-nowrap">
-                      {formatCurrencyAmount(pay.totalAmount, pay.currency)}
+                    <TableCell className="text-right whitespace-nowrap">
+                      <div className="font-bold text-emerald-700">
+                        {formatCurrencyAmount(pay.totalAmount, pay.currency)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {pay.inrEquivalent != null
+                          ? formatINR(pay.inrEquivalent)
+                          : pay.currency !== 'INR'
+                          ? 'FX rate pending'
+                          : ''}
+                      </div>
                     </TableCell>
                     <TableCell>
-                      <Badge className="bg-emerald-600/15 text-emerald-700">Processed</Badge>
+                      {pay.status === 'DRAFT' ? (
+                        <Badge className="bg-amber-500/15 text-amber-800 border-amber-300">Draft</Badge>
+                      ) : pay.status === 'CANCELLED' ? (
+                        <Badge variant="outline" className="text-rose-700 border-rose-300 bg-rose-50" title={pay.cancelReason || 'Cancelled'}>
+                          Cancelled
+                        </Badge>
+                      ) : (
+                        <Badge className="bg-emerald-600/15 text-emerald-700">Processed</Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-8 gap-1 text-xs"
-                        onClick={() => handleOpenAnnexure(pay.id)}
-                      >
-                        <FileText className="h-3.5 w-3.5 text-primary" /> Annexure
-                      </Button>
+                      <div className="flex items-center justify-end gap-1.5">
+                        {pay.status === 'DRAFT' && canApprove && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 gap-1 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                            onClick={() => handleOpenConfirmModal(pay)}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Confirm
+                          </Button>
+                        )}
+                        {pay.status !== 'CANCELLED' && canApprove && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 gap-1 text-xs text-rose-700 hover:bg-rose-50"
+                            onClick={() => handleOpenCancelModal(pay)}
+                          >
+                            <XCircle className="h-3.5 w-3.5" /> Cancel
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1 text-xs"
+                          onClick={() => handleOpenAnnexure(pay.id)}
+                        >
+                          <FileText className="h-3.5 w-3.5 text-primary" /> Annexure
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
@@ -561,349 +826,385 @@ export function PaymentsPage() {
           </div>
         </CardContent>
       </Card>
+        </TabsContent>
 
-      {/* Process Payment Modal */}
-      <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Process Supplier Payment & Remittance</DialogTitle>
-            <DialogDescription>
-              Select payment workflow: Multi-Invoice Batch (with fund availability), Individual Invoice, or PO Advance milestone.
-            </DialogDescription>
-          </DialogHeader>
-
-          {/* Workflow Tabs */}
-          <Tabs
-            value={paymentWorkflow}
-            onValueChange={(val: any) => setPaymentWorkflow(val)}
-            className="w-full"
-          >
-            <TabsList className="grid grid-cols-3 w-full">
-              <TabsTrigger value="multi_invoice" className="text-xs gap-1.5">
-                <FileSpreadsheet className="h-3.5 w-3.5" /> Multi-Invoice (Fund Budget)
-              </TabsTrigger>
-              <TabsTrigger value="single_invoice" className="text-xs gap-1.5">
-                <CreditCard className="h-3.5 w-3.5" /> Individual Invoice
-              </TabsTrigger>
-              <TabsTrigger value="po_advance" className="text-xs gap-1.5">
-                <Banknote className="h-3.5 w-3.5" /> PO Advance Payment
-              </TabsTrigger>
-            </TabsList>
-
-            {/* Common Header Details */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 py-3 border-b mt-2">
-              <div>
-                <Label className="text-xs">Supplier *</Label>
-                <Select value={selectedSupplierId} onValueChange={setSelectedSupplierId}>
-                  <SelectTrigger className="text-xs mt-1">
-                    <SelectValue placeholder="Select supplier" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {suppliers.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>{s.supplierName}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div>
-                <Label className="text-xs">Payment Date *</Label>
-                <Input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="text-xs mt-1" />
-              </div>
-
-              <div>
-                <Label className="text-xs">Payment Mode *</Label>
-                <Select value={paymentMode} onValueChange={setPaymentMode}>
-                  <SelectTrigger className="text-xs mt-1">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="WIRE_TRANSFER">Wire Transfer / TT</SelectItem>
-                    <SelectItem value="RTGS">RTGS</SelectItem>
-                    <SelectItem value="NEFT">NEFT</SelectItem>
-                    <SelectItem value="LC">Letter of Credit (LC)</SelectItem>
-                    <SelectItem value="CHEQUE">Cheque</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div>
-                <Label className="text-xs">Bank UTR / Ref Number *</Label>
-                <Input
-                  value={referenceNumber}
-                  onChange={(e) => setReferenceNumber(e.target.value)}
-                  placeholder="e.g. UTR-202611-988"
-                  className="text-xs mt-1 font-mono"
-                />
-              </div>
-            </div>
-
-            {/* TAB 1: Multi-Invoice Batch Payment based on Fund Availability */}
-            <TabsContent value="multi_invoice" className="space-y-4 pt-2">
-              <div className="rounded-lg border bg-gradient-to-r from-blue-50/50 to-indigo-50/30 p-4 border-blue-200">
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                  <div>
-                    <h4 className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
-                      <Wallet className="h-4 w-4 text-blue-600" /> Fund Availability Budget Engine
-                    </h4>
-                    <p className="text-[11px] text-blue-700 mt-0.5">
-                      Specify available treasury funds. The system will distribute funds across unpaid invoices according to terms and due dates.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="w-36">
-                      <Label className="text-[10px] text-blue-900 font-semibold">Available Fund ({currency})</Label>
-                      <Input
-                        type="number"
-                        value={availableFunds}
-                        onChange={(e) => setAvailableFunds(Number(e.target.value))}
-                        className="h-8 text-xs font-bold bg-white"
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleAutoAllocate}
-                      className="h-8 text-xs bg-blue-600 hover:bg-blue-700 text-white mt-3"
-                    >
-                      <Sparkles className="mr-1 h-3.5 w-3.5" /> Auto-Allocate (FIFO)
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Utilization Meter */}
-                <div className="mt-3 flex items-center justify-between text-xs font-medium pt-2 border-t border-blue-200/60">
-                  <div className="flex gap-4">
-                    <span>Budget: <strong>{formatCurrencyAmount(availableFunds, currency)}</strong></span>
-                    <span className="text-emerald-700">Allocated: <strong>{formatCurrencyAmount(totalAllocatedBatch, currency)}</strong></span>
-                    <span className={remainingBudget < 0 ? 'text-destructive font-bold' : 'text-blue-700'}>
-                      Remaining: <strong>{formatCurrencyAmount(remainingBudget, currency)}</strong>
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Invoices List */}
-              <div className="border rounded-md overflow-x-auto">
-                <Table>
-                  <TableHeader className="bg-muted/50 text-[11px]">
+        <TabsContent value="batches" className="mt-4">
+          <Card>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Batch No.</TableHead>
+                    <TableHead>Month / Title</TableHead>
+                    <TableHead>Suppliers</TableHead>
+                    <TableHead>Vouchers</TableHead>
+                    <TableHead>Currency Totals</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {batches.length === 0 ? (
                     <TableRow>
-                      <TableHead className="w-[40px]"></TableHead>
-                      <TableHead>Invoice #</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Payment Term</TableHead>
-                      <TableHead>Due Date</TableHead>
-                      <TableHead className="text-right">Gross Amount</TableHead>
-                      <TableHead className="text-right">Already Paid</TableHead>
-                      <TableHead className="text-right">Pending Balance</TableHead>
-                      <TableHead className="w-[140px] text-right">Fund Allocated ({currency})</TableHead>
+                      <TableCell colSpan={7} className="h-28 text-center text-sm text-muted-foreground">
+                        No Monthly Approval Batches yet. Create one from the Monthly Import Report page.
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {candidateInvoices.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={9} className="h-24 text-center text-xs text-muted-foreground">
-                          No outstanding invoices found for this supplier.
+                  ) : (
+                    batches.map((b) => (
+                      <TableRow key={b.id} className="hover:bg-muted/40">
+                        <TableCell className="font-semibold text-primary">
+                          <button
+                            type="button"
+                            className="hover:underline"
+                            onClick={() => {
+                              setBatchFilterId(b.id);
+                              setPageView('vouchers');
+                            }}
+                          >
+                            {b.batchNumber}
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div className="font-medium">{b.title}</div>
+                          <div className="text-muted-foreground">{b.batchMonth} · {b.invoiceCount} invoice(s)</div>
+                        </TableCell>
+                        <TableCell className="text-xs">{b.supplierCount}</TableCell>
+                        <TableCell className="text-xs">
+                          {b.processedCount}/{b.voucherCount} processed
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div className="space-y-0.5">
+                            {(b.currencyTotals || []).map((ct) => (
+                              <div key={ct.currency} className="font-semibold">
+                                {formatCurrencyAmount(ct.totalAmount, ct.currency)}
+                              </div>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="outline"
+                            className={
+                              b.status === 'COMPLETED' || b.status === 'APPROVED'
+                                ? 'border-emerald-500 text-emerald-700 bg-emerald-50'
+                                : b.status === 'CANCELLED'
+                                ? 'border-rose-300 text-rose-700 bg-rose-50'
+                                : 'border-amber-400 text-amber-800 bg-amber-50'
+                            }
+                          >
+                            {b.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {b.status === 'DRAFT' && canApprove && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-8 text-xs border-emerald-300 text-emerald-700"
+                                onClick={() => void handleApproveBatch(b.id)}
+                              >
+                                <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Approve
+                              </Button>
+                            )}
+                            {b.status !== 'CANCELLED' && b.status !== 'COMPLETED' && canApprove && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 text-xs text-rose-700"
+                                onClick={() => { setCancelBatchTarget(b); setCancelBatchReason(''); }}
+                              >
+                                <XCircle className="mr-1 h-3.5 w-3.5" /> Cancel
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs gap-1"
+                              onClick={() => void handleOpenBatchAnnexure(b.id)}
+                            >
+                              <FileText className="h-3.5 w-3.5 text-primary" /> Batch Annexure
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
-                    ) : (
-                      candidateInvoices.map((inv) => {
-                        const isSelected = !!selectedInvoices[inv.invoiceId];
-                        const allocAmt = invoiceAllocations[inv.invoiceId] || 0;
-                        return (
-                          <TableRow key={inv.invoiceId} className={isSelected ? 'bg-primary/5' : ''}>
-                            <TableCell className="p-2 text-center">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setSelectedInvoices((prev) => ({ ...prev, [inv.invoiceId]: checked }));
-                                  if (checked && !invoiceAllocations[inv.invoiceId]) {
-                                    setInvoiceAllocations((prev) => ({ ...prev, [inv.invoiceId]: inv.pendingBalance }));
-                                  }
-                                }}
-                                className="h-4 w-4 rounded border-gray-300 text-primary"
-                              />
-                            </TableCell>
-                            <TableCell className="font-semibold text-primary text-xs">{inv.invoiceNumber}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{inv.invoiceDate}</TableCell>
-                            <TableCell><Badge variant="outline" className="text-[11px]">{inv.paymentTerm}</Badge></TableCell>
-                            <TableCell className="text-xs">
-                              {inv.dueDate}
-                              {inv.isOverdue && (
-                                <Badge className="ml-1.5 bg-red-100 text-red-800 text-[10px]">
-                                  {inv.daysOverdue}d overdue
-                                </Badge>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-right text-xs font-medium whitespace-nowrap">
-                              {formatCurrencyAmount(inv.grossAmount, inv.currency)}
-                            </TableCell>
-                            <TableCell className="text-right text-xs text-muted-foreground whitespace-nowrap">
-                              {inv.alreadyPaid > 0 ? formatCurrencyAmount(inv.alreadyPaid, inv.currency) : '-'}
-                            </TableCell>
-                            <TableCell className="text-right text-xs font-semibold text-foreground whitespace-nowrap">
-                              {formatCurrencyAmount(inv.pendingBalance, inv.currency)}
-                            </TableCell>
-                            <TableCell className="p-1.5 text-right">
-                              <Input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                max={inv.pendingBalance}
-                                value={allocAmt || ''}
-                                placeholder="0.00"
-                                onChange={(e) => {
-                                  const val = Number(e.target.value) || 0;
-                                  setInvoiceAllocations((prev) => ({ ...prev, [inv.invoiceId]: val }));
-                                  if (val > 0) {
-                                    setSelectedInvoices((prev) => ({ ...prev, [inv.invoiceId]: true }));
-                                  }
-                                }}
-                                className="h-7 text-xs text-right font-medium"
-                              />
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </TabsContent>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
-            {/* TAB 2: Individual Invoice Payment */}
-            <TabsContent value="single_invoice" className="space-y-4 pt-2">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <TabsContent value="fema" className="mt-4">
+          <FEMAAgingTab canWrite={canWrite} />
+        </TabsContent>
+
+        <TabsContent value="forex" className="mt-4">
+          <ForexGainLossTab
+            supplierId={supplierFilter}
+            currency={currencyFilter}
+            startDate={startDate}
+            endDate={endDate}
+            onInspectPayment={(id) => {
+              setDetailPaymentId(id);
+              setDetailDrawerOpen(true);
+            }}
+          />
+        </TabsContent>
+      </Tabs>
+
+      <ProcessPaymentDialog
+        open={createModalOpen}
+        onOpenChange={setCreateModalOpen}
+        suppliers={suppliers}
+        bankAccounts={bankAccounts}
+        defaultBankName={currentCompany?.bankName || ''}
+        defaultBankAccountNo={currentCompany?.accountNumber || ''}
+        canWrite={canWrite}
+        canApprove={canApprove}
+        onOpenManageBanks={() => {
+          resetBankForm();
+          setBanksModalOpen(true);
+        }}
+        onCreated={loadPayments}
+      />
+
+      <PaymentDetailDrawer
+        open={detailDrawerOpen}
+        onOpenChange={setDetailDrawerOpen}
+        paymentId={detailPaymentId}
+        canWrite={canWrite}
+        canApprove={canApprove}
+        canDelete={canDelete}
+        canTallyPush={canTallyPush}
+        onOpenAnnexure={(id) => void handleOpenAnnexure(id)}
+        onConfirm={handleOpenConfirmModal}
+        onCancel={handleOpenCancelModal}
+      />
+
+      {/* Confirm Draft Payment Dialog */}
+      {confirmTarget && (
+        <Dialog open={confirmModalOpen} onOpenChange={setConfirmModalOpen}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Confirm Payment {confirmTarget.voucherNumber}</DialogTitle>
+              <DialogDescription>
+                {confirmTarget.supplierName} — {formatCurrencyAmount(confirmTarget.totalAmount, confirmTarget.currency)}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 text-xs">
+              <div>
+                <Label className="text-xs">Bank UTR / SWIFT Reference *</Label>
+                <Input
+                  value={confirmUTR}
+                  onChange={(e) => setConfirmUTR(e.target.value)}
+                  placeholder="Enter bank UTR / SWIFT reference"
+                  className="mt-1 text-xs font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <Label className="text-xs">Select Commercial Invoice *</Label>
-                  <Select
-                    value={singleInvoiceId}
-                    onValueChange={(val) => {
-                      setSingleInvoiceId(val);
-                      const inv = candidateInvoices.find((x) => x.invoiceId === val);
-                      if (inv) {
-                        setSingleGross(inv.pendingBalance);
-                        setSingleAdvAdj(Math.min(inv.pendingBalance, inv.availablePoAdvance || 0));
-                        setSingleDeduct(0);
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="text-xs mt-1">
-                      <SelectValue placeholder="Choose invoice to pay..." />
+                  <Label className="text-xs">Actual Bank FX Rate ({confirmTarget.currency} → INR) *</Label>
+                  <Input
+                    type="number"
+                    step="0.0001"
+                    disabled={confirmTarget.currency === 'INR'}
+                    value={confirmTarget.currency === 'INR' ? '1.0' : confirmRate}
+                    onChange={(e) => setConfirmRate(e.target.value)}
+                    placeholder="Enter bank TT rate"
+                    className="mt-1 text-xs"
+                  />
+                  {confirmCbicHint && (
+                    <p className="text-[10px] text-muted-foreground mt-1">CBIC customs hint: ₹{confirmCbicHint.toFixed(2)}</p>
+                  )}
+                </div>
+                <div>
+                  <Label className="text-xs">Value Date</Label>
+                  <Input
+                    type="date"
+                    value={confirmValueDate}
+                    onChange={(e) => setConfirmValueDate(e.target.value)}
+                    className="mt-1 text-xs"
+                  />
+                </div>
+              </div>
+              {bankAccounts.length > 0 && (
+                <div>
+                  <Label className="text-xs">Remitting AD Bank</Label>
+                  <Select value={confirmBankAccountId} onValueChange={setConfirmBankAccountId}>
+                    <SelectTrigger className="mt-1 text-xs">
+                      <SelectValue placeholder="Select AD bank account" />
                     </SelectTrigger>
                     <SelectContent>
-                      {candidateInvoices.map((inv) => (
-                        <SelectItem key={inv.invoiceId} value={inv.invoiceId}>
-                          {inv.invoiceNumber} - Balance: {inv.currency} {inv.pendingBalance.toFixed(2)} (Due: {inv.dueDate})
+                      {bankAccounts.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.bankName} {b.accountNumber ? `(${b.accountNumber})` : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirmModalOpen(false)}>Close</Button>
+              <Button onClick={() => void handleConfirmSubmit()} disabled={confirming}>
+                {confirming ? 'Confirming...' : 'Confirm Payment'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
+      {/* Cancel Payment Dialog */}
+      {cancelTarget && (
+        <Dialog open={cancelModalOpen} onOpenChange={setCancelModalOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Cancel Payment {cancelTarget.voucherNumber}?</DialogTitle>
+              <DialogDescription>
+                Cancelling releases all allocated invoice and PO milestone balances. This action is audited.
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label className="text-xs">Cancellation Reason *</Label>
+              <Input
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Reason for cancellation..."
+                className="mt-1 text-xs"
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCancelModalOpen(false)}>Keep Voucher</Button>
+              <Button
+                variant="destructive"
+                disabled={!cancelReason.trim() || cancelling}
+                onClick={() => void handleCancelSubmit()}
+              >
+                {cancelling ? 'Cancelling...' : 'Cancel Voucher'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* AD Bank Accounts Manager Dialog */}
+      <Dialog open={banksModalOpen} onOpenChange={setBanksModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Landmark className="h-4 w-4 text-primary" /> Corporate AD Bank Accounts
+            </DialogTitle>
+            <DialogDescription>
+              Configure Authorised Dealer (AD) banks (e.g. Shinhan Bank, KEB Hana Bank, Citi Bank) for import remittances.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 text-xs">
+            {bankAccounts.length > 0 && (
+              <div className="border rounded-md divide-y">
+                {bankAccounts.map((b) => (
+                  <div key={b.id} className="p-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold flex items-center gap-1.5">
+                        {b.bankName}
+                        {b.isDefault && <Badge className="bg-primary/15 text-primary text-[10px]">Default</Badge>}
+                      </div>
+                      <div className="text-muted-foreground font-mono text-[11px]">
+                        Acct: {b.accountNumber || '—'} · SWIFT: {b.swiftCode || '—'} · AD: {b.adCode || '—'}
+                        {b.tallyLedgerName ? ` · Tally: ${b.tallyLedgerName}` : ''} · {b.supportedCurrencies}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs"
+                        onClick={() => {
+                          setEditingBankId(b.id);
+                          setBankFormName(b.bankName);
+                          setBankFormAcct(b.accountNumber);
+                          setBankFormBranch(b.branchName);
+                          setBankFormIFSC(b.ifscCode);
+                          setBankFormSWIFT(b.swiftCode);
+                          setBankFormADCode(b.adCode);
+                          setBankFormTallyLedger(b.tallyLedgerName || '');
+                          setBankFormCurrencies(b.supportedCurrencies);
+                          setBankFormDefault(b.isDefault);
+                        }}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-rose-600"
+                        onClick={() => void handleDeleteBankAccount(b.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-md border p-3 space-y-3 bg-muted/20">
+              <div className="font-semibold">{editingBankId ? 'Edit AD Bank Account' : 'Add AD Bank Account'}</div>
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <Label className="text-xs">Gross Payable Amount ({currency}) *</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={singleGross}
-                    onChange={(e) => setSingleGross(Number(e.target.value))}
-                    className="text-xs mt-1"
-                  />
+                  <Label className="text-[11px]">Bank Name *</Label>
+                  <Input value={bankFormName} onChange={(e) => setBankFormName(e.target.value)} placeholder="Shinhan Bank" className="mt-1 h-8 text-xs" />
                 </div>
-
                 <div>
-                  <Label className="text-xs">Advance Adjusted from PO ({currency})</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={singleAdvAdj}
-                    onChange={(e) => setSingleAdvAdj(Number(e.target.value))}
-                    placeholder="Deduct from prior advance"
-                    className="text-xs mt-1"
-                  />
-                  <span className="text-[10px] text-muted-foreground">Adjust from advance paid earlier on this order</span>
+                  <Label className="text-[11px]">Account Number</Label>
+                  <Input value={bankFormAcct} onChange={(e) => setBankFormAcct(e.target.value)} placeholder="Account No." className="mt-1 h-8 text-xs font-mono" />
                 </div>
-
                 <div>
-                  <Label className="text-xs">Statutory Deductions / TDS ({currency})</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={singleDeduct}
-                    onChange={(e) => setSingleDeduct(Number(e.target.value))}
-                    placeholder="TDS or bank charge deductions"
-                    className="text-xs mt-1"
-                  />
+                  <Label className="text-[11px]">Branch</Label>
+                  <Input value={bankFormBranch} onChange={(e) => setBankFormBranch(e.target.value)} placeholder="Branch" className="mt-1 h-8 text-xs" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">IFSC Code</Label>
+                  <Input value={bankFormIFSC} onChange={(e) => setBankFormIFSC(e.target.value)} placeholder="IFSC" className="mt-1 h-8 text-xs font-mono" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">SWIFT Code</Label>
+                  <Input value={bankFormSWIFT} onChange={(e) => setBankFormSWIFT(e.target.value)} placeholder="SWIFT / BIC" className="mt-1 h-8 text-xs font-mono" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">AD Code</Label>
+                  <Input value={bankFormADCode} onChange={(e) => setBankFormADCode(e.target.value)} placeholder="RBI AD Code" className="mt-1 h-8 text-xs font-mono" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Tally Bank Ledger</Label>
+                  <Input value={bankFormTallyLedger} onChange={(e) => setBankFormTallyLedger(e.target.value)} placeholder="e.g. Shinhan Bank - Current A/c" className="mt-1 h-8 text-xs" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Supported Currencies</Label>
+                  <Input value={bankFormCurrencies} onChange={(e) => setBankFormCurrencies(e.target.value)} className="mt-1 h-8 text-xs" />
+                </div>
+                <div className="col-span-2 flex items-center justify-end">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={bankFormDefault} onChange={(e) => setBankFormDefault(e.target.checked)} />
+                    <span>Set as Default</span>
+                  </label>
                 </div>
               </div>
-
-              <div className="rounded-lg bg-muted/40 p-3 flex justify-between items-center text-sm font-semibold">
-                <span>Net Remittance Payable:</span>
-                <span className="text-base text-emerald-700 font-bold">
-                  {currency} {Math.max(0, singleGross - singleAdvAdj - singleDeduct).toFixed(2)}
-                </span>
+              <div className="flex justify-end gap-2">
+                {editingBankId && (
+                  <Button size="sm" variant="outline" onClick={resetBankForm}>Cancel Edit</Button>
+                )}
+                <Button size="sm" disabled={!bankFormName.trim() || savingBank} onClick={() => void handleSaveBankAccount()}>
+                  {savingBank ? 'Saving...' : editingBankId ? 'Update Bank' : 'Add Bank'}
+                </Button>
               </div>
-            </TabsContent>
-
-            {/* TAB 3: PO Advance Payment */}
-            <TabsContent value="po_advance" className="space-y-4 pt-2">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <Label className="text-xs">Select Purchase Order *</Label>
-                  <Select value={selectedPOId} onValueChange={handleSelectPO}>
-                    <SelectTrigger className="text-xs mt-1">
-                      <SelectValue placeholder="Choose Purchase Order..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {supplierPOs.map((po) => (
-                        <SelectItem key={po.id} value={po.id}>
-                          {po.poNumber} - Total: {po.currency} {po.totalAmount.toFixed(2)} | Adv Bal: {po.advanceBalance.toFixed(2)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div>
-                  <Label className="text-xs">PO Milestone Stage</Label>
-                  <Select value={selectedMilestoneId} onValueChange={setSelectedMilestoneId}>
-                    <SelectTrigger className="text-xs mt-1">
-                      <SelectValue placeholder="Select milestone stage" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {supplierPOs
-                        .find((p) => p.id === selectedPOId)
-                        ?.milestones?.map((ms) => (
-                          <SelectItem key={ms.id} value={ms.id}>
-                            {ms.milestoneName} ({ms.percentage}%) - Due: {currency} {ms.balanceAmount.toFixed(2)}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div>
-                  <Label className="text-xs">Advance Amount to Disburse ({currency}) *</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={advanceAmount}
-                    onChange={(e) => setAdvanceAmount(Number(e.target.value))}
-                    className="text-xs mt-1 font-bold text-primary"
-                  />
-                </div>
-              </div>
-            </TabsContent>
-          </Tabs>
-
-          <DialogFooter className="mt-4">
-            <Button variant="outline" onClick={() => setCreateModalOpen(false)}>Cancel</Button>
-            <Button onClick={handleSubmitPayment} disabled={submitting}>
-              {submitting ? 'Processing Payment...' : 'Confirm & Process Payment'}
-            </Button>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBanksModalOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -911,23 +1212,92 @@ export function PaymentsPage() {
       {/* Payment Annexure View & Export Dialog */}
       {currentAnnexure && (
         <Dialog open={annexureModalOpen} onOpenChange={setAnnexureModalOpen}>
-          <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
+          <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto">
             <DialogHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <DialogTitle className="text-lg flex items-center gap-2">
                     <FileCheck2 className="h-5 w-5 text-emerald-600" />
-                    Payment Annexure & Remittance Advice
+                    Payment Approval Annexure
                   </DialogTitle>
                   <DialogDescription>
                     Annexure Ref: {currentAnnexure.annexureNumber} | Voucher: {currentAnnexure.paymentVoucherNumber}
+                    {currentAnnexure.remitterIec ? ` | IEC: ${currentAnnexure.remitterIec}` : ''}
+                    {currentAnnexure.remitterGstin ? ` | GSTIN: ${currentAnnexure.remitterGstin}` : ''}
                   </DialogDescription>
                 </div>
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => void exportPaymentAnnexureExcel(currentAnnexure)}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-xs mr-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeInrInAnnexure}
+                      onChange={(e) => setIncludeInrInAnnexure(e.target.checked)}
+                    />
+                    Include INR
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs mr-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={annxIncludeCoveringLetter}
+                      onChange={(e) => setAnnxIncludeCoveringLetter(e.target.checked)}
+                    />
+                    AD Bank Covering Sheet (PDF)
+                  </label>
+                  {annxIncludeCoveringLetter && (
+                    <>
+                      <Select value={annxPurposeCode} onValueChange={setAnnxPurposeCode}>
+                        <SelectTrigger aria-label="RBI Purpose Code" className="h-8 w-[170px] text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="S0102">S0102 — Import of Goods</SelectItem>
+                          <SelectItem value="S0101">S0101 — Advance for Import</SelectItem>
+                          <SelectItem value="S0103">S0103 — Other Imports</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select value={annxChargesBearer} onValueChange={setAnnxChargesBearer}>
+                        <SelectTrigger aria-label="Bank Charges Bearer" className="h-8 w-[90px] text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="OUR">OUR</SelectItem>
+                          <SelectItem value="SHA">SHA</SelectItem>
+                          <SelectItem value="BEN">BEN</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => window.print()}>
+                    <Printer className="mr-1.5 h-3.5 w-3.5" /> Print
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void exportPaymentAnnexureExcel(currentAnnexure, {
+                        includeInr: includeInrInAnnexure,
+                        preparedBy: sigPreparedBy,
+                        checkedBy: sigCheckedBy,
+                        approvedBy: sigApprovedBy,
+                      })
+                    }
+                  >
                     <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Excel
                   </Button>
-                  <Button size="sm" onClick={() => void exportPaymentAnnexurePdf(currentAnnexure)}>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void exportPaymentAnnexurePdf(currentAnnexure, {
+                        includeInr: includeInrInAnnexure,
+                        preparedBy: sigPreparedBy,
+                        checkedBy: sigCheckedBy,
+                        approvedBy: sigApprovedBy,
+                        includeCoveringLetter: annxIncludeCoveringLetter,
+                        rbiPurposeCode: annxPurposeCode,
+                        bankChargesBearer: annxChargesBearer,
+                      })
+                    }
+                  >
                     <Download className="mr-1.5 h-3.5 w-3.5" /> PDF
                   </Button>
                 </div>
@@ -935,14 +1305,29 @@ export function PaymentsPage() {
             </DialogHeader>
 
             <div className="space-y-4 py-2 text-xs">
+              {currentAnnexure.status === 'DRAFT' && (
+                <div className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-center font-bold text-rose-800">
+                  DRAFT — FOR INTERNAL APPROVAL ONLY (BANK UTR / EXECUTION PENDING)
+                </div>
+              )}
+
               {/* Remitter & Beneficiary Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="rounded-lg border p-3 bg-muted/30">
                   <span className="font-bold text-[11px] text-muted-foreground uppercase">Remitter Details</span>
                   <div className="mt-1 font-semibold text-sm">{currentAnnexure.remitterCompany}</div>
-                  <div className="text-muted-foreground">Bank: {currentAnnexure.remitterBank}</div>
-                  <div className="text-muted-foreground">Account: {currentAnnexure.remitterAccount}</div>
-                  <div className="text-muted-foreground font-mono">Bank Ref / UTR: {currentAnnexure.referenceNumber}</div>
+                  {currentAnnexure.remitterAddress && (
+                    <div className="text-muted-foreground">{currentAnnexure.remitterAddress}</div>
+                  )}
+                  <div className="text-muted-foreground">
+                    AD Bank: {currentAnnexure.remitterBank || '—'} ({currentAnnexure.remitterBranch || 'Primary'})
+                  </div>
+                  <div className="text-muted-foreground font-mono">
+                    Acct: {currentAnnexure.remitterAccount || '—'} | IFSC: {currentAnnexure.remitterIfsc || '—'}
+                  </div>
+                  <div className="text-muted-foreground font-mono">
+                    Bank Ref / UTR: {currentAnnexure.referenceNumber || 'PENDING'}
+                  </div>
                 </div>
 
                 <div className="rounded-lg border p-3 bg-muted/30">
@@ -951,7 +1336,7 @@ export function PaymentsPage() {
                   <div className="text-muted-foreground">Country: {currentAnnexure.supplierCountry}</div>
                   <div className="text-muted-foreground">Bank: {currentAnnexure.beneficiaryBank || 'N/A'}</div>
                   <div className="text-muted-foreground font-mono">Account / IBAN: {currentAnnexure.beneficiaryAccount || currentAnnexure.beneficiaryIban || 'N/A'}</div>
-                  <div className="text-muted-foreground font-mono">SWIFT: {currentAnnexure.beneficiarySwift || 'N/A'}</div>
+                  <div className="text-muted-foreground font-mono">SWIFT: {currentAnnexure.beneficiarySwift || 'MISSING SWIFT'}</div>
                 </div>
               </div>
 
@@ -963,7 +1348,9 @@ export function PaymentsPage() {
                       <TableHead className="w-[30px]">#</TableHead>
                       <TableHead>Doc Type</TableHead>
                       <TableHead>Doc Number</TableHead>
-                      <TableHead>Date</TableHead>
+                      <TableHead>Doc Date</TableHead>
+                      <TableHead>BL / AWB</TableHead>
+                      <TableHead>BOE No.</TableHead>
                       <TableHead className="text-right">Gross ({currentAnnexure.currency})</TableHead>
                       <TableHead className="text-right">Adv. Adjusted</TableHead>
                       <TableHead className="text-right">Deductions</TableHead>
@@ -978,6 +1365,8 @@ export function PaymentsPage() {
                         <TableCell><Badge variant="outline">{it.documentType}</Badge></TableCell>
                         <TableCell className="font-semibold text-primary">{it.documentNumber}</TableCell>
                         <TableCell className="text-muted-foreground">{it.documentDate}</TableCell>
+                        <TableCell className="text-muted-foreground font-mono">{it.blAwbNumber || '—'}</TableCell>
+                        <TableCell className="text-muted-foreground font-mono">{it.boeNumber || '—'}</TableCell>
                         <TableCell className="text-right">{it.grossAmount.toFixed(2)}</TableCell>
                         <TableCell className="text-right text-orange-600">
                           {it.advanceAdjusted > 0 ? `-${it.advanceAdjusted.toFixed(2)}` : '0.00'}
@@ -997,23 +1386,185 @@ export function PaymentsPage() {
               <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
                 <div className="flex justify-between text-sm font-bold text-emerald-950">
                   <span>Total Net Remittance:</span>
-                  <span>{formatCurrencyAmount(currentAnnexure.totalNetAmount, currentAnnexure.currency)}</span>
+                  <span>
+                    {formatCurrencyAmount(currentAnnexure.totalNetAmount, currentAnnexure.currency)}
+                    {includeInrInAnnexure && currentAnnexure.inrEquivalent != null
+                      ? ` (${formatINR(currentAnnexure.inrEquivalent)})`
+                      : ''}
+                  </span>
                 </div>
                 <div className="text-xs text-emerald-900 font-medium">
                   <strong>Amount in Words:</strong> {currentAnnexure.netAmountInWords}
                 </div>
               </div>
 
-              {/* Signatures */}
-              <div className="grid grid-cols-3 gap-6 pt-4 border-t text-center text-xs text-muted-foreground">
-                <div className="border-t pt-1">Prepared By ({currentAnnexure.preparedBy || 'Accounts Executive'})</div>
-                <div className="border-t pt-1">Checked By ({currentAnnexure.checkedBy || 'Finance Manager'})</div>
-                <div className="border-t pt-1 font-semibold text-foreground">Approved By ({currentAnnexure.approvedBy || 'Authorized Signatory'})</div>
+              {/* Editable Signatory Overrides */}
+              <div className="grid grid-cols-3 gap-4 pt-3 border-t">
+                <div>
+                  <Label className="text-[11px] text-muted-foreground">Prepared By</Label>
+                  <Input
+                    value={sigPreparedBy}
+                    onChange={(e) => persistSignatories(e.target.value, sigCheckedBy, sigApprovedBy)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px] text-muted-foreground">Checked By</Label>
+                  <Input
+                    value={sigCheckedBy}
+                    onChange={(e) => persistSignatories(sigPreparedBy, e.target.value, sigApprovedBy)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px] text-muted-foreground">Approved By</Label>
+                  <Input
+                    value={sigApprovedBy}
+                    onChange={(e) => persistSignatories(sigPreparedBy, sigCheckedBy, e.target.value)}
+                    className="mt-1 h-8 text-xs"
+                  />
+                </div>
               </div>
             </div>
 
             <DialogFooter>
               <Button onClick={() => setAnnexureModalOpen(false)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Multi-Supplier Monthly Approval Batch Annexure Dialog */}
+      {currentBatchAnnexure && (
+        <Dialog open={batchAnnexureModalOpen} onOpenChange={setBatchAnnexureModalOpen}>
+          <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto">
+            <DialogHeader>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <DialogTitle className="text-lg flex items-center gap-2">
+                    <Layers className="h-5 w-5 text-primary" />
+                    Monthly Payment Approval Batch — {currentBatchAnnexure.batchNumber}
+                  </DialogTitle>
+                  <DialogDescription>
+                    {currentBatchAnnexure.title} | Status: {currentBatchAnnexure.status}
+                  </DialogDescription>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => window.print()}>
+                    <Printer className="mr-1.5 h-3.5 w-3.5" /> Print
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void exportApprovalBatchExcel(currentBatchAnnexure, {
+                        preparedBy: sigPreparedBy,
+                        checkedBy: sigCheckedBy,
+                        approvedBy: sigApprovedBy,
+                      })
+                    }
+                  >
+                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Excel
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void exportApprovalBatchPdf(currentBatchAnnexure, {
+                        preparedBy: sigPreparedBy,
+                        checkedBy: sigCheckedBy,
+                        approvedBy: sigApprovedBy,
+                      })
+                    }
+                  >
+                    <Download className="mr-1.5 h-3.5 w-3.5" /> PDF
+                  </Button>
+                </div>
+              </div>
+            </DialogHeader>
+
+            <div className="space-y-4 py-2 text-xs">
+              <div className="border rounded-md overflow-x-auto">
+                <Table>
+                  <TableHeader className="bg-muted/50 text-[11px]">
+                    <TableRow>
+                      <TableHead>Voucher #</TableHead>
+                      <TableHead>Supplier</TableHead>
+                      <TableHead>Invoices</TableHead>
+                      <TableHead>Currency</TableHead>
+                      <TableHead className="text-right">Net Payable</TableHead>
+                      <TableHead>Beneficiary SWIFT</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(currentBatchAnnexure.supplierSubtotals || []).map((s) => (
+                      <TableRow key={s.voucherId}>
+                        <TableCell className="font-semibold text-primary">{s.voucherNumber}</TableCell>
+                        <TableCell className="font-medium">{s.supplierName}</TableCell>
+                        <TableCell>{s.invoiceCount}</TableCell>
+                        <TableCell>{s.currency}</TableCell>
+                        <TableCell className="text-right font-bold">
+                          {formatCurrencyAmount(s.totalNetAmount, s.currency)}
+                        </TableCell>
+                        <TableCell>
+                          {s.missingSwiftWarning ? (
+                            <Badge variant="outline" className="border-amber-400 bg-amber-50 text-amber-900">
+                              Missing SWIFT
+                            </Badge>
+                          ) : (
+                            <span className="font-mono text-muted-foreground">{s.beneficiarySwift}</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-3 flex flex-wrap gap-4">
+                <span className="font-bold text-emerald-950">Currency Totals:</span>
+                {(currentBatchAnnexure.currencyTotals || []).map((ct) => (
+                  <span key={ct.currency} className="font-semibold text-emerald-900">
+                    {formatCurrencyAmount(ct.totalAmount, ct.currency)} ({ct.count} voucher{ct.count === 1 ? '' : 's'})
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button onClick={() => setBatchAnnexureModalOpen(false)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Cancel Approval Batch Dialog */}
+      {cancelBatchTarget && (
+        <Dialog open={!!cancelBatchTarget} onOpenChange={(open) => { if (!open) setCancelBatchTarget(null); }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Cancel Batch {cancelBatchTarget.batchNumber}?</DialogTitle>
+              <DialogDescription>
+                Cancelling releases all draft vouchers and invoice reservations in this batch.
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label className="text-xs">Cancellation Reason *</Label>
+              <Input
+                value={cancelBatchReason}
+                onChange={(e) => setCancelBatchReason(e.target.value)}
+                placeholder="Reason for cancellation..."
+                className="mt-1 text-xs"
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCancelBatchTarget(null)}>Keep Batch</Button>
+              <Button
+                variant="destructive"
+                disabled={!cancelBatchReason.trim() || cancellingBatch}
+                onClick={() => void handleCancelBatchSubmit()}
+              >
+                {cancellingBatch ? 'Cancelling...' : 'Cancel Batch'}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

@@ -123,6 +123,10 @@ const defaultSettings = {
   expenseNarrationTemplate:
     '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
   expenseGoLiveDate: '',
+  paymentVoucherType: 'Payment',
+  forexGainLedger: 'Foreign Exchange Gain',
+  forexLossLedger: 'Foreign Exchange Loss',
+  bankChargesLedger: 'Bank Charges',
   lastSyncedAt: '2026-12-16T10:00:00Z',
   updatedAt: '2026-12-16T10:00:00Z',
   updatedBy: 'admin',

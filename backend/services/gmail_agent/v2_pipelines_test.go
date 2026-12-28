@@ -346,7 +346,7 @@ func TestGmailV2_MixedBundleCoexistence_ExpenseTaxAndAttachments_DoubleApprove_B
 	if err != nil {
 		t.Fatalf("GetPayment failed: %v", err)
 	}
-	if !strings.HasPrefix(savedPay.VoucherNumber, "PAY-") || savedPay.ExchangeRate != 85.5 || len(savedPay.Allocations) != 1 {
+	if !strings.HasPrefix(savedPay.VoucherNumber, "PAY/") || savedPay.ExchangeRate != 85.5 || len(savedPay.Allocations) != 1 {
 		t.Fatalf("unexpected created payment: %+v", savedPay)
 	}
 }

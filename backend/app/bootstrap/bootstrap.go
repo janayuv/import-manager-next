@@ -187,6 +187,7 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	invSvc := invoice.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	wizSvc := invoice_wizard.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	paymentPOSvc := payment_po.NewService(dbMgr.DB(), securitySvc, auditSvc)
+	paymentPOSvc.SetAttachmentsDir(cfg.Paths.AttachmentsDir)
 	boeSvc := boe.NewService(dbMgr.DB(), securitySvc, auditSvc, cfg.Paths.AttachmentsDir)
 	boeEntrySvc := boe_entry.NewService(dbMgr.DB(), securitySvc, auditSvc)
 	boeSummarySvc := boe_summary.NewService(dbMgr.DB(), securitySvc, auditSvc)

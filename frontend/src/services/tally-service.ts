@@ -32,6 +32,9 @@ import type {
   TallyManualDoneResult,
   TallyMappingsBundle,
   TallyMappingsInput,
+  TallyPaymentLog,
+  TallyPaymentPreviewBundle,
+  TallyPaymentPushRequest,
   TallyPushBothResult,
   TallyPushQueueRow,
   TallyPushRequest,
@@ -88,6 +91,9 @@ export type {
   TallyManualDoneResult,
   TallyMappingsBundle,
   TallyMappingsInput,
+  TallyPaymentLog,
+  TallyPaymentPreviewBundle,
+  TallyPaymentPushRequest,
   TallyPushBothResult,
   TallyPushQueueRow,
   TallyPushRequest,
@@ -274,5 +280,19 @@ export const tallyService = {
     logId: string,
   ): Promise<TallyAIDiagnosisResult> {
     return TallyBindings.DiagnoseLogError(logKind, logId);
+  },
+
+  // Payment Vouchers
+  previewPaymentVoucher(paymentId: string): Promise<TallyPaymentPreviewBundle> {
+    return TallyBindings.PreviewPaymentVoucher(paymentId);
+  },
+  listPaymentPushLogs(paymentId = ''): Promise<TallyPaymentLog[]> {
+    return TallyBindings.ListPaymentPushLogs(paymentId).then((r) => r ?? []);
+  },
+  exportPaymentVoucherXml(req: TallyPaymentPushRequest): Promise<TallyXMLResult> {
+    return TallyBindings.ExportPaymentVoucherXML(req);
+  },
+  pushPaymentVoucher(req: TallyPaymentPushRequest): Promise<TallyPushResult> {
+    return TallyBindings.PushPaymentVoucher(req);
   },
 };

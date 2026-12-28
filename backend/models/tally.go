@@ -33,6 +33,10 @@ type TallySettings struct {
 	ExpenseLineRefSource      string `json:"expenseLineRefSource"`
 	ExpenseNarrationTemplate  string `json:"expenseNarrationTemplate"`
 	ExpenseGoLiveDate         string `json:"expenseGoLiveDate"`
+	PaymentVoucherType        string `json:"paymentVoucherType"`
+	ForexGainLedger           string `json:"forexGainLedger"`
+	ForexLossLedger           string `json:"forexLossLedger"`
+	BankChargesLedger         string `json:"bankChargesLedger"`
 	LastSyncedAt              string `json:"lastSyncedAt"`
 	UpdatedAt                 string `json:"updatedAt"`
 	UpdatedBy                 string `json:"updatedBy"`
@@ -70,6 +74,10 @@ type TallySettingsInput struct {
 	ExpenseLineRefSource      string `json:"expenseLineRefSource"`
 	ExpenseNarrationTemplate  string `json:"expenseNarrationTemplate"`
 	ExpenseGoLiveDate         string `json:"expenseGoLiveDate"`
+	PaymentVoucherType        string `json:"paymentVoucherType"`
+	ForexGainLedger           string `json:"forexGainLedger"`
+	ForexLossLedger           string `json:"forexLossLedger"`
+	BankChargesLedger         string `json:"bankChargesLedger"`
 }
 
 // TallyLedger mirrors a cached ledger master synced read-only from Tally Prime.
@@ -764,4 +772,53 @@ type TallyAIDiagnosisResult struct {
 	ActionSteps       []string `json:"actionSteps"`
 	SourceEngine      string   `json:"sourceEngine"` // DETERMINISTIC | AI
 	ModelUsed         string   `json:"modelUsed"`
+}
+
+// TallyPaymentLog mirrors a row in tally_payment_logs.
+type TallyPaymentLog struct {
+	ID                 string `json:"id"`
+	PaymentID          string `json:"paymentId"`
+	VoucherType        string `json:"voucherType"`
+	VoucherDate        string `json:"voucherDate"`
+	TotalAmountINR     int64  `json:"totalAmountInr"`
+	PrimaryRefNo       string `json:"primaryRefNo"`
+	PartyLedgerName    string `json:"partyLedgerName"`
+	BankLedgerName     string `json:"bankLedgerName"`
+	Narration          string `json:"narration"`
+	RemoteID           string `json:"remoteId"`
+	Status             string `json:"status"`
+	TallyMasterID      string `json:"tallyMasterId"`
+	TallyVoucherNumber string `json:"tallyVoucherNumber"`
+	TallyCompanyGUID   string `json:"tallyCompanyGuid"`
+	AlteredCount       int    `json:"alteredCount"`
+	SourceHash         string `json:"sourceHash"`
+	RequestXML         string `json:"requestXml"`
+	ResponseXML        string `json:"responseXml"`
+	ErrorMessage       string `json:"errorMessage"`
+	PushedBy           string `json:"pushedBy"`
+	PushedAt           string `json:"pushedAt"`
+	ResetReason        string `json:"resetReason"`
+	ResetBy            string `json:"resetBy"`
+	ResetAt            string `json:"resetAt"`
+}
+
+// TallyPaymentPreviewBundle bundles a payment voucher preview, eligibility, missing mappings, and push logs.
+type TallyPaymentPreviewBundle struct {
+	PaymentID        string              `json:"paymentId"`
+	VoucherNumber    string              `json:"voucherNumber"`
+	Eligible         bool                `json:"eligible"`
+	IneligibleReason string              `json:"ineligibleReason"`
+	MissingMappings  []string            `json:"missingMappings,omitempty"`
+	Preview          *TallyVoucherPreview `json:"preview,omitempty"`
+	Logs             []TallyPaymentLog   `json:"logs,omitempty"`
+}
+
+// TallyPaymentPushRequest carries operator-confirmed fields for payment XML export or live push.
+type TallyPaymentPushRequest struct {
+	PaymentID          string `json:"paymentId"`
+	VoucherDate        string `json:"voucherDate,omitempty"`
+	VoucherNumber      string `json:"voucherNumber,omitempty"`
+	Narration          string `json:"narration,omitempty"`
+	BankLedgerOverride string `json:"bankLedgerOverride,omitempty"`
+	ExpectedSourceHash string `json:"expectedSourceHash,omitempty"`
 }

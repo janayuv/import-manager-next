@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   Filter,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -26,6 +27,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -52,6 +54,7 @@ import {
   type MonthlyImportReport,
 } from '@/services/expense-service';
 import { optionsService } from '@/services/master-service';
+import { paymentPOService, type CompanyBankAccount } from '@/services/payment-po-service';
 
 const MONTH_NAMES = [
   'January',
@@ -114,6 +117,12 @@ export function MonthlyImportReportPage() {
 
   // Excluded categories dialog state
   const [catDialogOpen, setCatDialogOpen] = React.useState(false);
+  const [batchModalOpen, setBatchModalOpen] = React.useState(false);
+  const [batchTitle, setBatchTitle] = React.useState('');
+  const [batchNotes, setBatchNotes] = React.useState('');
+  const [batchBankId, setBatchBankId] = React.useState('');
+  const [batchBanks, setBatchBanks] = React.useState<CompanyBankAccount[]>([]);
+  const [creatingBatch, setCreatingBatch] = React.useState(false);
   const [draftExcludedCats, setDraftExcludedCats] = React.useState<string[]>([]);
   const [newCatInput, setNewCatInput] = React.useState('');
   const [knownCategories, setKnownCategories] = React.useState<string[]>([]);
@@ -326,6 +335,45 @@ export function MonthlyImportReportPage() {
     void runExcelExport();
   };
 
+  const handleOpenBatchModal = async () => {
+    setBatchTitle(`Monthly Import Payment Approval - ${report.monthLabel}`);
+    setBatchNotes('');
+    setBatchModalOpen(true);
+    if (typeof paymentPOService.listCompanyBankAccounts === 'function') {
+      try {
+        const list = await paymentPOService.listCompanyBankAccounts(false);
+        setBatchBanks(list || []);
+        const def = (list || []).find((b) => b.isDefault) || list?.[0];
+        setBatchBankId(def?.id || '');
+      } catch {
+        setBatchBanks([]);
+      }
+    }
+  };
+
+  const handleCreateBatch = async () => {
+    setCreatingBatch(true);
+    try {
+      const res = await paymentPOService.createApprovalBatch({
+        batchMonth: report.monthLabel,
+        title: batchTitle.trim(),
+        bankAccountId: batchBankId,
+        notes: batchNotes.trim(),
+        shipmentIds: report.rows.map((r) => r.shipmentId),
+      });
+      const skipMsg =
+        res.skippedInvoices && res.skippedInvoices.length > 0
+          ? ` (${res.skippedInvoices.length} already paid/reserved skipped)`
+          : '';
+      toast.success(`Created batch ${res.batchNumber} with ${res.voucherCount} draft voucher(s)${skipMsg}`);
+      setBatchModalOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingBatch(false);
+    }
+  };
+
   const yearOptions = React.useMemo(() => {
     const current = new Date().getFullYear();
     const list: number[] = [];
@@ -414,6 +462,18 @@ export function MonthlyImportReportPage() {
             <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
+
+          {canWrite && report.rows.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleOpenBatchModal()}
+            >
+              <Layers className="mr-1.5 h-4 w-4" />
+              Create Payment Batch
+            </Button>
+          )}
 
           <Button
             type="button"
@@ -901,6 +961,72 @@ export function MonthlyImportReportPage() {
               }}
             >
               Export Anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={batchModalOpen} onOpenChange={setBatchModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create Monthly Payment Approval Batch</DialogTitle>
+            <DialogDescription>
+              Generates one consolidated approval annexure and one draft payment voucher per supplier &amp; currency for{' '}
+              {report.monthLabel}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="rounded-md border bg-muted/30 p-3 space-y-1">
+              <div className="font-semibold">Included Invoices: {report.rows.length}</div>
+              <div className="flex flex-wrap gap-3 text-muted-foreground">
+                {(report.grandTotals || []).map((g) => (
+                  <span key={g.currency} className="font-medium text-foreground">
+                    {g.currency} {Number(g.totalFcValue || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} ({g.invoiceCount})
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div>
+              <Label className="text-xs">Batch Title</Label>
+              <Input
+                value={batchTitle}
+                onChange={(e) => setBatchTitle(e.target.value)}
+                className="mt-1 text-xs"
+              />
+            </div>
+            {batchBanks.length > 0 && (
+              <div>
+                <Label className="text-xs">Default Remitting AD Bank</Label>
+                <Select value={batchBankId} onValueChange={setBatchBankId}>
+                  <SelectTrigger className="mt-1 text-xs">
+                    <SelectValue placeholder="Select AD bank account" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {batchBanks.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {b.bankName} {b.accountNumber ? `(${b.accountNumber})` : ''}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            <div>
+              <Label className="text-xs">Notes</Label>
+              <Input
+                value={batchNotes}
+                onChange={(e) => setBatchNotes(e.target.value)}
+                placeholder="Optional approval batch notes..."
+                className="mt-1 text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setBatchModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={creatingBatch} onClick={() => void handleCreateBatch()}>
+              {creatingBatch ? 'Creating Batch...' : 'Create Draft Batch'}
             </Button>
           </DialogFooter>
         </DialogContent>

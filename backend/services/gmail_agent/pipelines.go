@@ -568,7 +568,7 @@ func (s *Service) ApproveSubProposal(in models.ApproveGmailSubProposalInput) (mo
 		}
 		if existingPayID == "" {
 			_ = db.QueryRowContext(ctx,
-				`SELECT id FROM payments WHERE notes LIKE ? AND deleted_at IS NULL LIMIT 1`,
+				`SELECT id FROM payments WHERE notes LIKE ? AND deleted_at IS NULL AND status != 'CANCELLED' LIMIT 1`,
 				"%(proposal "+propID+")%",
 			).Scan(&existingPayID)
 		}

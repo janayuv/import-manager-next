@@ -270,6 +270,10 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 	if got := findActivity(t, stateDraftPay, "SUPPLIER_PAYMENT").Status; got != "PENDING" {
 		t.Fatalf("expected SUPPLIER_PAYMENT == PENDING when only DRAFT payment exists, got %s", got)
 	}
+	// Cancel the draft payment so its balance reservation is released before creating the real $400 + $600 payments
+	if _, err := env.db.Exec(`UPDATE payments SET status = 'CANCELLED' WHERE id = 'PAY-DRAFT-01'`); err != nil {
+		t.Fatalf("cancel draft payment: %v", err)
+	}
 
 	// Partial supplier payment -> IN_PROGRESS
 	pay1, err := env.paymentSvc.CreatePayment(models.PaymentInput{

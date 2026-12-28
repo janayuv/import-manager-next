@@ -422,6 +422,18 @@ func withDefaultTallySettings(s models.TallySettings) models.TallySettings {
 	if strings.TrimSpace(s.BOEAdvanceRefType) == "" {
 		s.BOEAdvanceRefType = "New Ref"
 	}
+	if strings.TrimSpace(s.PaymentVoucherType) == "" {
+		s.PaymentVoucherType = "Payment"
+	}
+	if strings.TrimSpace(s.ForexGainLedger) == "" {
+		s.ForexGainLedger = "Foreign Exchange Gain"
+	}
+	if strings.TrimSpace(s.ForexLossLedger) == "" {
+		s.ForexLossLedger = "Foreign Exchange Loss"
+	}
+	if strings.TrimSpace(s.BankChargesLedger) == "" {
+		s.BankChargesLedger = "Bank Charges"
+	}
 	return withDefaultExpenseTallySettings(s)
 }
 

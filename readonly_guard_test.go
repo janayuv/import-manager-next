@@ -113,6 +113,8 @@ func TestReadOnlyGuardAllowListAndBlocking(t *testing.T) {
 		tallyPkgPrefix + "RunPrePushAudit":             true,
 		tallyPkgPrefix + "AcknowledgeAuditFinding":     true,
 		tallyPkgPrefix + "DiagnoseLogError":            true,
+		tallyPkgPrefix + "ExportPaymentVoucherXML":     true,
+		tallyPkgPrefix + "PushPaymentVoucher":          true,
 	}
 	tallyType := reflect.TypeOf(tally.NewControlService(rt.Tally))
 	if tallyType == nil {

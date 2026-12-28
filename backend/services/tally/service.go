@@ -142,7 +142,7 @@ func (s *Service) recoverInterruptedPushesLocked(db *sql.DB) error {
 		return nil
 	}
 	const recoveryMsg = "Interrupted before Tally response was received; run Verify in Tally"
-	for _, table := range []string{"tally_voucher_logs", "tally_expense_logs"} {
+	for _, table := range []string{"tally_voucher_logs", "tally_expense_logs", "tally_payment_logs"} {
 		query := fmt.Sprintf(`
 			UPDATE %s
 			SET status = 'UNKNOWN',
@@ -353,6 +353,10 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 		ExpenseLineRefSource:      expLineRefSource,
 		ExpenseNarrationTemplate:  defaultIfEmpty(in.ExpenseNarrationTemplate, DefaultExpenseNarrationTemplate),
 		ExpenseGoLiveDate:         expGoLiveNorm,
+		PaymentVoucherType:        defaultIfEmpty(in.PaymentVoucherType, defaultIfEmpty(before.PaymentVoucherType, "Payment")),
+		ForexGainLedger:           defaultIfEmpty(in.ForexGainLedger, defaultIfEmpty(before.ForexGainLedger, "Foreign Exchange Gain")),
+		ForexLossLedger:           defaultIfEmpty(in.ForexLossLedger, defaultIfEmpty(before.ForexLossLedger, "Foreign Exchange Loss")),
+		BankChargesLedger:         defaultIfEmpty(in.BankChargesLedger, defaultIfEmpty(before.BankChargesLedger, "Bank Charges")),
 		LastSyncedAt:              before.LastSyncedAt,
 		UpdatedAt:                 now,
 		UpdatedBy:                 sess.UserID,
@@ -370,8 +374,9 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
 				expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
 				expense_line_ref_source, expense_narration_template, expense_go_live_date,
+				payment_voucher_type, forex_gain_ledger, forex_loss_ledger, bank_charges_ledger,
 				last_synced_at, updated_at, updated_by
-			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				server_url = excluded.server_url,
 				tally_company_name = excluded.tally_company_name,
@@ -403,6 +408,10 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 				expense_line_ref_source = excluded.expense_line_ref_source,
 				expense_narration_template = excluded.expense_narration_template,
 				expense_go_live_date = excluded.expense_go_live_date,
+				payment_voucher_type = excluded.payment_voucher_type,
+				forex_gain_ledger = excluded.forex_gain_ledger,
+				forex_loss_ledger = excluded.forex_loss_ledger,
+				bank_charges_ledger = excluded.bank_charges_ledger,
 				updated_at = excluded.updated_at,
 				updated_by = excluded.updated_by`,
 			after.ServerURL, after.TallyCompanyName, after.TallyCompanyGUID, after.TallyLockDate,
@@ -413,6 +422,7 @@ func (s *Service) SaveSettings(in models.TallySettingsInput) (models.TallySettin
 			after.ExpenseVoucherType, after.ExpenseCGSTLedger, after.ExpenseSGSTLedger, after.ExpenseIGSTLedger,
 			after.ExpenseTDSLedger, after.ExpenseRoundOffLedger, after.ExpenseDefaultVoucherDate,
 			after.ExpenseLineRefSource, after.ExpenseNarrationTemplate, after.ExpenseGoLiveDate,
+			after.PaymentVoucherType, after.ForexGainLedger, after.ForexLossLedger, after.BankChargesLedger,
 			after.LastSyncedAt, after.UpdatedAt, after.UpdatedBy,
 		); execErr != nil {
 			return fmt.Errorf("save tally_settings: %w", execErr)
@@ -2697,6 +2707,8 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		       expense_voucher_type, expense_cgst_ledger, expense_sgst_ledger, expense_igst_ledger,
 		       expense_tds_ledger, expense_round_off_ledger, expense_default_voucher_date,
 		       expense_line_ref_source, expense_narration_template, expense_go_live_date,
+		       COALESCE(payment_voucher_type, 'Payment'), COALESCE(forex_gain_ledger, 'Foreign Exchange Gain'),
+		       COALESCE(forex_loss_ledger, 'Foreign Exchange Loss'), COALESCE(bank_charges_ledger, 'Bank Charges'),
 		       last_synced_at, updated_at, updated_by
 		FROM tally_settings
 		WHERE id = 1`,
@@ -2709,6 +2721,7 @@ func loadTallySettings(db *sql.DB) (models.TallySettings, error) {
 		&s.ExpenseVoucherType, &s.ExpenseCGSTLedger, &s.ExpenseSGSTLedger, &s.ExpenseIGSTLedger,
 		&s.ExpenseTDSLedger, &s.ExpenseRoundOffLedger, &s.ExpenseDefaultVoucherDate,
 		&s.ExpenseLineRefSource, &s.ExpenseNarrationTemplate, &s.ExpenseGoLiveDate,
+		&s.PaymentVoucherType, &s.ForexGainLedger, &s.ForexLossLedger, &s.BankChargesLedger,
 		&s.LastSyncedAt, &s.UpdatedAt, &s.UpdatedBy,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -122,6 +122,10 @@ const DEFAULT_SETTINGS_INPUT: TallySettingsInput = {
   expenseNarrationTemplate:
     '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
   expenseGoLiveDate: '',
+  paymentVoucherType: 'Payment',
+  forexGainLedger: 'Foreign Exchange Gain',
+  forexLossLedger: 'Foreign Exchange Loss',
+  bankChargesLedger: 'Bank Charges',
 };
 
 function settingsToInput(s: TallySettings): TallySettingsInput {
@@ -158,6 +162,10 @@ function settingsToInput(s: TallySettings): TallySettingsInput {
       s.expenseNarrationTemplate ||
       '{ExpenseLabel} for {Supplier} INVOICE NO {ShipInvRef}[ BOE No {BOERef}][ and TDS deducted @ {TDSRate}% on Rs {BaseINR} Rs {TDSINR}]',
     expenseGoLiveDate: s.expenseGoLiveDate || '',
+    paymentVoucherType: s.paymentVoucherType || 'Payment',
+    forexGainLedger: s.forexGainLedger || 'Foreign Exchange Gain',
+    forexLossLedger: s.forexLossLedger || 'Foreign Exchange Loss',
+    bankChargesLedger: s.bankChargesLedger || 'Bank Charges',
   };
 }
 

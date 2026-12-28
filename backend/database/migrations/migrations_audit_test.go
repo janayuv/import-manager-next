@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 42 {
-		t.Fatalf("expected 42 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 44 {
+		t.Fatalf("expected 44 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -52,9 +52,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 201 tables, 1 view
-	if len(tables) != 201 {
-		t.Errorf("expected exactly 201 tables, got %d", len(tables))
+	// Verify exact count: 206 tables, 1 view
+	if len(tables) != 206 {
+		t.Errorf("expected exactly 206 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -1111,5 +1111,138 @@ func TestMigration0042_ShipmentPaymentReportExcludedColumn(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE shipments SET payment_report_excluded = 2 WHERE id = 'SHP-M42'`); err == nil {
 		t.Fatalf("expected CHECK constraint to reject payment_report_excluded=2")
+	}
+}
+
+func TestMigration0043_PaymentsRebuildAndTables(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre43 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 42 {
+			pre43 = append(pre43, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.24.0", pre43, nil); err != nil {
+		t.Fatalf("apply migrations 1..42: %v", err)
+	}
+
+	// Seed supplier, legacy payments (USD with fx=1.0, USD with fx=85.0, INR with fx=1.0), and an allocation
+	stmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, is_active) VALUES ('SUP-M43', 'Test Sup 43', 'KR', 't43@sup.kr', 1)`,
+		`INSERT INTO payments (id, voucher_number, payment_date, supplier_id, payment_type, payment_mode, currency, exchange_rate, total_amount, status, created_by)
+		 VALUES ('PAY-M43-LEGACY', 'PAY-2026-0001', '2026-11-01', 'SUP-M43', 'SINGLE_INVOICE', 'TT', 'USD', 1.0, 1000.0, 'PROCESSED', 'admin')`,
+		`INSERT INTO payments (id, voucher_number, payment_date, supplier_id, payment_type, payment_mode, currency, exchange_rate, total_amount, status, created_by)
+		 VALUES ('PAY-M43-FX', 'PAY-2026-0002', '2026-11-02', 'SUP-M43', 'SINGLE_INVOICE', 'TT', 'USD', 85.0, 1000.0, 'PROCESSED', 'admin')`,
+		`INSERT INTO payments (id, voucher_number, payment_date, supplier_id, payment_type, payment_mode, currency, exchange_rate, total_amount, status, created_by)
+		 VALUES ('PAY-M43-INR', 'PAY-2026-0003', '2026-11-03', 'SUP-M43', 'SINGLE_INVOICE', 'RTGS', 'INR', 1.0, 50000.0, 'PROCESSED', 'admin')`,
+		`INSERT INTO payment_allocations (id, payment_id, gross_amount, advance_adjusted, deductions, net_paid_amount)
+		 VALUES ('ALLOC-M43-1', 'PAY-M43-LEGACY', 1000.0, 0.0, 0.0, 1000.0)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	res, err := migrations.Run(ctx, db, "2.25.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0043) failed: %v", err)
+	}
+	if res.CurrentVersion < 43 {
+		t.Fatalf("expected CurrentVersion >= 43, got %d", res.CurrentVersion)
+	}
+
+	// Verify foreign key integrity
+	fkRows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatalf("PRAGMA foreign_key_check failed: %v", err)
+	}
+	defer fkRows.Close()
+	if fkRows.Next() {
+		t.Fatalf("expected 0 foreign_key_check violations after 0043")
+	}
+
+	// Verify inr_equivalent backfill
+	var legacyINR, fxINR, inrINR sql.NullFloat64
+	_ = db.QueryRowContext(ctx, `SELECT inr_equivalent FROM payments WHERE id = 'PAY-M43-LEGACY'`).Scan(&legacyINR)
+	_ = db.QueryRowContext(ctx, `SELECT inr_equivalent FROM payments WHERE id = 'PAY-M43-FX'`).Scan(&fxINR)
+	_ = db.QueryRowContext(ctx, `SELECT inr_equivalent FROM payments WHERE id = 'PAY-M43-INR'`).Scan(&inrINR)
+
+	if legacyINR.Valid {
+		t.Fatalf("expected NULL inr_equivalent for legacy non-INR fx=1.0 payment, got %.2f", legacyINR.Float64)
+	}
+	if !fxINR.Valid || fxINR.Float64 != 85000.0 {
+		t.Fatalf("expected inr_equivalent 85000.0 for fx=85.0 payment, got %+v", fxINR)
+	}
+	if !inrINR.Valid || inrINR.Float64 != 50000.0 {
+		t.Fatalf("expected inr_equivalent 50000.0 for INR payment, got %+v", inrINR)
+	}
+
+	// Verify ADVANCE_ADJUSTMENT payment_type is accepted
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO payments (id, voucher_number, payment_date, supplier_id, payment_type, payment_mode, currency, exchange_rate, total_amount, status)
+		VALUES ('PAY-M43-ADJ', 'PAY/26-27/0001', '2026-11-05', 'SUP-M43', 'ADVANCE_ADJUSTMENT', 'WIRE_TRANSFER', 'USD', 85.0, 0.0, 'PROCESSED')
+	`); err != nil {
+		t.Fatalf("expected ADVANCE_ADJUSTMENT payment_type to succeed: %v", err)
+	}
+}
+
+func TestMigration0044_PaymentsPhase4Schema(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.26.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0044) failed: %v", err)
+	}
+	if res.CurrentVersion != 44 {
+		t.Fatalf("expected CurrentVersion 44, got %d", res.CurrentVersion)
+	}
+
+	// Verify shipments FEMA columns
+	var hasContractDue, hasBankExt int
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('shipments') WHERE name = 'contract_due_date'`).Scan(&hasContractDue)
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('shipments') WHERE name = 'bank_extended_due_date'`).Scan(&hasBankExt)
+	if hasContractDue != 1 || hasBankExt != 1 {
+		t.Fatalf("expected FEMA due date columns on shipments, got contract=%d ext=%d", hasContractDue, hasBankExt)
+	}
+
+	// Verify company_bank_accounts.tally_ledger_name
+	var hasBankLedger int
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('company_bank_accounts') WHERE name = 'tally_ledger_name'`).Scan(&hasBankLedger)
+	if hasBankLedger != 1 {
+		t.Fatalf("expected tally_ledger_name on company_bank_accounts")
+	}
+
+	// Verify tally_settings payment columns
+	var hasPaySettings int
+	_ = db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pragma_table_info('tally_settings')
+		WHERE name IN ('payment_voucher_type','forex_gain_ledger','forex_loss_ledger','bank_charges_ledger')
+	`).Scan(&hasPaySettings)
+	if hasPaySettings != 4 {
+		t.Fatalf("expected 4 payment columns on tally_settings, got %d", hasPaySettings)
+	}
+
+	// Verify tally_payment_logs table & active push unique index
+	var hasTable, hasIdx int
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='tally_payment_logs'`).Scan(&hasTable)
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='idx_tally_payment_active_push'`).Scan(&hasIdx)
+	if hasTable != 1 || hasIdx != 1 {
+		t.Fatalf("expected tally_payment_logs table and idx_tally_payment_active_push index, got table=%d idx=%d", hasTable, hasIdx)
 	}
 }

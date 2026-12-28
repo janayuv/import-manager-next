@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MonthlyImportReportPage } from '@/pages/MonthlyImportReportPage';
 import { reportsService, type MonthlyImportReport } from '@/services/expense-service';
 import { exportMonthlyImportExcel } from '@/lib/monthly-import-export';
+import { paymentPOService } from '@/services/payment-po-service';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -43,6 +44,18 @@ vi.mock('@/services/master-service', () => ({
 
 vi.mock('@/lib/monthly-import-export', () => ({
   exportMonthlyImportExcel: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/services/payment-po-service', () => ({
+  paymentPOService: {
+    listCompanyBankAccounts: vi.fn().mockResolvedValue([]),
+    createApprovalBatch: vi.fn().mockResolvedValue({
+      id: 'batch-1',
+      batchNumber: 'MAB/26-27/0001',
+      voucherCount: 2,
+      skippedInvoices: [],
+    }),
+  },
 }));
 
 const sampleReport: MonthlyImportReport = {
@@ -264,6 +277,25 @@ describe('MonthlyImportReportPage', () => {
 
     await waitFor(() => {
       expect(reportsService.setMonthlyImportExcludedCategories).toHaveBeenCalledWith(['Sample', 'FOC', 'Warranty']);
+    });
+  });
+
+  it('creates a Monthly Payment Approval Batch from the report rows', async () => {
+    render(<MonthlyImportReportPage />);
+
+    const batchBtn = await screen.findByRole('button', { name: /Create Payment Batch/i });
+    fireEvent.click(batchBtn);
+
+    expect(await screen.findByText('Create Monthly Payment Approval Batch')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Create Draft Batch/i }));
+
+    await waitFor(() => {
+      expect(paymentPOService.createApprovalBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchMonth: 'November-2026',
+          shipmentIds: ['SHP-1', 'SHP-2', 'SHP-3'],
+        }),
+      );
     });
   });
 });

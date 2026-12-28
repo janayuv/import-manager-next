@@ -19,7 +19,7 @@ var AllRoles = []Role{
 	RoleViewer,
 }
 
-// Permission constants matching the canonical 26 Import Manager permissions.
+// Permission constants matching the canonical 27 Import Manager permissions.
 const (
 	PermDataRead               = "data.read"
 	PermDataWrite              = "data.write"
@@ -47,6 +47,7 @@ const (
 	PermSecuritySessionRead    = "security.session_read"
 	PermSecurityLockoutManage  = "security.lockout_manage"
 	PermTallyPush              = "tally.push"
+	PermPaymentApprove         = "payment.approve"
 )
 
 var AllPermissions = []string{
@@ -76,6 +77,7 @@ var AllPermissions = []string{
 	PermSecuritySessionRead,
 	PermSecurityLockoutManage,
 	PermTallyPush,
+	PermPaymentApprove,
 }
 
 var managerPermissions = map[string]bool{
@@ -95,6 +97,7 @@ var managerPermissions = map[string]bool{
 	PermAutomationSystemAgent: true,
 	PermSecuritySessionRead:   true,
 	PermTallyPush:             true,
+	PermPaymentApprove:        true,
 }
 
 var operatorPermissions = map[string]bool{
@@ -147,7 +150,7 @@ func NormalizePermission(raw string) (string, bool) {
 	return "", false
 }
 
-// RoleHasPermission checks the canonical 4x26 RBAC matrix.
+// RoleHasPermission checks the canonical 4x27 RBAC matrix.
 func RoleHasPermission(role Role, perm string) bool {
 	canonPerm, ok := NormalizePermission(perm)
 	if !ok {

@@ -223,3 +223,23 @@ func (c *ControlService) AcknowledgeAuditFinding(findingID, reason string) (mode
 func (c *ControlService) DiagnoseLogError(logKind, logID string) (models.TallyAIDiagnosisResult, error) {
 	return c.svc.DiagnoseLogError(logKind, logID)
 }
+
+// PreviewPaymentVoucher builds a balanced whole-INR Tally Payment voucher preview for an import payment.
+func (c *ControlService) PreviewPaymentVoucher(paymentID string) (models.TallyPaymentPreviewBundle, error) {
+	return c.svc.PreviewPaymentVoucher(paymentID)
+}
+
+// ListPaymentPushLogs returns Tally payment voucher push logs for a payment voucher (or recent logs if empty).
+func (c *ControlService) ListPaymentPushLogs(paymentID string) ([]models.TallyPaymentLog, error) {
+	return c.svc.ListPaymentPushLogs(paymentID)
+}
+
+// ExportPaymentVoucherXML generates and records an offline Tally Payment XML export.
+func (c *ControlService) ExportPaymentVoucherXML(req models.TallyPaymentPushRequest) (models.TallyXMLResult, error) {
+	return c.svc.ExportPaymentVoucherXML(req)
+}
+
+// PushPaymentVoucher performs a live Tally Prime Payment voucher push with idempotency lock protection.
+func (c *ControlService) PushPaymentVoucher(req models.TallyPaymentPushRequest) (models.TallyPushResult, error) {
+	return c.svc.PushPaymentVoucher(req)
+}
