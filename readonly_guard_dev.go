@@ -168,7 +168,8 @@ var readOnlyAllowedMethods = map[string]bool{
 	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.GetMaterialTracking":          true,
 	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.GetPayment":                   true,
 	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.GetPurchaseOrder":             true,
-	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.ListInvoicePaymentCandidates": true,
+	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.ListInvoicePaymentCandidates":            true,
+	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.ListInvoicePaymentCandidatesWithOptions": true,
 	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.ListPayments":                 true,
 	"github.com/janayuv/import-manager-next/backend/services/payment_po.Service.ListPurchaseOrders":           true,
 

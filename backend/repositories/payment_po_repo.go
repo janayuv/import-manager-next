@@ -1364,9 +1364,27 @@ func (r *PaymentPORepository) DeletePaymentAttachment(id string) error {
 	return nil
 }
 
-// ListInvoicePaymentCandidates returns outstanding commercial invoices ready for payment allocation.
+// ListInvoicePaymentCandidates returns outstanding commercial invoices ready for payment allocation,
+// excluding cancelled shipments, non-payment categories (e.g. Sample, FOC), and manually excluded shipments.
 func (r *PaymentPORepository) ListInvoicePaymentCandidates(supplierID string) ([]models.InvoicePaymentCandidate, error) {
-	where := []string{"inv.deleted_at IS NULL", "s.deleted_at IS NULL"}
+	return r.ListInvoicePaymentCandidatesWithOptions(supplierID, false)
+}
+
+// ListInvoicePaymentCandidatesWithOptions returns outstanding commercial invoices ready for payment allocation.
+// When includeExcluded is true, non-payment sample/FOC and manually excluded shipments are returned flagged
+// with IsPaymentExcluded and ExclusionReason. Cancelled shipments are always excluded.
+func (r *PaymentPORepository) ListInvoicePaymentCandidatesWithOptions(supplierID string, includeExcluded bool) ([]models.InvoicePaymentCandidate, error) {
+	excludedCats, err := LoadPaymentExcludedCategories(r.db)
+	if err != nil {
+		return nil, err
+	}
+	excludedCatSet := BuildPaymentExcludedCategorySet(excludedCats)
+
+	where := []string{
+		"inv.deleted_at IS NULL",
+		"s.deleted_at IS NULL",
+		"LOWER(TRIM(COALESCE(s.status, ''))) <> 'cancelled'",
+	}
 	var args []any
 
 	if s := strings.TrimSpace(supplierID); s != "" {
@@ -1407,7 +1425,9 @@ func (r *PaymentPORepository) ListInvoicePaymentCandidates(supplierID string) ([
 		       COALESCE(sup.default_payment_terms_days, 30),
 		       COALESCE(s.status, ''),
 		       COALESCE(s.bl_awb_number, ''),
-		       COALESCE(bd.be_number, '')
+		       COALESCE(bd.be_number, ''),
+		       COALESCE(s.goods_category, ''),
+		       s.payment_report_excluded
 		FROM invoices inv
 		JOIN shipments s ON s.id = inv.shipment_id
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
@@ -1430,15 +1450,26 @@ func (r *PaymentPORepository) ListInvoicePaymentCandidates(supplierID string) ([
 		var c models.InvoicePaymentCandidate
 		var poTermsDesc string
 		var supTermDays int
+		var goodsCategory string
+		var paymentReportExcluded sql.NullInt64
 		if err := rows.Scan(
 			&c.InvoiceID, &c.ShipmentID, &c.SupplierID, &c.SupplierName,
 			&c.InvoiceNumber, &c.InvoiceDate, &c.Currency, &c.GrossAmount,
 			&c.AlreadyPaid, &c.DraftReserved, &c.AdvanceAdjusted,
 			&c.LinkedPOID, &c.LinkedPONumber, &poTermsDesc, &supTermDays,
 			&c.ShipmentStatus, &c.BLAWBNumber, &c.BOENumber,
+			&goodsCategory, &paymentReportExcluded,
 		); err != nil {
 			return nil, err
 		}
+
+		excluded, _, reason, _ := EvaluateShipmentPaymentExclusion(goodsCategory, paymentReportExcluded, excludedCatSet)
+		if excluded && !includeExcluded {
+			continue
+		}
+		c.GoodsCategory = strings.TrimSpace(goodsCategory)
+		c.IsPaymentExcluded = excluded
+		c.ExclusionReason = reason
 
 		c.Currency = normalizePaymentCurrency(c.Currency)
 		c.PendingBalance = math.Max(0, round2(c.GrossAmount-c.AlreadyPaid-c.DraftReserved))

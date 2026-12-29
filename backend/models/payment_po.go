@@ -264,6 +264,9 @@ type InvoicePaymentCandidate struct {
 	ShipmentStatus     string  `json:"shipmentStatus,omitempty"`
 	BLAWBNumber        string  `json:"blAwbNumber,omitempty"`
 	BOENumber          string  `json:"boeNumber,omitempty"`
+	GoodsCategory      string  `json:"goodsCategory,omitempty"`
+	IsPaymentExcluded  bool    `json:"isPaymentExcluded,omitempty"`
+	ExclusionReason    string  `json:"exclusionReason,omitempty"`
 }
 
 // AdvanceReconciliationSummary captures matching metrics between PO advance payments and commercial invoices.

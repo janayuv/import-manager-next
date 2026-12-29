@@ -761,4 +761,96 @@ describe('Purchase Orders, Payments & Advance Tracking Module', () => {
       expect(paymentPOService.deletePaymentAttachment).toHaveBeenCalledWith('att-1');
     });
   });
+
+  it('excludes Sample shipments by default in ProcessPaymentDialog and guards Select All when toggled on', async () => {
+    const normalInv = {
+      invoiceId: 'inv-normal',
+      shipmentId: 'ship-normal',
+      supplierId: 'sup-1',
+      supplierName: 'Precision Engineering Ltd',
+      invoiceNumber: 'INV-NORMAL-01',
+      invoiceDate: '2026-11-15',
+      currency: 'USD',
+      grossAmount: 5000,
+      alreadyPaid: 0,
+      draftReserved: 0,
+      advanceAdjusted: 0,
+      pendingBalance: 5000,
+      paymentTerm: 'Net 30 Days',
+      dueDate: '2026-12-15',
+      daysOverdue: 0,
+      isOverdue: false,
+      goodsCategory: 'Parts',
+      isPaymentExcluded: false,
+    };
+    const sampleInv = {
+      invoiceId: 'inv-sample',
+      shipmentId: 'ship-sample',
+      supplierId: 'sup-1',
+      supplierName: 'Precision Engineering Ltd',
+      invoiceNumber: 'INV-SAMPLE-01',
+      invoiceDate: '2026-11-16',
+      currency: 'USD',
+      grossAmount: 250,
+      alreadyPaid: 0,
+      draftReserved: 0,
+      advanceAdjusted: 0,
+      pendingBalance: 250,
+      paymentTerm: 'Net 30 Days',
+      dueDate: '2026-12-16',
+      daysOverdue: 0,
+      isOverdue: false,
+      goodsCategory: 'Sample',
+      isPaymentExcluded: true,
+      exclusionReason: 'Category: Sample',
+    };
+
+    vi.mocked(paymentPOService.listInvoiceCandidates).mockImplementation(async (_supId, includeExcluded) =>
+      includeExcluded ? [normalInv, sampleInv] : [normalInv],
+    );
+
+    render(
+      <AuthProvider>
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Process Payment/i }));
+
+    await waitFor(() => {
+      expect(paymentPOService.listInvoiceCandidates).toHaveBeenCalledWith('sup-1', false);
+    });
+    expect(await screen.findByText('INV-NORMAL-01')).toBeInTheDocument();
+    expect(screen.queryByText('INV-SAMPLE-01')).not.toBeInTheDocument();
+
+    // Toggle on "Show excluded / Sample shipments"
+    const toggle = screen.getByLabelText(/Show excluded \/ Sample shipments/i);
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(paymentPOService.listInvoiceCandidates).toHaveBeenCalledWith('sup-1', true);
+    });
+    expect(await screen.findByText('INV-SAMPLE-01')).toBeInTheDocument();
+    expect(screen.getByText('Category: Sample')).toBeInTheDocument();
+
+    // Select All must skip excluded sample shipments
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    const normalCheckbox = screen.getByLabelText('Select invoice INV-NORMAL-01') as HTMLInputElement;
+    const sampleCheckbox = screen.getByLabelText('Select invoice INV-SAMPLE-01') as HTMLInputElement;
+    expect(normalCheckbox.checked).toBe(true);
+    expect(sampleCheckbox.checked).toBe(false);
+
+    // Operator can manually select the sample invoice
+    fireEvent.click(sampleCheckbox);
+    expect(sampleCheckbox.checked).toBe(true);
+
+    // Toggling off hides and clears the sample invoice while keeping the normal invoice selected
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.queryByText('INV-SAMPLE-01')).not.toBeInTheDocument();
+    });
+    expect((screen.getByLabelText('Select invoice INV-NORMAL-01') as HTMLInputElement).checked).toBe(true);
+  });
 });

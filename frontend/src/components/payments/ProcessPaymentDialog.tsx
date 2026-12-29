@@ -97,6 +97,7 @@ export function ProcessPaymentDialog({
   // Candidates & POs
   const [candidateInvoices, setCandidateInvoices] = React.useState<InvoicePaymentCandidate[]>([]);
   const [supplierPOs, setSupplierPOs] = React.useState<PurchaseOrder[]>([]);
+  const [showExcludedSamples, setShowExcludedSamples] = React.useState(false);
 
   // Multi-invoice state
   const [availableFunds, setAvailableFunds] = React.useState<number>(50000);
@@ -134,6 +135,7 @@ export function ProcessPaymentDialog({
     setInvoiceSearch('');
     setAvailableFunds(50000);
     setBankMismatchWarnings([]);
+    setShowExcludedSamples(false);
   }, [open, bankAccounts, suppliers, defaultBankName, defaultBankAccountNo]);
 
   // CBIC hint
@@ -148,7 +150,7 @@ export function ProcessPaymentDialog({
       .catch(() => setCbicRateHint(null));
   }, [open, currency, paymentDate]);
 
-  // Load supplier candidates & POs on supplier change
+  // Reset selections and load POs on supplier change
   React.useEffect(() => {
     setSingleInvoiceId('');
     setSingleGross(0);
@@ -170,21 +172,86 @@ export function ProcessPaymentDialog({
     }
 
     paymentPOService
-      .listInvoiceCandidates(selectedSupplierId)
-      .then((candidates) => {
-        const list = candidates || [];
-        setCandidateInvoices(list);
-        if (list.length > 0 && list[0]?.currency) {
-          setCurrency(list[0].currency);
-        }
-      })
-      .catch(() => {});
-
-    paymentPOService
       .listPurchaseOrders({ supplierId: selectedSupplierId, page: 1, pageSize: 100 })
       .then((res) => setSupplierPOs(res.items || []))
       .catch(() => {});
   }, [selectedSupplierId]);
+
+  // Load invoice candidates on supplier or excluded-samples toggle change
+  React.useEffect(() => {
+    if (!selectedSupplierId) {
+      setCandidateInvoices([]);
+      return;
+    }
+
+    let cancelled = false;
+    paymentPOService
+      .listInvoiceCandidates(selectedSupplierId, showExcludedSamples)
+      .then((candidates) => {
+        if (cancelled) return;
+        const list = candidates || [];
+        const validIds = new Set(list.map((inv) => inv.invoiceId));
+        setCandidateInvoices(list);
+
+        setSelectedInvoices((prev) => {
+          let changed = false;
+          const next: Record<string, boolean> = {};
+          for (const [id, val] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = val;
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setInvoiceAllocations((prev) => {
+          let changed = false;
+          const next: Record<string, number> = {};
+          for (const [id, val] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = val;
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setInvoiceAdvAdj((prev) => {
+          let changed = false;
+          const next: Record<string, number> = {};
+          for (const [id, val] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = val;
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setInvoiceDeduct((prev) => {
+          let changed = false;
+          const next: Record<string, number> = {};
+          for (const [id, val] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = val;
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setSingleInvoiceId((prev) => {
+          if (prev && !validIds.has(prev)) {
+            setSingleGross(0);
+            setSingleAdvAdj(0);
+            setSingleDeduct(0);
+            return '';
+          }
+          return prev;
+        });
+
+        setCurrency((prevCurr) => {
+          if (list.length === 0) return prevCurr;
+          const norm = prevCurr.trim().toUpperCase();
+          const hasMatch = list.some((inv) => (inv.currency || 'USD').toUpperCase() === norm);
+          return hasMatch ? prevCurr : list[0]?.currency || prevCurr;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSupplierId, showExcludedSamples]);
 
   // FEMA Same-AD-Bank check
   React.useEffect(() => {
@@ -261,7 +328,7 @@ export function ProcessPaymentDialog({
     let budget = Number(availableFunds) || 0;
     const newAlloc: Record<string, number> = {};
     const newSel: Record<string, boolean> = {};
-    const pool = [...activeCurrencyCandidates];
+    const pool = activeCurrencyCandidates.filter((inv) => !inv.isPaymentExcluded);
 
     if (allocationStrategy === 'due_date') {
       pool.sort((a, b) => (b.daysOverdue || 0) - (a.daysOverdue || 0) || a.invoiceDate.localeCompare(b.invoiceDate));
@@ -502,7 +569,13 @@ export function ProcessPaymentDialog({
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 py-2 border-b mt-2">
             <div>
               <Label htmlFor="pay-supplier" className="text-xs">Supplier *</Label>
-              <Select value={selectedSupplierId} onValueChange={setSelectedSupplierId}>
+              <Select
+                value={selectedSupplierId}
+                onValueChange={(val) => {
+                  setShowExcludedSamples(false);
+                  setSelectedSupplierId(val);
+                }}
+              >
                 <SelectTrigger id="pay-supplier" className="text-xs mt-1">
                   <SelectValue placeholder="Select supplier" />
                 </SelectTrigger>
@@ -707,17 +780,32 @@ export function ProcessPaymentDialog({
               </div>
             </div>
 
-            {/* Search + Select All / Clear */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="relative w-64">
-                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  aria-label="Filter invoices by number, BL, BOE, or PO"
-                  value={invoiceSearch}
-                  onChange={(e) => setInvoiceSearch(e.target.value)}
-                  placeholder="Filter invoice, BL, BOE, PO..."
-                  className="h-8 pl-8 text-xs"
-                />
+            {/* Search + Show Excluded + Select All / Clear */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative w-64">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    aria-label="Filter invoices by number, BL, BOE, or PO"
+                    value={invoiceSearch}
+                    onChange={(e) => setInvoiceSearch(e.target.value)}
+                    placeholder="Filter invoice, BL, BOE, PO..."
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+                <label
+                  htmlFor="pay-show-excluded"
+                  className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none"
+                >
+                  <input
+                    id="pay-show-excluded"
+                    type="checkbox"
+                    checked={showExcludedSamples}
+                    onChange={(e) => setShowExcludedSamples(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-input"
+                  />
+                  Show excluded / Sample shipments
+                </label>
               </div>
               <div className="flex gap-1.5">
                 <Button
@@ -729,6 +817,7 @@ export function ProcessPaymentDialog({
                     const sel: Record<string, boolean> = {};
                     const alloc: Record<string, number> = { ...invoiceAllocations };
                     for (const inv of activeCurrencyCandidates) {
+                      if (inv.isPaymentExcluded) continue;
                       sel[inv.invoiceId] = true;
                       if (!alloc[inv.invoiceId]) alloc[inv.invoiceId] = inv.pendingBalance;
                     }
@@ -785,7 +874,16 @@ export function ProcessPaymentDialog({
                       const ded = invoiceDeduct[inv.invoiceId] || 0;
                       const net = Math.max(0, gross - adv - ded);
                       return (
-                        <TableRow key={inv.invoiceId} className={isSel ? 'bg-primary/5' : ''}>
+                        <TableRow
+                          key={inv.invoiceId}
+                          className={
+                            isSel
+                              ? 'bg-primary/5'
+                              : inv.isPaymentExcluded
+                              ? 'bg-warning-subtle/40'
+                              : ''
+                          }
+                        >
                           <TableCell className="p-2 text-center">
                             <input
                               type="checkbox"
@@ -807,6 +905,12 @@ export function ProcessPaymentDialog({
                           </TableCell>
                           <TableCell className="text-[10px] space-y-0.5">
                             <div className="flex flex-wrap gap-1">
+                              {inv.goodsCategory && <Badge variant="secondary" className="text-[10px]">{inv.goodsCategory}</Badge>}
+                              {inv.isPaymentExcluded && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  {inv.exclusionReason || 'Excluded (Sample/FOC)'}
+                                </Badge>
+                              )}
                               {inv.shipmentStatus && <Badge variant="outline" className="text-[10px]">{inv.shipmentStatus}</Badge>}
                               {inv.boeNumber && <Badge variant="outline" className="text-[10px] font-mono">BOE {inv.boeNumber}</Badge>}
                             </div>
@@ -888,6 +992,21 @@ export function ProcessPaymentDialog({
 
           {/* TAB 2: Single Invoice */}
           <TabsContent value="single_invoice" className="space-y-4 pt-2">
+            <div className="flex items-center justify-end">
+              <label
+                htmlFor="pay-single-show-excluded"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none"
+              >
+                <input
+                  id="pay-single-show-excluded"
+                  type="checkbox"
+                  checked={showExcludedSamples}
+                  onChange={(e) => setShowExcludedSamples(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-input"
+                />
+                Show excluded / Sample shipments
+              </label>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <Label htmlFor="pay-single-invoice" className="text-xs">Select Commercial Invoice *</Label>
@@ -911,10 +1030,23 @@ export function ProcessPaymentDialog({
                     {candidateInvoices.map((inv) => (
                       <SelectItem key={inv.invoiceId} value={inv.invoiceId}>
                         {inv.invoiceNumber} - Balance: {inv.currency} {inv.pendingBalance.toFixed(2)} (Due: {inv.dueDate})
+                        {inv.isPaymentExcluded ? ` [Excluded: ${inv.exclusionReason || inv.goodsCategory || 'Sample/FOC'}]` : ''}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {(() => {
+                  const selInv = candidateInvoices.find((x) => x.invoiceId === singleInvoiceId);
+                  if (!selInv?.isPaymentExcluded) return null;
+                  return (
+                    <div className="mt-1.5 flex items-center gap-1.5 rounded-md border border-warning-border bg-warning-subtle px-2 py-1 text-[11px] text-warning">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Excluded non-payment shipment ({selInv.exclusionReason || selInv.goodsCategory || 'Sample/FOC'}). Confirm this is a billed sample before recording payment.
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <Label htmlFor="pay-single-gross" className="text-xs">Gross Payable Amount ({currency}) *</Label>

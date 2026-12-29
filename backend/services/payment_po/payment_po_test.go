@@ -1514,3 +1514,117 @@ func TestPaymentAttachmentsUploadListReadDelete(t *testing.T) {
 		t.Fatalf("expected 0 attachments after delete, got %d", len(listAfter))
 	}
 }
+
+func TestListInvoicePaymentCandidates_ExcludesSamplesAndCancelled(t *testing.T) {
+	svc, mgr := setupTestService(t)
+	defer mgr.Close()
+	db := mgr.DB()
+
+	var supID string
+	if err := db.QueryRow(`SELECT id FROM suppliers LIMIT 1`).Scan(&supID); err != nil {
+		t.Fatalf("query supplier: %v", err)
+	}
+
+	insertShipInv := func(shipID, invID, invNo, goodsCat, status string, excl any, val float64) {
+		t.Helper()
+		if _, err := db.Exec(`
+			INSERT INTO shipments (
+				id, supplier_id, invoice_number, invoice_date, goods_category,
+				invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+				status, payment_report_excluded
+			) VALUES (?, ?, ?, '2026-11-01', ?, ?, 'USD', 'FOB', 'SEA', 'STANDARD', ?, ?)`,
+			shipID, supID, invNo, goodsCat, val, status, excl,
+		); err != nil {
+			t.Fatalf("insert shipment %s: %v", shipID, err)
+		}
+		if _, err := db.Exec(`
+			INSERT INTO invoices (id, shipment_id, status, line_total_decimals, invoice_total_decimals)
+			VALUES (?, ?, 'FINALIZED', 2, 2)`, invID, shipID,
+		); err != nil {
+			t.Fatalf("insert invoice %s: %v", invID, err)
+		}
+	}
+
+	// 1. Normal commercial -> included
+	insertShipInv("ship-ex-1", "inv-ex-1", "INV-EX-NORMAL", "Parts", "delivered", nil, 1000)
+	// 2. Default sample (NULL) -> excluded by default, flagged when includeExcluded=true
+	insertShipInv("ship-ex-2", "inv-ex-2", "INV-EX-SAMPLE", "Sample", "delivered", nil, 250)
+	// 3. Paid sample override (0) -> included by default
+	insertShipInv("ship-ex-3", "inv-ex-3", "INV-EX-PAID-SMP", "Sample", "delivered", 0, 300)
+	// 4. Manually excluded (1) -> excluded by default, flagged when includeExcluded=true
+	insertShipInv("ship-ex-4", "inv-ex-4", "INV-EX-MANUAL", "Parts", "delivered", 1, 400)
+	// 5. Cancelled -> always excluded
+	insertShipInv("ship-ex-5", "inv-ex-5", "INV-EX-CANCEL", "Parts", "cancelled", nil, 500)
+
+	// Default list (excludes Sample, manual excluded, cancelled)
+	defCands, err := svc.ListInvoicePaymentCandidates(supID)
+	if err != nil {
+		t.Fatalf("ListInvoicePaymentCandidates: %v", err)
+	}
+	defMap := make(map[string]models.InvoicePaymentCandidate, len(defCands))
+	for _, c := range defCands {
+		defMap[c.InvoiceNumber] = c
+	}
+	if len(defCands) != 2 {
+		t.Fatalf("expected 2 default candidates (normal + paid sample override), got %d: %+v", len(defCands), defCands)
+	}
+	if _, ok := defMap["INV-EX-NORMAL"]; !ok {
+		t.Fatalf("expected INV-EX-NORMAL in default candidates")
+	}
+	if paidSmp, ok := defMap["INV-EX-PAID-SMP"]; !ok || paidSmp.IsPaymentExcluded || paidSmp.GoodsCategory != "Sample" {
+		t.Fatalf("expected INV-EX-PAID-SMP included with IsPaymentExcluded=false and GoodsCategory=Sample, got %+v", paidSmp)
+	}
+
+	// includeExcluded=true list (includes sample + manual, still excludes cancelled)
+	allCands, err := svc.ListInvoicePaymentCandidatesWithOptions(supID, true)
+	if err != nil {
+		t.Fatalf("ListInvoicePaymentCandidatesWithOptions(true): %v", err)
+	}
+	allMap := make(map[string]models.InvoicePaymentCandidate, len(allCands))
+	for _, c := range allCands {
+		allMap[c.InvoiceNumber] = c
+	}
+	if len(allCands) != 4 {
+		t.Fatalf("expected 4 candidates with includeExcluded=true (cancelled excluded), got %d: %+v", len(allCands), allCands)
+	}
+	if smp := allMap["INV-EX-SAMPLE"]; !smp.IsPaymentExcluded || smp.ExclusionReason != "Category: Sample" {
+		t.Fatalf("expected INV-EX-SAMPLE flagged Category: Sample, got %+v", smp)
+	}
+	if man := allMap["INV-EX-MANUAL"]; !man.IsPaymentExcluded || man.ExclusionReason != "Manually excluded" {
+		t.Fatalf("expected INV-EX-MANUAL flagged Manually excluded, got %+v", man)
+	}
+	if _, ok := allMap["INV-EX-CANCEL"]; ok {
+		t.Fatalf("expected cancelled shipment INV-EX-CANCEL to always be excluded")
+	}
+
+	// Custom app_settings category list ("Prototype") should be respected dynamically
+	insertShipInv("ship-ex-6", "inv-ex-6", "INV-EX-PROTO", "Prototype", "delivered", nil, 600)
+	if _, err := db.Exec(`
+		INSERT INTO app_settings (key, value, updated_at)
+		VALUES ('monthly_import_excluded_categories', '["Prototype"]', CURRENT_TIMESTAMP)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`); err != nil {
+		t.Fatalf("set custom excluded categories: %v", err)
+	}
+	customCands, err := svc.ListInvoicePaymentCandidates(supID)
+	if err != nil {
+		t.Fatalf("ListInvoicePaymentCandidates after custom categories: %v", err)
+	}
+	for _, c := range customCands {
+		if c.InvoiceNumber == "INV-EX-PROTO" {
+			t.Fatalf("expected INV-EX-PROTO to be excluded by custom category setting")
+		}
+	}
+	customAll, err := svc.ListInvoicePaymentCandidatesWithOptions(supID, true)
+	if err != nil {
+		t.Fatalf("ListInvoicePaymentCandidatesWithOptions after custom categories: %v", err)
+	}
+	foundProtoFlagged := false
+	for _, c := range customAll {
+		if c.InvoiceNumber == "INV-EX-PROTO" {
+			foundProtoFlagged = c.IsPaymentExcluded && c.ExclusionReason == "Category: Prototype"
+		}
+	}
+	if !foundProtoFlagged {
+		t.Fatalf("expected INV-EX-PROTO flagged 'Category: Prototype' when includeExcluded=true")
+	}
+}

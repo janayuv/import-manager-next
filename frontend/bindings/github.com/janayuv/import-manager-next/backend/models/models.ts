@@ -11679,6 +11679,9 @@ export class InvoicePaymentCandidate {
     "shipmentStatus"?: string;
     "blAwbNumber"?: string;
     "boeNumber"?: string;
+    "goodsCategory"?: string;
+    "isPaymentExcluded"?: boolean;
+    "exclusionReason"?: string;
 
     /** Creates a new InvoicePaymentCandidate instance. */
     constructor($$source: Partial<InvoicePaymentCandidate> = {}) {

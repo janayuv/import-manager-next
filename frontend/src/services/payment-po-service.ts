@@ -131,7 +131,10 @@ export const paymentPOService = {
   getPaymentSummary(req: PaymentPageRequest): Promise<PaymentSummary> {
     return PaymentPOBindings.GetPaymentSummary(req);
   },
-  listInvoiceCandidates(supplierId: string): Promise<InvoicePaymentCandidate[]> {
+  listInvoiceCandidates(supplierId: string, includeExcluded = false): Promise<InvoicePaymentCandidate[]> {
+    if (includeExcluded && typeof PaymentPOBindings.ListInvoicePaymentCandidatesWithOptions === 'function') {
+      return PaymentPOBindings.ListInvoicePaymentCandidatesWithOptions(supplierId, true);
+    }
     return PaymentPOBindings.ListInvoicePaymentCandidates(supplierId);
   },
 

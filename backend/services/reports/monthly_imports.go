@@ -11,22 +11,11 @@ import (
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/models"
+	"github.com/janayuv/import-manager-next/backend/repositories"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/tally"
 	"github.com/janayuv/import-manager-next/backend/validation"
 )
-
-const monthlyImportExcludedCategoriesKey = "monthly_import_excluded_categories"
-
-var defaultMonthlyImportExcludedCategories = []string{
-	"Sample",
-	"Samples",
-	"Sample Material",
-	"Sample Materials",
-	"FOC",
-	"Free Sample",
-	"Free of Charge",
-}
 
 type monthlyShipmentCandidate struct {
 	ID                    string
@@ -72,14 +61,11 @@ func (s *Service) GetMonthlyImportReport(req models.MonthlyImportReportRequest) 
 	monthEnd := fmt.Sprintf("%04d-%02d-%02d", req.Year, req.Month, lastDay)
 	monthLabel := fmt.Sprintf("%s-%04d", time.Month(req.Month).String(), req.Year)
 
-	excludedCategories, err := s.loadExcludedCategories()
+	excludedCategories, err := repositories.LoadPaymentExcludedCategories(s.db)
 	if err != nil {
 		return models.MonthlyImportReport{}, err
 	}
-	excludedCatSet := make(map[string]bool, len(excludedCategories))
-	for _, c := range excludedCategories {
-		excludedCatSet[strings.ToLower(strings.TrimSpace(c))] = true
-	}
+	excludedCatSet := repositories.BuildPaymentExcludedCategorySet(excludedCategories)
 
 	report := models.MonthlyImportReport{
 		Year:               req.Year,
@@ -189,23 +175,11 @@ func (s *Service) GetMonthlyImportReport(req models.MonthlyImportReportRequest) 
 		}
 
 		catTrimmed := strings.TrimSpace(sh.GoodsCategory)
-		isExcluded := false
-		exclusionSource := ""
-		exclusionReason := ""
-		exclusionMode := "auto"
-
-		if sh.PaymentReportExcluded.Valid && sh.PaymentReportExcluded.Int64 == 1 {
-			isExcluded = true
-			exclusionSource = "manual"
-			exclusionReason = "Manually excluded"
-			exclusionMode = "excluded"
-		} else if sh.PaymentReportExcluded.Valid && sh.PaymentReportExcluded.Int64 == 0 {
-			exclusionMode = "included"
-		} else if excludedCatSet[strings.ToLower(catTrimmed)] {
-			isExcluded = true
-			exclusionSource = "category"
-			exclusionReason = fmt.Sprintf("Category: %s", catTrimmed)
-		}
+		isExcluded, exclusionSource, exclusionReason, exclusionMode := repositories.EvaluateShipmentPaymentExclusion(
+			catTrimmed,
+			sh.PaymentReportExcluded,
+			excludedCatSet,
+		)
 
 		if isExcluded {
 			displayDesc := saved
@@ -410,7 +384,7 @@ func (s *Service) GetMonthlyImportExcludedCategories() ([]string, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
 		return nil, err
 	}
-	return s.loadExcludedCategories()
+	return repositories.LoadPaymentExcludedCategories(s.db)
 }
 
 // SetMonthlyImportExcludedCategories persists the list of goods categories auto-excluded from payment approval reports.
@@ -420,8 +394,8 @@ func (s *Service) SetMonthlyImportExcludedCategories(categories []string) ([]str
 		return nil, err
 	}
 
-	prev, _ := s.loadExcludedCategories()
-	normalized := normalizeCategoryList(categories)
+	prev, _ := repositories.LoadPaymentExcludedCategories(s.db)
+	normalized := repositories.NormalizePaymentCategoryList(categories)
 	blob, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("marshal excluded categories: %w", err)
@@ -431,13 +405,13 @@ func (s *Service) SetMonthlyImportExcludedCategories(categories []string) ([]str
 	if _, err := s.db.Exec(`
 		INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-		monthlyImportExcludedCategoriesKey, string(blob), nowUTC,
+		repositories.PaymentExcludedCategoriesSettingKey, string(blob), nowUTC,
 	); err != nil {
 		return nil, fmt.Errorf("save excluded categories: %w", err)
 	}
 
 	if s.audit != nil {
-		_ = s.audit.RecordTableAudit("app_settings", monthlyImportExcludedCategoriesKey, "UPDATE", sess.UserID, prev, normalized, nil)
+		_ = s.audit.RecordTableAudit("app_settings", repositories.PaymentExcludedCategoriesSettingKey, "UPDATE", sess.UserID, prev, normalized, nil)
 	}
 	return normalized, nil
 }
@@ -473,7 +447,7 @@ func (s *Service) SetShipmentPaymentReportExclusion(req models.SetShipmentPaymen
 		return models.SetShipmentPaymentReportExclusionResult{}, fmt.Errorf("load shipment %s: %w", shipmentID, err)
 	}
 
-	excludedCategories, err := s.loadExcludedCategories()
+	excludedCategories, err := repositories.LoadPaymentExcludedCategories(s.db)
 	if err != nil {
 		return models.SetShipmentPaymentReportExclusionResult{}, err
 	}
@@ -535,44 +509,6 @@ func (s *Service) SetShipmentPaymentReportExclusion(req models.SetShipmentPaymen
 		Mode:       mode,
 		Excluded:   excludedResult,
 	}, nil
-}
-
-func (s *Service) loadExcludedCategories() ([]string, error) {
-	var raw string
-	err := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, monthlyImportExcludedCategoriesKey).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		out := make([]string, len(defaultMonthlyImportExcludedCategories))
-		copy(out, defaultMonthlyImportExcludedCategories)
-		return out, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load excluded categories: %w", err)
-	}
-	var parsed []string
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		out := make([]string, len(defaultMonthlyImportExcludedCategories))
-		copy(out, defaultMonthlyImportExcludedCategories)
-		return out, nil
-	}
-	return normalizeCategoryList(parsed), nil
-}
-
-func normalizeCategoryList(in []string) []string {
-	out := make([]string, 0, len(in))
-	seen := make(map[string]bool, len(in))
-	for _, raw := range in {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		key := strings.ToLower(trimmed)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, trimmed)
-	}
-	return out
 }
 
 func (s *Service) loadMonthlyShipmentCandidates() ([]monthlyShipmentCandidate, error) {

@@ -248,6 +248,15 @@ export function ListInvoicePaymentCandidates(supplierID: string): $CancellablePr
 }
 
 /**
+ * ListInvoicePaymentCandidatesWithOptions returns outstanding commercial invoices, optionally including excluded/sample shipments.
+ */
+export function ListInvoicePaymentCandidatesWithOptions(supplierID: string, includeExcluded: boolean): $CancellablePromise<models$0.InvoicePaymentCandidate[]> {
+    return $Call.ByID(1385300799, supplierID, includeExcluded).then(($result: any) => {
+        return $$createType24($result);
+    });
+}
+
+/**
  * ListPaymentAttachments returns all attachments for a payment voucher.
  */
 export function ListPaymentAttachments(paymentID: string): $CancellablePromise<models$0.PaymentAttachment[]> {

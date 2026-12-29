@@ -313,6 +313,14 @@ func (s *Service) ListInvoicePaymentCandidates(supplierID string) ([]models.Invo
 	return s.repo.ListInvoicePaymentCandidates(supplierID)
 }
 
+// ListInvoicePaymentCandidatesWithOptions returns outstanding commercial invoices, optionally including excluded/sample shipments.
+func (s *Service) ListInvoicePaymentCandidatesWithOptions(supplierID string, includeExcluded bool) ([]models.InvoicePaymentCandidate, error) {
+	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListInvoicePaymentCandidatesWithOptions(supplierID, includeExcluded)
+}
+
 // GetAdvanceReconciliation compares advance payments against commercial invoices with variance metrics.
 func (s *Service) GetAdvanceReconciliation(supplierID string) ([]models.AdvanceReconciliationSummary, error) {
 	if _, err := s.sec.RequirePermission(security.PermDataRead); err != nil {

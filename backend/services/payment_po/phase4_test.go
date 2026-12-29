@@ -260,3 +260,58 @@ func TestFEMAContractDueDateAndBankExtensionAging(t *testing.T) {
 		t.Fatalf("SHP-FEMA-1 not found in report after extension")
 	}
 }
+
+func TestFEMAAgingMonitor_ExcludesSamplesAndManualExclusions(t *testing.T) {
+	svc, mgr := setupTestService(t)
+	defer mgr.Close()
+	db := mgr.DB()
+
+	var supID string
+	if err := db.QueryRow(`SELECT id FROM suppliers LIMIT 1`).Scan(&supID); err != nil {
+		t.Fatalf("query supplier: %v", err)
+	}
+
+	today := time.Now().UTC()
+	overdueDate := today.AddDate(0, 0, -15).Format("2006-01-02")
+	onTrackDate := today.AddDate(0, 0, 30).Format("2006-01-02")
+	invDate := today.AddDate(0, 0, -45).Format("2006-01-02")
+
+	insertShip := func(id, invNo, cat string, excl any, dueDate string) {
+		t.Helper()
+		if _, err := db.Exec(`
+			INSERT INTO shipments (
+				id, supplier_id, invoice_number, invoice_date, goods_category,
+				invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type,
+				status, contract_due_date, payment_report_excluded
+			) VALUES (?, ?, ?, ?, ?, 1200, 'USD', 'FOB', 'SEA', 'STANDARD', 'delivered', ?, ?)`,
+			id, supID, invNo, invDate, cat, dueDate, excl,
+		); err != nil {
+			t.Fatalf("insert shipment %s: %v", id, err)
+		}
+	}
+
+	insertShip("SHP-FS-1", "INV-FS-NORMAL", "Parts", nil, overdueDate)
+	insertShip("SHP-FS-2", "INV-FS-SAMPLE", "Sample", nil, overdueDate)
+	insertShip("SHP-FS-3", "INV-FS-FOC", "FOC", nil, overdueDate)
+	insertShip("SHP-FS-4", "INV-FS-MANUAL", "Parts", 1, overdueDate)
+	insertShip("SHP-FS-5", "INV-FS-PAID-SMP", "Sample", 0, onTrackDate)
+
+	rep, err := svc.GetFEMAPaymentAgingMonitor()
+	if err != nil {
+		t.Fatalf("GetFEMAPaymentAgingMonitor: %v", err)
+	}
+	if rep.OverdueInvoiceCount != 1 || rep.DueSoonInvoiceCount != 0 || rep.OnTrackInvoiceCount != 1 {
+		t.Fatalf("expected 1 overdue (normal) and 1 on-track (paid sample override), got overdue=%d soon=%d track=%d invoices=%+v",
+			rep.OverdueInvoiceCount, rep.DueSoonInvoiceCount, rep.OnTrackInvoiceCount, rep.Invoices)
+	}
+	seen := make(map[string]bool)
+	for _, inv := range rep.Invoices {
+		seen[inv.InvoiceNumber] = true
+	}
+	if !seen["INV-FS-NORMAL"] || !seen["INV-FS-PAID-SMP"] {
+		t.Fatalf("expected INV-FS-NORMAL and INV-FS-PAID-SMP in FEMA aging, got %+v", seen)
+	}
+	if seen["INV-FS-SAMPLE"] || seen["INV-FS-FOC"] || seen["INV-FS-MANUAL"] {
+		t.Fatalf("expected sample/FOC/manual excluded shipments to be omitted from FEMA aging, got %+v", seen)
+	}
+}

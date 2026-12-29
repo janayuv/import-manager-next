@@ -288,6 +288,12 @@ func (r *PaymentPORepository) GetFEMAPaymentAgingMonitor(asOfDate string) (*mode
 		refTime, _ = time.Parse("2006-01-02", refDateStr)
 	}
 
+	excludedCats, err := LoadPaymentExcludedCategories(r.db)
+	if err != nil {
+		return nil, err
+	}
+	excludedCatSet := BuildPaymentExcludedCategorySet(excludedCats)
+
 	report := &models.FEMAAgingMonitorReport{
 		AsOfDate:     refDateStr,
 		Invoices:     make([]models.FEMAInvoiceAgingItem, 0),
@@ -311,6 +317,8 @@ func (r *PaymentPORepository) GetFEMAPaymentAgingMonitor(asOfDate string) (*mode
 			COALESCE(s.contract_due_date, ''),
 			COALESCE(s.bank_extended_due_date, ''),
 			COALESCE(s.fema_extension_remarks, ''),
+			COALESCE(s.goods_category, ''),
+			s.payment_report_excluded,
 			COALESCE((
 				SELECT SUM(pa.advance_adjusted + pa.deductions + pa.net_paid_amount)
 				FROM payment_allocations pa
@@ -329,7 +337,7 @@ func (r *PaymentPORepository) GetFEMAPaymentAgingMonitor(asOfDate string) (*mode
 		LEFT JOIN suppliers sup ON sup.id = s.supplier_id
 		WHERE s.deleted_at IS NULL
 		  AND COALESCE(s.invoice_value, 0.0) > 0.01
-		  AND COALESCE(s.status, '') <> 'cancelled'`)
+		  AND LOWER(TRIM(COALESCE(s.status, ''))) <> 'cancelled'`)
 	if err != nil {
 		return nil, fmt.Errorf("query FEMA invoice aging: %w", err)
 	}
@@ -337,13 +345,18 @@ func (r *PaymentPORepository) GetFEMAPaymentAgingMonitor(asOfDate string) (*mode
 
 	for rows.Next() {
 		var item models.FEMAInvoiceAgingItem
+		var goodsCategory string
+		var paymentReportExcluded sql.NullInt64
 		if sErr := rows.Scan(
 			&item.ShipmentID, &item.InvoiceID, &item.InvoiceNumber, &item.InvoiceDate,
 			&item.SupplierID, &item.SupplierName, &item.Currency, &item.InvoiceValue,
 			&item.BOENumber, &item.BLAWBNumber, &item.ShipmentStatus,
 			&item.DefaultTermsDays, &item.ContractDueDate, &item.BankExtendedDueDate,
-			&item.FEMAExtensionRemarks, &item.PaidAmount,
+			&item.FEMAExtensionRemarks, &goodsCategory, &paymentReportExcluded, &item.PaidAmount,
 		); sErr != nil {
+			continue
+		}
+		if excluded, _, _, _ := EvaluateShipmentPaymentExclusion(goodsCategory, paymentReportExcluded, excludedCatSet); excluded {
 			continue
 		}
 		item.Currency = normalizePaymentCurrency(item.Currency)
