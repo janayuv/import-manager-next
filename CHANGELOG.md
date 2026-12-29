@@ -2,6 +2,13 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.23.2] - 2026-12-29
+
+### Fixed
+- **Expenses Entry — Exclude Frozen Shipments**:
+  - Filtered frozen shipments (`isFrozen === true`) out of the Shipment selector in **New Expense Invoice** (both Single Invoice and Multi-Provider Batch modes) and the **Bulk CSV Import** target shipment dropdown while keeping frozen shipments selectable in read-only ledger/itemized filter dropdowns for historical lookup.
+  - Guarded `?shipmentId=` URL preselection, `Restore Draft` recovery (falling back to an active shipment with a warning toast if the draft's shipment was frozen), and Single/Batch submit actions against frozen shipments, with Vitest coverage in `ExpensesReports.test.tsx`.
+
 ## [2.23.1] - 2026-12-29
 
 ### Fixed
