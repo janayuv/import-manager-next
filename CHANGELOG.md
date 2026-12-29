@@ -2,6 +2,13 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.23.3] - 2026-12-29
+
+### Fixed
+- **Payments & Annexure Generator — Exclude Sample / Non-Payment Shipments**:
+  - Reused the Monthly Import Report's tri-state exclusion rules (`payment_report_excluded` and `monthly_import_excluded_categories`) via a shared `backend/repositories/payment_exclusion.go` helper so `Sample`, `FOC`, manually excluded, and `cancelled` shipments are omitted by default from `ListInvoicePaymentCandidates` and `GetFEMAPaymentAgingMonitor` while preserving `payment_report_excluded = 0` paid sample overrides.
+  - Added `ListInvoicePaymentCandidatesWithOptions` (allowlisted in `readonly_guard_dev.go` with updated Wails bindings) and **"Show excluded / Sample shipments"** toggles in `ProcessPaymentDialog` (Multi-Invoice and Individual Invoice tabs) with category/exclusion badges, `Select All` / `Auto-Allocate` guards, and toggle-off selection pruning, with Go and Vitest coverage.
+
 ## [2.23.2] - 2026-12-29
 
 ### Fixed
