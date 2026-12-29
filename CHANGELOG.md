@@ -2,6 +2,15 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.23.1] - 2026-12-29
+
+### Fixed
+- **Payments & Annexure Generator UX, Dark Mode & Delete Confirmations**:
+  - Added Radix `AlertDialog` delete confirmations before removing remittance attachments from disk (`PaymentDetailDrawer`) or deleting corporate AD bank accounts (`PaymentsPage`), with unit test coverage.
+  - Replaced hardcoded light-only surfaces and badge colors (`bg-white` on Budget/Strategy fields, `bg-*-50` banners/badges) across `PaymentsPage`, `ProcessPaymentDialog`, `PaymentDetailDrawer`, `FEMAAgingTab`, and `ForexGainLossTab` with design-system semantic tokens and `Badge` variants (`success`, `warning`, `info`, `destructive`, `secondary`) for full dark-mode readability.
+  - Improved accessibility and layout across Payments dialogs: added `aria-label` on icon-only buttons and inline table controls, linked `<Label htmlFor>` to input/select `id`s, separated the status badge from the `PaymentDetailDrawer` heading, shortened the clipped UTR placeholder, pinned `ProcessPaymentDialog` footer actions at `1366×768`, and fixed table/badge wrapping and annexure horizontal scroll containment.
+  - Updated `frontend/e2e/wails-mocks.mjs` with Phase 1A–4 payment/Tally RPC mocks and `payment.approve` / `tally.push` permissions.
+
 ## [2.23.0] - 2026-12-28
 
 ### Added
