@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import {
   Banknote,
   CheckCircle2,
@@ -153,6 +154,8 @@ export function PaymentsPage() {
   const [bankFormCurrencies, setBankFormCurrencies] = React.useState('USD,EUR,KRW,INR');
   const [bankFormDefault, setBankFormDefault] = React.useState(false);
   const [savingBank, setSavingBank] = React.useState(false);
+  const [deleteBankTarget, setDeleteBankTarget] = React.useState<CompanyBankAccount | null>(null);
+  const [deletingBank, setDeletingBank] = React.useState(false);
 
   const [annxIncludeCoveringLetter, setAnnxIncludeCoveringLetter] = React.useState(false);
   const [annxPurposeCode, setAnnxPurposeCode] = React.useState('S0102');
@@ -386,13 +389,21 @@ export function PaymentsPage() {
     }
   };
 
-  const handleDeleteBankAccount = async (id: string) => {
+  const handleDeleteBankAccount = async () => {
+    if (!deleteBankTarget || deletingBank) return;
+    setDeletingBank(true);
     try {
-      await paymentPOService.deleteCompanyBankAccount(id);
+      await paymentPOService.deleteCompanyBankAccount(deleteBankTarget.id);
       toast.success('AD bank account removed');
+      if (editingBankId === deleteBankTarget.id) {
+        resetBankForm();
+      }
+      setDeleteBankTarget(null);
       loadBankAccounts();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingBank(false);
     }
   };
 
@@ -468,7 +479,7 @@ export function PaymentsPage() {
             <Landmark className="mr-2 h-4 w-4" /> AD Banks ({bankAccounts.length})
           </Button>
           <Button variant="outline" size="sm" disabled={exportingRegister} onClick={() => void handleExportRegister()}>
-            <FileSpreadsheet className="mr-2 h-4 w-4 text-emerald-600" /> {exportingRegister ? 'Exporting...' : 'Export Register'}
+            <FileSpreadsheet className="mr-2 h-4 w-4 text-success" /> {exportingRegister ? 'Exporting...' : 'Export Register'}
           </Button>
           <Button variant="outline" size="sm" onClick={loadPayments}>
             <RefreshCw className="mr-2 h-4 w-4" /> Refresh
@@ -501,10 +512,10 @@ export function PaymentsPage() {
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">By Workflow</CardTitle>
-            <Banknote className="h-4 w-4 text-blue-600" />
+            <Banknote className="h-4 w-4 text-info" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-blue-600">
+            <div className="text-2xl font-bold text-info">
               {summary ? summary.poAdvanceCount : payments.filter((p) => p.paymentType === 'PO_ADVANCE').length}
               <span className="ml-1.5 text-xs font-normal text-muted-foreground">PO Adv</span>
             </div>
@@ -519,7 +530,7 @@ export function PaymentsPage() {
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">Disbursed by Currency</CardTitle>
-            <FileSpreadsheet className="h-4 w-4 text-purple-600" />
+            <FileSpreadsheet className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
             {summary && summary.byCurrency && summary.byCurrency.length > 0 ? (
@@ -527,7 +538,7 @@ export function PaymentsPage() {
                 {summary.byCurrency.map((ct) => (
                   <div key={ct.currency} className="flex items-center justify-between text-xs font-semibold">
                     <span className="text-muted-foreground">{ct.currency} ({ct.count})</span>
-                    <span className="text-purple-700">{formatCurrencyAmount(ct.totalAmount, ct.currency)}</span>
+                    <span className="text-primary">{formatCurrencyAmount(ct.totalAmount, ct.currency)}</span>
                   </div>
                 ))}
               </div>
@@ -540,10 +551,10 @@ export function PaymentsPage() {
         <Card className="border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-semibold uppercase text-muted-foreground">INR Equivalent (Rated)</CardTitle>
-            <DollarSign className="h-4 w-4 text-emerald-600" />
+            <DollarSign className="h-4 w-4 text-success" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-emerald-600">
+            <div className="text-2xl font-bold text-success">
               {summary ? formatINR(summary.totalInrEquivalent) : '—'}
             </div>
             <p className="text-xs text-muted-foreground">
@@ -579,7 +590,7 @@ export function PaymentsPage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-1 flex-wrap items-center gap-2">
               {batchFilterId && (
-                <Badge variant="outline" className="gap-1.5 text-xs bg-blue-50 text-blue-800 border-blue-200">
+                <Badge variant="info" className="gap-1.5 text-xs">
                   Batch Filter Active
                   <button type="button" className="underline ml-1" onClick={() => setBatchFilterId('')}>Clear</button>
                 </Badge>
@@ -707,7 +718,7 @@ export function PaymentsPage() {
                   .filter((pay) => !batchFilterId || pay.approvalBatchId === batchFilterId)
                   .map((pay) => (
                   <TableRow key={pay.id} className="hover:bg-muted/40">
-                    <TableCell className="font-semibold text-primary">
+                    <TableCell className="font-semibold text-primary whitespace-nowrap">
                       <button
                         type="button"
                         className="hover:underline text-left"
@@ -719,18 +730,22 @@ export function PaymentsPage() {
                         {pay.voucherNumber}
                       </button>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{pay.paymentDate}</TableCell>
-                    <TableCell className="font-medium">{pay.supplierName}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{pay.paymentDate}</TableCell>
+                    <TableCell className="font-medium max-w-[220px] truncate" title={pay.supplierName}>
+                      {pay.supplierName}
+                    </TableCell>
                     <TableCell>
                       <Badge
-                        variant="outline"
-                        className={
+                        variant={
                           pay.paymentType === 'PO_ADVANCE'
-                            ? 'border-blue-500 text-blue-700 bg-blue-50'
+                            ? 'info'
                             : pay.paymentType === 'MULTI_INVOICE_BATCH'
-                            ? 'border-purple-500 text-purple-700 bg-purple-50'
-                            : 'border-emerald-500 text-emerald-700 bg-emerald-50'
+                            ? 'secondary'
+                            : pay.paymentType === 'ADVANCE_ADJUSTMENT'
+                            ? 'warning'
+                            : 'success'
                         }
+                        className="whitespace-nowrap"
                       >
                         {pay.paymentType.replace(/_/g, ' ')}
                       </Badge>
@@ -741,7 +756,7 @@ export function PaymentsPage() {
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{pay.bankName || 'Treasury'}</TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      <div className="font-bold text-emerald-700">
+                      <div className="font-bold text-success">
                         {formatCurrencyAmount(pay.totalAmount, pay.currency)}
                       </div>
                       <div className="text-[11px] text-muted-foreground">
@@ -754,13 +769,13 @@ export function PaymentsPage() {
                     </TableCell>
                     <TableCell>
                       {pay.status === 'DRAFT' ? (
-                        <Badge className="bg-amber-500/15 text-amber-800 border-amber-300">Draft</Badge>
+                        <Badge variant="warning">Draft</Badge>
                       ) : pay.status === 'CANCELLED' ? (
-                        <Badge variant="outline" className="text-rose-700 border-rose-300 bg-rose-50" title={pay.cancelReason || 'Cancelled'}>
+                        <Badge variant="destructive" title={pay.cancelReason || 'Cancelled'}>
                           Cancelled
                         </Badge>
                       ) : (
-                        <Badge className="bg-emerald-600/15 text-emerald-700">Processed</Badge>
+                        <Badge variant="success">Processed</Badge>
                       )}
                     </TableCell>
                     <TableCell className="text-right">
@@ -769,7 +784,7 @@ export function PaymentsPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-8 gap-1 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                            className="h-8 gap-1 text-xs border-success-border text-success hover:bg-success-subtle"
                             onClick={() => handleOpenConfirmModal(pay)}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" /> Confirm
@@ -779,7 +794,7 @@ export function PaymentsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-8 gap-1 text-xs text-rose-700 hover:bg-rose-50"
+                            className="h-8 gap-1 text-xs text-destructive hover:bg-destructive-subtle"
                             onClick={() => handleOpenCancelModal(pay)}
                           >
                             <XCircle className="h-3.5 w-3.5" /> Cancel
@@ -884,13 +899,12 @@ export function PaymentsPage() {
                         </TableCell>
                         <TableCell>
                           <Badge
-                            variant="outline"
-                            className={
+                            variant={
                               b.status === 'COMPLETED' || b.status === 'APPROVED'
-                                ? 'border-emerald-500 text-emerald-700 bg-emerald-50'
+                                ? 'success'
                                 : b.status === 'CANCELLED'
-                                ? 'border-rose-300 text-rose-700 bg-rose-50'
-                                : 'border-amber-400 text-amber-800 bg-amber-50'
+                                ? 'destructive'
+                                : 'warning'
                             }
                           >
                             {b.status}
@@ -902,7 +916,7 @@ export function PaymentsPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                className="h-8 text-xs border-emerald-300 text-emerald-700"
+                                className="h-8 text-xs border-success-border text-success hover:bg-success-subtle"
                                 onClick={() => void handleApproveBatch(b.id)}
                               >
                                 <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Approve
@@ -912,7 +926,7 @@ export function PaymentsPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="h-8 text-xs text-rose-700"
+                                className="h-8 text-xs text-destructive hover:bg-destructive-subtle"
                                 onClick={() => { setCancelBatchTarget(b); setCancelBatchReason(''); }}
                               >
                                 <XCircle className="mr-1 h-3.5 w-3.5" /> Cancel
@@ -996,8 +1010,9 @@ export function PaymentsPage() {
             </DialogHeader>
             <div className="space-y-3 text-xs">
               <div>
-                <Label className="text-xs">Bank UTR / SWIFT Reference *</Label>
+                <Label htmlFor="confirm-utr" className="text-xs">Bank UTR / SWIFT Reference *</Label>
                 <Input
+                  id="confirm-utr"
                   value={confirmUTR}
                   onChange={(e) => setConfirmUTR(e.target.value)}
                   placeholder="Enter bank UTR / SWIFT reference"
@@ -1006,8 +1021,9 @@ export function PaymentsPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <Label className="text-xs">Actual Bank FX Rate ({confirmTarget.currency} → INR) *</Label>
+                  <Label htmlFor="confirm-fx-rate" className="text-xs">Actual Bank FX Rate ({confirmTarget.currency} → INR) *</Label>
                   <Input
+                    id="confirm-fx-rate"
                     type="number"
                     step="0.0001"
                     disabled={confirmTarget.currency === 'INR'}
@@ -1021,8 +1037,9 @@ export function PaymentsPage() {
                   )}
                 </div>
                 <div>
-                  <Label className="text-xs">Value Date</Label>
+                  <Label htmlFor="confirm-value-date" className="text-xs">Value Date</Label>
                   <Input
+                    id="confirm-value-date"
                     type="date"
                     value={confirmValueDate}
                     onChange={(e) => setConfirmValueDate(e.target.value)}
@@ -1032,9 +1049,9 @@ export function PaymentsPage() {
               </div>
               {bankAccounts.length > 0 && (
                 <div>
-                  <Label className="text-xs">Remitting AD Bank</Label>
+                  <Label htmlFor="confirm-ad-bank" className="text-xs">Remitting AD Bank</Label>
                   <Select value={confirmBankAccountId} onValueChange={setConfirmBankAccountId}>
-                    <SelectTrigger className="mt-1 text-xs">
+                    <SelectTrigger id="confirm-ad-bank" className="mt-1 text-xs">
                       <SelectValue placeholder="Select AD bank account" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1069,8 +1086,9 @@ export function PaymentsPage() {
               </DialogDescription>
             </DialogHeader>
             <div>
-              <Label className="text-xs">Cancellation Reason *</Label>
+              <Label htmlFor="cancel-payment-reason" className="text-xs">Cancellation Reason *</Label>
               <Input
+                id="cancel-payment-reason"
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
                 placeholder="Reason for cancellation..."
@@ -1140,8 +1158,9 @@ export function PaymentsPage() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-7 text-rose-600"
-                        onClick={() => void handleDeleteBankAccount(b.id)}
+                        aria-label={`Delete ${b.bankName}`}
+                        className="h-7 text-destructive hover:bg-destructive-subtle"
+                        onClick={() => setDeleteBankTarget(b)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -1155,36 +1174,36 @@ export function PaymentsPage() {
               <div className="font-semibold">{editingBankId ? 'Edit AD Bank Account' : 'Add AD Bank Account'}</div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <Label className="text-[11px]">Bank Name *</Label>
-                  <Input value={bankFormName} onChange={(e) => setBankFormName(e.target.value)} placeholder="Shinhan Bank" className="mt-1 h-8 text-xs" />
+                  <Label htmlFor="ad-bank-name" className="text-[11px]">Bank Name *</Label>
+                  <Input id="ad-bank-name" value={bankFormName} onChange={(e) => setBankFormName(e.target.value)} placeholder="Shinhan Bank" className="mt-1 h-8 text-xs" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">Account Number</Label>
-                  <Input value={bankFormAcct} onChange={(e) => setBankFormAcct(e.target.value)} placeholder="Account No." className="mt-1 h-8 text-xs font-mono" />
+                  <Label htmlFor="ad-bank-acct" className="text-[11px]">Account Number</Label>
+                  <Input id="ad-bank-acct" value={bankFormAcct} onChange={(e) => setBankFormAcct(e.target.value)} placeholder="Account No." className="mt-1 h-8 text-xs font-mono" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">Branch</Label>
-                  <Input value={bankFormBranch} onChange={(e) => setBankFormBranch(e.target.value)} placeholder="Branch" className="mt-1 h-8 text-xs" />
+                  <Label htmlFor="ad-bank-branch" className="text-[11px]">Branch</Label>
+                  <Input id="ad-bank-branch" value={bankFormBranch} onChange={(e) => setBankFormBranch(e.target.value)} placeholder="Branch" className="mt-1 h-8 text-xs" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">IFSC Code</Label>
-                  <Input value={bankFormIFSC} onChange={(e) => setBankFormIFSC(e.target.value)} placeholder="IFSC" className="mt-1 h-8 text-xs font-mono" />
+                  <Label htmlFor="ad-bank-ifsc" className="text-[11px]">IFSC Code</Label>
+                  <Input id="ad-bank-ifsc" value={bankFormIFSC} onChange={(e) => setBankFormIFSC(e.target.value)} placeholder="IFSC" className="mt-1 h-8 text-xs font-mono" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">SWIFT Code</Label>
-                  <Input value={bankFormSWIFT} onChange={(e) => setBankFormSWIFT(e.target.value)} placeholder="SWIFT / BIC" className="mt-1 h-8 text-xs font-mono" />
+                  <Label htmlFor="ad-bank-swift" className="text-[11px]">SWIFT Code</Label>
+                  <Input id="ad-bank-swift" value={bankFormSWIFT} onChange={(e) => setBankFormSWIFT(e.target.value)} placeholder="SWIFT / BIC" className="mt-1 h-8 text-xs font-mono" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">AD Code</Label>
-                  <Input value={bankFormADCode} onChange={(e) => setBankFormADCode(e.target.value)} placeholder="RBI AD Code" className="mt-1 h-8 text-xs font-mono" />
+                  <Label htmlFor="ad-bank-adcode" className="text-[11px]">AD Code</Label>
+                  <Input id="ad-bank-adcode" value={bankFormADCode} onChange={(e) => setBankFormADCode(e.target.value)} placeholder="RBI AD Code" className="mt-1 h-8 text-xs font-mono" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">Tally Bank Ledger</Label>
-                  <Input value={bankFormTallyLedger} onChange={(e) => setBankFormTallyLedger(e.target.value)} placeholder="e.g. Shinhan Bank - Current A/c" className="mt-1 h-8 text-xs" />
+                  <Label htmlFor="ad-bank-tally-ledger" className="text-[11px]">Tally Bank Ledger</Label>
+                  <Input id="ad-bank-tally-ledger" value={bankFormTallyLedger} onChange={(e) => setBankFormTallyLedger(e.target.value)} placeholder="e.g. Shinhan Bank - Current A/c" className="mt-1 h-8 text-xs" />
                 </div>
                 <div>
-                  <Label className="text-[11px]">Supported Currencies</Label>
-                  <Input value={bankFormCurrencies} onChange={(e) => setBankFormCurrencies(e.target.value)} className="mt-1 h-8 text-xs" />
+                  <Label htmlFor="ad-bank-currencies" className="text-[11px]">Supported Currencies</Label>
+                  <Input id="ad-bank-currencies" value={bankFormCurrencies} onChange={(e) => setBankFormCurrencies(e.target.value)} className="mt-1 h-8 text-xs" />
                 </div>
                 <div className="col-span-2 flex items-center justify-end">
                   <label className="flex items-center gap-1.5 cursor-pointer">
@@ -1217,7 +1236,7 @@ export function PaymentsPage() {
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <DialogTitle className="text-lg flex items-center gap-2">
-                    <FileCheck2 className="h-5 w-5 text-emerald-600" />
+                    <FileCheck2 className="h-5 w-5 text-success" />
                     Payment Approval Annexure
                   </DialogTitle>
                   <DialogDescription>
@@ -1246,7 +1265,7 @@ export function PaymentsPage() {
                   {annxIncludeCoveringLetter && (
                     <>
                       <Select value={annxPurposeCode} onValueChange={setAnnxPurposeCode}>
-                        <SelectTrigger aria-label="RBI Purpose Code" className="h-8 w-[170px] text-xs">
+                        <SelectTrigger aria-label="RBI Purpose Code" className="h-8 w-[205px] text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1282,7 +1301,7 @@ export function PaymentsPage() {
                       })
                     }
                   >
-                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Excel
+                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-success" /> Excel
                   </Button>
                   <Button
                     size="sm"
@@ -1304,9 +1323,9 @@ export function PaymentsPage() {
               </div>
             </DialogHeader>
 
-            <div className="space-y-4 py-2 text-xs">
+            <div className="min-w-0 space-y-4 py-2 text-xs">
               {currentAnnexure.status === 'DRAFT' && (
-                <div className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-center font-bold text-rose-800">
+                <div className="rounded-md border border-destructive-border bg-destructive-subtle px-3 py-2 text-center font-bold text-destructive">
                   DRAFT — FOR INTERNAL APPROVAL ONLY (BANK UTR / EXECUTION PENDING)
                 </div>
               )}
@@ -1363,18 +1382,18 @@ export function PaymentsPage() {
                       <TableRow key={it.slNo}>
                         <TableCell className="font-medium">{it.slNo}</TableCell>
                         <TableCell><Badge variant="outline">{it.documentType}</Badge></TableCell>
-                        <TableCell className="font-semibold text-primary">{it.documentNumber}</TableCell>
-                        <TableCell className="text-muted-foreground">{it.documentDate}</TableCell>
+                        <TableCell className="font-semibold text-primary whitespace-nowrap">{it.documentNumber}</TableCell>
+                        <TableCell className="text-muted-foreground whitespace-nowrap">{it.documentDate}</TableCell>
                         <TableCell className="text-muted-foreground font-mono">{it.blAwbNumber || '—'}</TableCell>
                         <TableCell className="text-muted-foreground font-mono">{it.boeNumber || '—'}</TableCell>
                         <TableCell className="text-right">{it.grossAmount.toFixed(2)}</TableCell>
-                        <TableCell className="text-right text-orange-600">
+                        <TableCell className="text-right text-warning">
                           {it.advanceAdjusted > 0 ? `-${it.advanceAdjusted.toFixed(2)}` : '0.00'}
                         </TableCell>
-                        <TableCell className="text-right text-red-600">
+                        <TableCell className="text-right text-destructive">
                           {it.deductions > 0 ? `-${it.deductions.toFixed(2)}` : '0.00'}
                         </TableCell>
-                        <TableCell className="text-right font-bold text-emerald-700">{it.netAmount.toFixed(2)}</TableCell>
+                        <TableCell className="text-right font-bold text-success">{it.netAmount.toFixed(2)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{it.paymentTermMilestone}</TableCell>
                       </TableRow>
                     ))}
@@ -1383,42 +1402,45 @@ export function PaymentsPage() {
               </div>
 
               {/* Summary & Amount in Words */}
-              <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-3 space-y-1">
-                <div className="flex justify-between text-sm font-bold text-emerald-950">
+              <div className="rounded-lg bg-success-subtle border border-success-border p-3 space-y-1">
+                <div className="flex justify-between text-sm font-bold text-foreground">
                   <span>Total Net Remittance:</span>
-                  <span>
+                  <span className="text-success">
                     {formatCurrencyAmount(currentAnnexure.totalNetAmount, currentAnnexure.currency)}
                     {includeInrInAnnexure && currentAnnexure.inrEquivalent != null
                       ? ` (${formatINR(currentAnnexure.inrEquivalent)})`
                       : ''}
                   </span>
                 </div>
-                <div className="text-xs text-emerald-900 font-medium">
-                  <strong>Amount in Words:</strong> {currentAnnexure.netAmountInWords}
+                <div className="text-xs text-muted-foreground font-medium">
+                  <strong className="text-foreground">Amount in Words:</strong> {currentAnnexure.netAmountInWords}
                 </div>
               </div>
 
               {/* Editable Signatory Overrides */}
               <div className="grid grid-cols-3 gap-4 pt-3 border-t">
                 <div>
-                  <Label className="text-[11px] text-muted-foreground">Prepared By</Label>
+                  <Label htmlFor="annx-sig-prepared" className="text-[11px] text-muted-foreground">Prepared By</Label>
                   <Input
+                    id="annx-sig-prepared"
                     value={sigPreparedBy}
                     onChange={(e) => persistSignatories(e.target.value, sigCheckedBy, sigApprovedBy)}
                     className="mt-1 h-8 text-xs"
                   />
                 </div>
                 <div>
-                  <Label className="text-[11px] text-muted-foreground">Checked By</Label>
+                  <Label htmlFor="annx-sig-checked" className="text-[11px] text-muted-foreground">Checked By</Label>
                   <Input
+                    id="annx-sig-checked"
                     value={sigCheckedBy}
                     onChange={(e) => persistSignatories(sigPreparedBy, e.target.value, sigApprovedBy)}
                     className="mt-1 h-8 text-xs"
                   />
                 </div>
                 <div>
-                  <Label className="text-[11px] text-muted-foreground">Approved By</Label>
+                  <Label htmlFor="annx-sig-approved" className="text-[11px] text-muted-foreground">Approved By</Label>
                   <Input
+                    id="annx-sig-approved"
                     value={sigApprovedBy}
                     onChange={(e) => persistSignatories(sigPreparedBy, sigCheckedBy, e.target.value)}
                     className="mt-1 h-8 text-xs"
@@ -1464,7 +1486,7 @@ export function PaymentsPage() {
                       })
                     }
                   >
-                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Excel
+                    <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-success" /> Excel
                   </Button>
                   <Button
                     size="sm"
@@ -1482,7 +1504,7 @@ export function PaymentsPage() {
               </div>
             </DialogHeader>
 
-            <div className="space-y-4 py-2 text-xs">
+            <div className="min-w-0 space-y-4 py-2 text-xs">
               <div className="border rounded-md overflow-x-auto">
                 <Table>
                   <TableHeader className="bg-muted/50 text-[11px]">
@@ -1507,7 +1529,7 @@ export function PaymentsPage() {
                         </TableCell>
                         <TableCell>
                           {s.missingSwiftWarning ? (
-                            <Badge variant="outline" className="border-amber-400 bg-amber-50 text-amber-900">
+                            <Badge variant="warning">
                               Missing SWIFT
                             </Badge>
                           ) : (
@@ -1520,10 +1542,10 @@ export function PaymentsPage() {
                 </Table>
               </div>
 
-              <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-3 flex flex-wrap gap-4">
-                <span className="font-bold text-emerald-950">Currency Totals:</span>
+              <div className="rounded-lg bg-success-subtle border border-success-border p-3 flex flex-wrap gap-4">
+                <span className="font-bold text-foreground">Currency Totals:</span>
                 {(currentBatchAnnexure.currencyTotals || []).map((ct) => (
-                  <span key={ct.currency} className="font-semibold text-emerald-900">
+                  <span key={ct.currency} className="font-semibold text-success">
                     {formatCurrencyAmount(ct.totalAmount, ct.currency)} ({ct.count} voucher{ct.count === 1 ? '' : 's'})
                   </span>
                 ))}
@@ -1548,8 +1570,9 @@ export function PaymentsPage() {
               </DialogDescription>
             </DialogHeader>
             <div>
-              <Label className="text-xs">Cancellation Reason *</Label>
+              <Label htmlFor="cancel-batch-reason" className="text-xs">Cancellation Reason *</Label>
               <Input
+                id="cancel-batch-reason"
                 value={cancelBatchReason}
                 onChange={(e) => setCancelBatchReason(e.target.value)}
                 placeholder="Reason for cancellation..."
@@ -1569,6 +1592,46 @@ export function PaymentsPage() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Delete AD Bank Confirmation */}
+      <AlertDialogPrimitive.Root
+        open={Boolean(deleteBankTarget)}
+        onOpenChange={(o) => {
+          if (!o && !deletingBank) setDeleteBankTarget(null);
+        }}
+      >
+        <AlertDialogPrimitive.Portal>
+          <AlertDialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          <AlertDialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-card p-5 sm:p-6 shadow-lg">
+            <div className="space-y-1.5">
+              <AlertDialogPrimitive.Title className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <Trash2 className="h-5 w-5 text-destructive" />
+                Remove Corporate AD Bank Account?
+              </AlertDialogPrimitive.Title>
+              <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
+                This will remove or deactivate{' '}
+                <strong>{deleteBankTarget?.bankName}</strong>
+                {deleteBankTarget?.accountNumber ? ` (${deleteBankTarget.accountNumber})` : ''} from corporate AD bank accounts.
+              </AlertDialogPrimitive.Description>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <AlertDialogPrimitive.Cancel asChild>
+                <Button type="button" variant="outline" disabled={deletingBank}>
+                  Cancel
+                </Button>
+              </AlertDialogPrimitive.Cancel>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={deletingBank}
+                onClick={() => void handleDeleteBankAccount()}
+              >
+                {deletingBank ? 'Removing...' : 'Remove Bank'}
+              </Button>
+            </div>
+          </AlertDialogPrimitive.Content>
+        </AlertDialogPrimitive.Portal>
+      </AlertDialogPrimitive.Root>
     </div>
   );
 }

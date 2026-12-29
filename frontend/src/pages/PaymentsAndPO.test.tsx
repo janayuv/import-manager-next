@@ -523,7 +523,7 @@ describe('Purchase Orders, Payments & Advance Tracking Module', () => {
       expect(screen.getByText('Save as Draft')).toBeInTheDocument();
     });
     expect(screen.queryByText('Confirm & Record Payment')).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Optional for Draft; required to Confirm')).toHaveValue('');
+    expect(screen.getByPlaceholderText('Optional for Draft')).toHaveValue('');
   });
 
   it('switches to Monthly Approval Batches tab and opens Batch Annexure with Missing SWIFT badge', async () => {
@@ -674,6 +674,91 @@ describe('Purchase Orders, Payments & Advance Tracking Module', () => {
     await waitFor(() => {
       expect(screen.getByText('PAY/26-27/0009')).toBeInTheDocument();
       expect(screen.getByText(/Gain \+/)).toBeInTheDocument();
+    });
+  });
+
+  it('requires confirmation before deleting an AD bank account', async () => {
+    vi.mocked(paymentPOService.deleteCompanyBankAccount).mockResolvedValue(undefined as never);
+
+    render(
+      <AuthProvider>
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    const banksBtn = await screen.findByRole('button', { name: /AD Banks/i });
+    fireEvent.click(banksBtn);
+
+    const delBankBtn = await screen.findByRole('button', { name: 'Delete Shinhan Bank' });
+    fireEvent.click(delBankBtn);
+
+    expect(await screen.findByText('Remove Corporate AD Bank Account?')).toBeInTheDocument();
+    expect(paymentPOService.deleteCompanyBankAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Remove Corporate AD Bank Account?')).not.toBeInTheDocument();
+    });
+    expect(paymentPOService.deleteCompanyBankAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Shinhan Bank' }));
+    expect(await screen.findByText('Remove Corporate AD Bank Account?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Bank' }));
+
+    await waitFor(() => {
+      expect(paymentPOService.deleteCompanyBankAccount).toHaveBeenCalledTimes(1);
+      expect(paymentPOService.deleteCompanyBankAccount).toHaveBeenCalledWith('bank-1');
+    });
+  });
+
+  it('requires confirmation before deleting a remittance attachment in PaymentDetailDrawer', async () => {
+    vi.mocked(paymentPOService.listPaymentAttachments).mockResolvedValueOnce([
+      {
+        id: 'att-1',
+        paymentId: 'pay-1',
+        docType: 'SWIFT_MT103',
+        fileName: 'MT103_TEST.pdf',
+        filePath: 'payments/pay-1/MT103_TEST.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 2048,
+        uploadedBy: 'admin',
+        uploadedAt: '2026-11-20T10:00:00Z',
+      },
+    ]);
+    vi.mocked(paymentPOService.deletePaymentAttachment).mockResolvedValue(undefined as never);
+
+    render(
+      <AuthProvider>
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      </AuthProvider>
+    );
+
+    const voucherBtn = await screen.findByRole('button', { name: 'PAY/26-27/0001' });
+    fireEvent.click(voucherBtn);
+
+    const delAttBtn = await screen.findByRole('button', { name: 'Delete MT103_TEST.pdf' });
+    fireEvent.click(delAttBtn);
+
+    expect(await screen.findByText('Delete Remittance Attachment?')).toBeInTheDocument();
+    expect(paymentPOService.deletePaymentAttachment).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Delete Remittance Attachment?')).not.toBeInTheDocument();
+    });
+    expect(paymentPOService.deletePaymentAttachment).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete MT103_TEST.pdf' }));
+    expect(await screen.findByText('Delete Remittance Attachment?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Attachment' }));
+
+    await waitFor(() => {
+      expect(paymentPOService.deletePaymentAttachment).toHaveBeenCalledTimes(1);
+      expect(paymentPOService.deletePaymentAttachment).toHaveBeenCalledWith('att-1');
     });
   });
 });

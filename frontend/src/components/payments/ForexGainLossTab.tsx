@@ -87,24 +87,24 @@ export function ForexGainLossTab({
             <div className="text-xl font-bold">{formatINR(report?.totalPaidInr ?? 0)}</div>
           </CardContent>
         </Card>
-        <Card className="border-emerald-200/70">
+        <Card className="border-success-border">
           <CardHeader className="pb-1 pt-3 px-4 flex flex-row items-center justify-between">
-            <CardTitle className="text-[11px] uppercase text-emerald-700">Realized Gain</CardTitle>
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
+            <CardTitle className="text-[11px] uppercase text-success">Realized Gain</CardTitle>
+            <TrendingUp className="h-4 w-4 text-success" />
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-xl font-bold text-emerald-700">{formatINR(report?.totalGainInr ?? 0)}</div>
+            <div className="text-xl font-bold text-success">{formatINR(report?.totalGainInr ?? 0)}</div>
           </CardContent>
         </Card>
-        <Card className="border-rose-200/70">
+        <Card className="border-destructive-border">
           <CardHeader className="pb-1 pt-3 px-4 flex flex-row items-center justify-between">
-            <CardTitle className="text-[11px] uppercase text-rose-700">Realized Loss</CardTitle>
-            <TrendingDown className="h-4 w-4 text-rose-600" />
+            <CardTitle className="text-[11px] uppercase text-destructive">Realized Loss</CardTitle>
+            <TrendingDown className="h-4 w-4 text-destructive" />
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-xl font-bold text-rose-700">{formatINR(report?.totalLossInr ?? 0)}</div>
+            <div className="text-xl font-bold text-destructive">{formatINR(report?.totalLossInr ?? 0)}</div>
             <div className="text-[11px] text-muted-foreground mt-0.5">
-              Net: <span className={netDiff >= 0 ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
+              Net: <span className={netDiff >= 0 ? 'text-success font-semibold' : 'text-destructive font-semibold'}>
                 {netDiff >= 0 ? '+' : ''}{formatINR(netDiff)}
               </span>
             </div>
@@ -162,17 +162,13 @@ export function ForexGainLossTab({
                     </TableCell>
                     <TableCell className="text-right text-xs">
                       {v.missingBoeRateCount > 0 && v.totalBookedInr === 0 ? (
-                        <Badge variant="outline" className="text-[10px] border-amber-300 bg-amber-50 text-amber-800">
+                        <Badge variant="warning" className="text-[10px]">
                           BOE Rate Unavailable
                         </Badge>
                       ) : (
                         <Badge
-                          variant="outline"
-                          className={
-                            v.netForexDiff >= 0
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px]'
-                              : 'border-rose-300 bg-rose-50 text-rose-700 text-[10px]'
-                          }
+                          variant={v.netForexDiff >= 0 ? 'success' : 'destructive'}
+                          className="text-[10px]"
                         >
                           {v.netForexDiff >= 0 ? 'Gain +' : 'Loss '}
                           {formatINR(v.netForexDiff)}

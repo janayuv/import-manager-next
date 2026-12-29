@@ -95,9 +95,9 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-md border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+      <div className="rounded-md border border-info-border bg-info-subtle p-3 text-xs text-foreground flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-2">
-          <ShieldAlert className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" />
+          <ShieldAlert className="h-4 w-4 text-info shrink-0 mt-0.5" />
           <div>
             <strong>Oct 2026 RBI FEMA Import Rules:</strong> Import payments are tracked against each supplier&apos;s{' '}
             <strong>contract due date</strong> (or <strong>AD bank extended due date</strong>) rather than a fixed 6-month limit.
@@ -109,36 +109,36 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Card className="border-rose-200/70">
+        <Card className="border-destructive-border">
           <CardHeader className="pb-1 pt-3 px-4">
-            <CardTitle className="text-[11px] uppercase text-rose-700">Overdue (Past Due Date)</CardTitle>
+            <CardTitle className="text-[11px] uppercase text-destructive">Overdue (Past Due Date)</CardTitle>
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-2xl font-bold text-rose-700">{report?.overdueInvoiceCount ?? 0}</div>
+            <div className="text-2xl font-bold text-destructive">{report?.overdueInvoiceCount ?? 0}</div>
           </CardContent>
         </Card>
-        <Card className="border-amber-200/70">
+        <Card className="border-warning-border">
           <CardHeader className="pb-1 pt-3 px-4">
-            <CardTitle className="text-[11px] uppercase text-amber-700">Due Within 15 Days</CardTitle>
+            <CardTitle className="text-[11px] uppercase text-warning">Due Within 15 Days</CardTitle>
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-2xl font-bold text-amber-700">{report?.dueSoonInvoiceCount ?? 0}</div>
+            <div className="text-2xl font-bold text-warning">{report?.dueSoonInvoiceCount ?? 0}</div>
           </CardContent>
         </Card>
-        <Card className="border-emerald-200/70">
+        <Card className="border-success-border">
           <CardHeader className="pb-1 pt-3 px-4">
-            <CardTitle className="text-[11px] uppercase text-emerald-700">Within Contract Terms</CardTitle>
+            <CardTitle className="text-[11px] uppercase text-success">Within Contract Terms</CardTitle>
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-2xl font-bold text-emerald-700">{report?.onTrackInvoiceCount ?? 0}</div>
+            <div className="text-2xl font-bold text-success">{report?.onTrackInvoiceCount ?? 0}</div>
           </CardContent>
         </Card>
-        <Card className="border-blue-200/70">
+        <Card className="border-info-border">
           <CardHeader className="pb-1 pt-3 px-4">
-            <CardTitle className="text-[11px] uppercase text-blue-700">Open PO Advances</CardTitle>
+            <CardTitle className="text-[11px] uppercase text-info">Open PO Advances</CardTitle>
           </CardHeader>
           <CardContent className="px-4 pb-3">
-            <div className="text-2xl font-bold text-blue-700">{report?.openAdvanceCount ?? 0}</div>
+            <div className="text-2xl font-bold text-info">{report?.openAdvanceCount ?? 0}</div>
           </CardContent>
         </Card>
       </div>
@@ -221,14 +221,14 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
                     </TableCell>
                     <TableCell>
                       <Badge
-                        variant="outline"
-                        className={
+                        variant={
                           inv.agingBucket === 'OVERDUE'
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 text-[10px]'
+                            ? 'destructive'
                             : inv.agingBucket === 'DUE_SOON'
-                            ? 'border-amber-300 bg-amber-50 text-amber-800 text-[10px]'
-                            : 'border-emerald-300 bg-emerald-50 text-emerald-800 text-[10px]'
+                            ? 'warning'
+                            : 'success'
                         }
+                        className="text-[10px] whitespace-nowrap"
                       >
                         {inv.daysUntilDue < 0
                           ? `${Math.abs(inv.daysUntilDue)}d overdue`
@@ -253,7 +253,7 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base flex items-center gap-2">
-            <Clock className="h-4 w-4 text-blue-600" /> Open PO Advances Awaiting Invoice / BOE
+            <Clock className="h-4 w-4 text-info" /> Open PO Advances Awaiting Invoice / BOE
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
@@ -289,15 +289,15 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
                     <TableCell className="text-right text-xs">{adv.daysSinceAdvance}d</TableCell>
                     <TableCell className="text-xs">
                       {adv.hasBoe ? (
-                        <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700 text-[10px]">
+                        <Badge variant="success" className="text-[10px]">
                           BOE Filed
                         </Badge>
                       ) : adv.hasLinkedShipment ? (
-                        <Badge variant="outline" className="border-blue-300 bg-blue-50 text-blue-700 text-[10px]">
+                        <Badge variant="info" className="text-[10px]">
                           Shipment Linked
                         </Badge>
                       ) : (
-                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800 text-[10px]">
+                        <Badge variant="warning" className="text-[10px]">
                           Awaiting Shipment
                         </Badge>
                       )}
@@ -320,16 +320,17 @@ export function FEMAAgingTab({ canWrite }: FEMAAgingTabProps) {
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
             <div className="space-y-1">
-              <Label className="text-xs">Supplier Contract Due Date (YYYY-MM-DD)</Label>
-              <Input type="date" value={contractDueDate} onChange={(e) => setContractDueDate(e.target.value)} />
+              <Label htmlFor="fema-contract-due-date" className="text-xs">Supplier Contract Due Date (YYYY-MM-DD)</Label>
+              <Input id="fema-contract-due-date" type="date" value={contractDueDate} onChange={(e) => setContractDueDate(e.target.value)} />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">AD Bank Extended Due Date (YYYY-MM-DD)</Label>
-              <Input type="date" value={bankExtendedDueDate} onChange={(e) => setBankExtendedDueDate(e.target.value)} />
+              <Label htmlFor="fema-bank-ext-due-date" className="text-xs">AD Bank Extended Due Date (YYYY-MM-DD)</Label>
+              <Input id="fema-bank-ext-due-date" type="date" value={bankExtendedDueDate} onChange={(e) => setBankExtendedDueDate(e.target.value)} />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">Extension / AD Bank Reference Remarks</Label>
+              <Label htmlFor="fema-extension-remarks" className="text-xs">Extension / AD Bank Reference Remarks</Label>
               <Input
+                id="fema-extension-remarks"
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 placeholder="e.g. Shinhan Bank extension ref EXT-2026-11"

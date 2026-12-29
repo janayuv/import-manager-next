@@ -476,14 +476,15 @@ export function ProcessPaymentDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto">
-        <DialogHeader>
+      <DialogContent className="flex flex-col max-w-5xl max-h-[90vh] overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>Process Supplier Payment &amp; Remittance</DialogTitle>
           <DialogDescription>
             Select payment workflow: Multi-Invoice Batch (with fund availability), Individual Invoice, or PO Advance milestone.
           </DialogDescription>
         </DialogHeader>
 
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
         <Tabs value={paymentWorkflow} onValueChange={(v) => setPaymentWorkflow(v as any)} className="w-full">
           <TabsList className="grid grid-cols-3 w-full">
             <TabsTrigger value="multi_invoice" className="text-xs gap-1.5">
@@ -498,11 +499,11 @@ export function ProcessPaymentDialog({
           </TabsList>
 
           {/* Common Header */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 py-3 border-b mt-2">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 py-2 border-b mt-2">
             <div>
-              <Label className="text-xs">Supplier *</Label>
+              <Label htmlFor="pay-supplier" className="text-xs">Supplier *</Label>
               <Select value={selectedSupplierId} onValueChange={setSelectedSupplierId}>
-                <SelectTrigger className="text-xs mt-1">
+                <SelectTrigger id="pay-supplier" className="text-xs mt-1">
                   <SelectValue placeholder="Select supplier" />
                 </SelectTrigger>
                 <SelectContent>
@@ -515,13 +516,13 @@ export function ProcessPaymentDialog({
               </Select>
             </div>
             <div>
-              <Label className="text-xs">Payment Date *</Label>
-              <Input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="text-xs mt-1" />
+              <Label htmlFor="pay-date" className="text-xs">Payment Date *</Label>
+              <Input id="pay-date" type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="text-xs mt-1" />
             </div>
             <div>
-              <Label className="text-xs">Payment Mode *</Label>
+              <Label htmlFor="pay-mode" className="text-xs">Payment Mode *</Label>
               <Select value={paymentMode} onValueChange={setPaymentMode}>
-                <SelectTrigger className="text-xs mt-1">
+                <SelectTrigger id="pay-mode" className="text-xs mt-1">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -534,28 +535,29 @@ export function ProcessPaymentDialog({
               </Select>
             </div>
             <div>
-              <Label className="text-xs">Bank UTR / Ref Number</Label>
+              <Label htmlFor="pay-utr" className="text-xs">Bank UTR / Ref Number</Label>
               <Input
+                id="pay-utr"
                 value={referenceNumber}
                 onChange={(e) => setReferenceNumber(e.target.value)}
-                placeholder="Optional for Draft; required to Confirm"
+                placeholder="Optional for Draft"
                 className="text-xs mt-1 font-mono"
               />
             </div>
           </div>
 
           {/* AD Bank, FX Rate & Notes */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 py-3 border-b">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 py-2 border-b">
             <div>
               <div className="flex items-center justify-between">
-                <Label className="text-xs">Remitting AD Bank</Label>
+                <Label htmlFor="pay-ad-bank" className="text-xs">Remitting AD Bank</Label>
                 <button type="button" className="text-[11px] text-primary hover:underline" onClick={onOpenManageBanks}>
                   Manage AD Banks
                 </button>
               </div>
               {bankAccounts.length > 0 ? (
                 <Select value={selectedBankAccountId} onValueChange={handleSelectBankAccount}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="pay-ad-bank" className="text-xs mt-1">
                     <SelectValue placeholder="Select AD bank account" />
                   </SelectTrigger>
                   <SelectContent>
@@ -567,12 +569,13 @@ export function ProcessPaymentDialog({
                   </SelectContent>
                 </Select>
               ) : (
-                <Input value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Shinhan Bank" className="text-xs mt-1" />
+                <Input id="pay-ad-bank" value={bankName} onChange={(e) => setBankName(e.target.value)} placeholder="e.g. Shinhan Bank" className="text-xs mt-1" />
               )}
             </div>
             <div>
-              <Label className="text-xs">Bank Exchange Rate ({currency} → INR)</Label>
+              <Label htmlFor="pay-fx-rate" className="text-xs">Bank Exchange Rate ({currency} → INR)</Label>
               <Input
+                id="pay-fx-rate"
                 type="number"
                 step="0.0001"
                 disabled={currency.trim().toUpperCase() === 'INR'}
@@ -583,12 +586,13 @@ export function ProcessPaymentDialog({
               />
               <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
                 <span>{cbicRateHint ? `CBIC customs hint: ₹${cbicRateHint.toFixed(2)}` : 'Use actual bank rate'}</span>
-                {modalInrPreview != null && <span className="font-semibold text-emerald-700">≈ {formatINR(modalInrPreview)}</span>}
+                {modalInrPreview != null && <span className="font-semibold text-success">≈ {formatINR(modalInrPreview)}</span>}
               </div>
             </div>
             <div>
-              <Label className="text-xs">Payment Notes / Remarks</Label>
+              <Label htmlFor="pay-notes" className="text-xs">Payment Notes / Remarks</Label>
               <Input
+                id="pay-notes"
                 value={paymentNotes}
                 onChange={(e) => setPaymentNotes(e.target.value)}
                 placeholder="Remittance purpose / remarks..."
@@ -601,7 +605,7 @@ export function ProcessPaymentDialog({
           {selectedSupplier && (
             <div
               className={`mt-3 rounded-md border p-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
-                missingSupplierBankWarning ? 'border-amber-300 bg-amber-50/70 text-amber-950' : 'bg-muted/20'
+                missingSupplierBankWarning ? 'border-warning-border bg-warning-subtle text-warning' : 'bg-muted/20'
               }`}
             >
               <div>
@@ -611,7 +615,7 @@ export function ProcessPaymentDialog({
                 <span className="font-mono">{selectedSupplier.swiftCode || 'MISSING'}</span>
               </div>
               {missingSupplierBankWarning && (
-                <Badge variant="outline" className="border-amber-500 text-amber-900 bg-amber-100 shrink-0">
+                <Badge variant="warning" className="shrink-0">
                   <AlertTriangle className="mr-1 h-3 w-3" /> Missing SWIFT / Account
                 </Badge>
               )}
@@ -620,8 +624,8 @@ export function ProcessPaymentDialog({
 
           {/* FEMA Same-AD-Bank Warning */}
           {bankMismatchWarnings.length > 0 && (
-            <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="mt-2 rounded-md border border-warning-border bg-warning-subtle p-3 text-xs text-warning flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="font-semibold">AD Bank Mismatch Warning (FEMA Compliance)</div>
                 {bankMismatchWarnings.map((w) => (
@@ -652,30 +656,31 @@ export function ProcessPaymentDialog({
               </div>
             )}
 
-            <div className="rounded-lg border bg-gradient-to-r from-blue-50/50 to-indigo-50/30 p-3.5 border-blue-200">
+            <div className="rounded-lg border bg-info-subtle p-2.5 border-info-border">
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                 <div>
-                  <h4 className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
-                    <Wallet className="h-4 w-4 text-blue-600" /> Fund Availability Budget Engine
+                  <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Wallet className="h-4 w-4 text-info" /> Fund Availability Budget Engine
                   </h4>
-                  <p className="text-[11px] text-blue-700 mt-0.5">
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
                     Distribute treasury funds across {currency} invoices using your chosen strategy.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="w-32">
-                    <Label className="text-[10px] text-blue-900 font-semibold">Budget ({currency})</Label>
+                    <Label htmlFor="pay-budget" className="text-[10px] text-foreground font-semibold">Budget ({currency})</Label>
                     <Input
+                      id="pay-budget"
                       type="number"
                       value={availableFunds}
                       onChange={(e) => setAvailableFunds(Number(e.target.value))}
-                      className="h-8 text-xs font-bold bg-white"
+                      className="h-8 text-xs font-bold bg-background"
                     />
                   </div>
                   <div className="w-44">
-                    <Label className="text-[10px] text-blue-900 font-semibold">Strategy</Label>
+                    <Label htmlFor="pay-strategy" className="text-[10px] text-foreground font-semibold">Strategy</Label>
                     <Select value={allocationStrategy} onValueChange={(v) => setAllocationStrategy(v as AllocationStrategy)}>
-                      <SelectTrigger className="h-8 text-xs bg-white">
+                      <SelectTrigger id="pay-strategy" className="h-8 text-xs bg-background">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -686,16 +691,16 @@ export function ProcessPaymentDialog({
                       </SelectContent>
                     </Select>
                   </div>
-                  <Button type="button" size="sm" onClick={handleAutoAllocate} className="h-8 text-xs bg-blue-600 hover:bg-blue-700 text-white">
+                  <Button type="button" size="sm" onClick={handleAutoAllocate} className="h-8 text-xs">
                     <Sparkles className="mr-1 h-3.5 w-3.5" /> Auto-Allocate
                   </Button>
                 </div>
               </div>
-              <div className="mt-2.5 flex items-center justify-between text-xs font-medium pt-2 border-t border-blue-200/60">
+              <div className="mt-2.5 flex items-center justify-between text-xs font-medium pt-2 border-t border-info-border">
                 <div className="flex flex-wrap gap-4">
                   <span>Budget: <strong>{formatCurrencyAmount(availableFunds, currency)}</strong></span>
-                  <span className="text-emerald-700">Net Payable: <strong>{formatCurrencyAmount(totalAllocatedBatch, currency)}</strong></span>
-                  <span className={remainingBudget < 0 ? 'text-destructive font-bold' : 'text-blue-700'}>
+                  <span className="text-success">Net Payable: <strong>{formatCurrencyAmount(totalAllocatedBatch, currency)}</strong></span>
+                  <span className={remainingBudget < 0 ? 'text-destructive font-bold' : 'text-info'}>
                     Remaining: <strong>{formatCurrencyAmount(remainingBudget, currency)}</strong>
                   </span>
                 </div>
@@ -707,6 +712,7 @@ export function ProcessPaymentDialog({
               <div className="relative w-64">
                 <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
+                  aria-label="Filter invoices by number, BL, BOE, or PO"
                   value={invoiceSearch}
                   onChange={(e) => setInvoiceSearch(e.target.value)}
                   placeholder="Filter invoice, BL, BOE, PO..."
@@ -749,7 +755,7 @@ export function ProcessPaymentDialog({
               </div>
             </div>
 
-            <div className="border rounded-md overflow-x-auto">
+            <div className="border rounded-md overflow-x-auto max-h-[220px] overflow-y-auto">
               <Table>
                 <TableHeader className="bg-muted/50 text-[11px]">
                   <TableRow>
@@ -783,6 +789,7 @@ export function ProcessPaymentDialog({
                           <TableCell className="p-2 text-center">
                             <input
                               type="checkbox"
+                              aria-label={`Select invoice ${inv.invoiceNumber}`}
                               checked={isSel}
                               onChange={(e) => {
                                 const checked = e.target.checked;
@@ -791,7 +798,7 @@ export function ProcessPaymentDialog({
                                   setInvoiceAllocations((p) => ({ ...p, [inv.invoiceId]: inv.pendingBalance }));
                                 }
                               }}
-                              className="h-4 w-4 rounded border-gray-300"
+                              className="h-4 w-4 rounded border-input"
                             />
                           </TableCell>
                           <TableCell className="text-xs">
@@ -808,7 +815,7 @@ export function ProcessPaymentDialog({
                           <TableCell className="text-xs">
                             {inv.dueDate}
                             {inv.isOverdue && (
-                              <Badge className="ml-1 bg-red-100 text-red-800 text-[10px]">{inv.daysOverdue}d overdue</Badge>
+                              <Badge variant="destructive" className="ml-1 text-[10px]">{inv.daysOverdue}d overdue</Badge>
                             )}
                           </TableCell>
                           <TableCell className="text-right text-xs font-semibold whitespace-nowrap">
@@ -820,6 +827,7 @@ export function ProcessPaymentDialog({
                               step="0.01"
                               min="0"
                               max={inv.pendingBalance}
+                              aria-label={`Gross amount for ${inv.invoiceNumber}`}
                               value={gross || ''}
                               placeholder="0.00"
                               onChange={(e) => {
@@ -835,6 +843,7 @@ export function ProcessPaymentDialog({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`Advance adjusted for ${inv.invoiceNumber}`}
                               value={adv || ''}
                               placeholder="0.00"
                               onChange={(e) => setInvoiceAdvAdj((p) => ({ ...p, [inv.invoiceId]: Number(e.target.value) || 0 }))}
@@ -843,7 +852,7 @@ export function ProcessPaymentDialog({
                             {(inv.availablePoAdvance || 0) > 0 && (
                               <button
                                 type="button"
-                                className="text-[10px] text-blue-600 hover:underline"
+                                className="text-[10px] text-info hover:underline"
                                 onClick={() => {
                                   const apply = Math.min(gross || inv.pendingBalance, inv.availablePoAdvance || 0);
                                   setInvoiceAdvAdj((p) => ({ ...p, [inv.invoiceId]: apply }));
@@ -858,13 +867,14 @@ export function ProcessPaymentDialog({
                               type="number"
                               step="0.01"
                               min="0"
+                              aria-label={`Deductions for ${inv.invoiceNumber}`}
                               value={ded || ''}
                               placeholder="0.00"
                               onChange={(e) => setInvoiceDeduct((p) => ({ ...p, [inv.invoiceId]: Number(e.target.value) || 0 }))}
                               className="h-7 text-xs text-right"
                             />
                           </TableCell>
-                          <TableCell className="text-right text-xs font-bold text-emerald-700 whitespace-nowrap">
+                          <TableCell className="text-right text-xs font-bold text-success whitespace-nowrap">
                             {formatCurrencyAmount(net, inv.currency)}
                           </TableCell>
                         </TableRow>
@@ -880,7 +890,7 @@ export function ProcessPaymentDialog({
           <TabsContent value="single_invoice" className="space-y-4 pt-2">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <Label className="text-xs">Select Commercial Invoice *</Label>
+                <Label htmlFor="pay-single-invoice" className="text-xs">Select Commercial Invoice *</Label>
                 <Select
                   value={singleInvoiceId}
                   onValueChange={(val) => {
@@ -894,7 +904,7 @@ export function ProcessPaymentDialog({
                     }
                   }}
                 >
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="pay-single-invoice" className="text-xs mt-1">
                     <SelectValue placeholder="Choose invoice to pay..." />
                   </SelectTrigger>
                   <SelectContent>
@@ -907,21 +917,21 @@ export function ProcessPaymentDialog({
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Gross Payable Amount ({currency}) *</Label>
-                <Input type="number" step="0.01" value={singleGross} onChange={(e) => setSingleGross(Number(e.target.value))} className="text-xs mt-1" />
+                <Label htmlFor="pay-single-gross" className="text-xs">Gross Payable Amount ({currency}) *</Label>
+                <Input id="pay-single-gross" type="number" step="0.01" value={singleGross} onChange={(e) => setSingleGross(Number(e.target.value))} className="text-xs mt-1" />
               </div>
               <div>
-                <Label className="text-xs">Advance Adjusted from PO ({currency})</Label>
-                <Input type="number" step="0.01" value={singleAdvAdj} onChange={(e) => setSingleAdvAdj(Number(e.target.value))} className="text-xs mt-1" />
+                <Label htmlFor="pay-single-adv" className="text-xs">Advance Adjusted from PO ({currency})</Label>
+                <Input id="pay-single-adv" type="number" step="0.01" value={singleAdvAdj} onChange={(e) => setSingleAdvAdj(Number(e.target.value))} className="text-xs mt-1" />
               </div>
               <div>
-                <Label className="text-xs">Statutory Deductions / TDS ({currency})</Label>
-                <Input type="number" step="0.01" value={singleDeduct} onChange={(e) => setSingleDeduct(Number(e.target.value))} className="text-xs mt-1" />
+                <Label htmlFor="pay-single-deduct" className="text-xs">Statutory Deductions / TDS ({currency})</Label>
+                <Input id="pay-single-deduct" type="number" step="0.01" value={singleDeduct} onChange={(e) => setSingleDeduct(Number(e.target.value))} className="text-xs mt-1" />
               </div>
             </div>
             <div className="rounded-lg bg-muted/40 p-3 flex justify-between items-center text-sm font-semibold">
               <span>Net Remittance Payable:</span>
-              <span className="text-base text-emerald-700 font-bold">
+              <span className="text-base text-success font-bold">
                 {currency} {Math.max(0, singleGross - singleAdvAdj - singleDeduct).toFixed(2)}
               </span>
             </div>
@@ -931,9 +941,9 @@ export function ProcessPaymentDialog({
           <TabsContent value="po_advance" className="space-y-4 pt-2">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <Label className="text-xs">Select Purchase Order *</Label>
+                <Label htmlFor="pay-po-select" className="text-xs">Select Purchase Order *</Label>
                 <Select value={selectedPOId} onValueChange={handleSelectPO}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="pay-po-select" className="text-xs mt-1">
                     <SelectValue placeholder="Choose Purchase Order..." />
                   </SelectTrigger>
                   <SelectContent>
@@ -946,9 +956,9 @@ export function ProcessPaymentDialog({
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">PO Milestone Stage</Label>
+                <Label htmlFor="pay-po-milestone" className="text-xs">PO Milestone Stage</Label>
                 <Select value={selectedMilestoneId} onValueChange={setSelectedMilestoneId}>
-                  <SelectTrigger className="text-xs mt-1">
+                  <SelectTrigger id="pay-po-milestone" className="text-xs mt-1">
                     <SelectValue placeholder="Select milestone stage" />
                   </SelectTrigger>
                   <SelectContent>
@@ -963,8 +973,9 @@ export function ProcessPaymentDialog({
                 </Select>
               </div>
               <div>
-                <Label className="text-xs">Advance Amount to Disburse ({currency}) *</Label>
+                <Label htmlFor="pay-po-advance" className="text-xs">Advance Amount to Disburse ({currency}) *</Label>
                 <Input
+                  id="pay-po-advance"
                   type="number"
                   step="0.01"
                   value={advanceAmount}
@@ -975,8 +986,9 @@ export function ProcessPaymentDialog({
             </div>
           </TabsContent>
         </Tabs>
+        </div>
 
-        <DialogFooter className="mt-4 gap-2">
+        <DialogFooter className="mt-2 pt-2 border-t gap-2 shrink-0">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -101,6 +102,8 @@ export function PaymentDetailDrawer({
   const [loading, setLoading] = React.useState(false);
   const [docType, setDocType] = React.useState('SWIFT_MT103');
   const [uploading, setUploading] = React.useState(false);
+  const [deleteAttachmentTarget, setDeleteAttachmentTarget] = React.useState<PaymentAttachment | null>(null);
+  const [deletingAttachment, setDeletingAttachment] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadDetail = React.useCallback(async () => {
@@ -239,13 +242,18 @@ export function PaymentDetailDrawer({
     }
   };
 
-  const handleDeleteAttachment = async (attId: string) => {
+  const handleDeleteAttachment = async () => {
+    if (!deleteAttachmentTarget || deletingAttachment) return;
+    setDeletingAttachment(true);
     try {
-      await paymentPOService.deletePaymentAttachment(attId);
+      await paymentPOService.deletePaymentAttachment(deleteAttachmentTarget.id);
       toast.success('Attachment deleted');
+      setDeleteAttachmentTarget(null);
       await loadDetail();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingAttachment(false);
     }
   };
 
@@ -255,24 +263,25 @@ export function PaymentDetailDrawer({
         <DialogHeader>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <DialogTitle className="flex items-center gap-2">
-                <FileText className="h-5 w-5 text-primary" />
-                {payment ? `Voucher ${payment.voucherNumber}` : 'Payment Voucher Details'}
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle className="flex items-center gap-2">
+                  <FileText className="h-5 w-5 text-primary" />
+                  {payment ? `Voucher ${payment.voucherNumber}` : 'Payment Voucher Details'}
+                </DialogTitle>
                 {payment && (
                   <Badge
-                    variant="outline"
-                    className={
+                    variant={
                       payment.status === 'DRAFT'
-                        ? 'border-amber-400 bg-amber-50 text-amber-800'
+                        ? 'warning'
                         : payment.status === 'CANCELLED'
-                        ? 'border-rose-300 bg-rose-50 text-rose-700'
-                        : 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                        ? 'destructive'
+                        : 'success'
                     }
                   >
                     {payment.status}
                   </Badge>
                 )}
-              </DialogTitle>
+              </div>
               <DialogDescription>
                 {payment
                   ? `${payment.supplierName} · ${payment.paymentType.replace(/_/g, ' ')} · ${payment.paymentDate}`
@@ -285,7 +294,7 @@ export function PaymentDetailDrawer({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-8 text-xs border-emerald-300 text-emerald-700"
+                    className="h-8 text-xs border-success-border text-success hover:bg-success-subtle"
                     onClick={() => {
                       onOpenChange(false);
                       onConfirm(payment);
@@ -298,7 +307,7 @@ export function PaymentDetailDrawer({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-8 text-xs text-rose-700"
+                    className="h-8 text-xs text-destructive hover:bg-destructive-subtle"
                     onClick={() => {
                       onOpenChange(false);
                       onCancel(payment);
@@ -320,7 +329,7 @@ export function PaymentDetailDrawer({
         ) : (
           <div className="space-y-4 text-xs">
             {payment.status === 'CANCELLED' && payment.cancelReason && (
-              <div className="rounded-md border border-rose-300 bg-rose-50 p-3 text-rose-900">
+              <div className="rounded-md border border-destructive-border bg-destructive-subtle p-3 text-destructive">
                 <strong>Cancelled:</strong> {payment.cancelReason} ({payment.cancelledBy} · {payment.cancelledAt})
               </div>
             )}
@@ -366,7 +375,7 @@ export function PaymentDetailDrawer({
                 <div className="font-mono flex items-center gap-2">
                   <strong>SWIFT:</strong> {payment.beneficiarySwift || '—'}
                   {!payment.beneficiarySwift && (
-                    <span className="inline-flex items-center gap-1 text-amber-700 font-sans">
+                    <span className="inline-flex items-center gap-1 text-warning font-sans">
                       <AlertTriangle className="h-3 w-3" /> Missing SWIFT
                     </span>
                   )}
@@ -398,9 +407,9 @@ export function PaymentDetailDrawer({
                         {a.milestoneName ? ` (${a.milestoneName})` : ''}
                       </TableCell>
                       <TableCell className="text-right">{formatCurrencyAmount(a.grossAmount, payment.currency)}</TableCell>
-                      <TableCell className="text-right text-orange-600">{a.advanceAdjusted.toFixed(2)}</TableCell>
-                      <TableCell className="text-right text-red-600">{a.deductions.toFixed(2)}</TableCell>
-                      <TableCell className="text-right font-bold text-emerald-700">
+                      <TableCell className="text-right text-warning">{a.advanceAdjusted.toFixed(2)}</TableCell>
+                      <TableCell className="text-right text-destructive">{a.deductions.toFixed(2)}</TableCell>
+                      <TableCell className="text-right font-bold text-success">
                         {formatCurrencyAmount(a.netPaidAmount, payment.currency)}
                       </TableCell>
                       <TableCell className="text-muted-foreground">{a.notes || '—'}</TableCell>
@@ -419,12 +428,7 @@ export function PaymentDetailDrawer({
                   </div>
                   {forexAnalysis.totalBookedInr > 0 && (
                     <Badge
-                      variant="outline"
-                      className={
-                        forexAnalysis.netForexDiff >= 0
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                          : 'border-rose-300 bg-rose-50 text-rose-700'
-                      }
+                      variant={forexAnalysis.netForexDiff >= 0 ? 'success' : 'destructive'}
                     >
                       {forexAnalysis.netForexDiff >= 0 ? 'Net Gain +' : 'Net Loss '}
                       {formatINR(forexAnalysis.netForexDiff)}
@@ -441,13 +445,13 @@ export function PaymentDetailDrawer({
                           {a.boeNumber ? ` (BOE ${a.boeNumber})` : ''}
                         </span>
                         {a.status === 'NO_BOE_RATE' ? (
-                          <span className="text-amber-700">BOE Rate Unavailable</span>
+                          <span className="text-warning">BOE Rate Unavailable</span>
                         ) : a.status === 'UNRATED' ? (
                           <span className="text-muted-foreground">Bank FX rate pending</span>
                         ) : (
                           <span className="font-mono">
                             BOE @{a.boeBookingRate.toFixed(4)} ({formatINR(a.bookedInr)}) vs Bank @{a.paymentBankRate.toFixed(4)} ({formatINR(a.paidInr)}){' '}
-                            <strong className={a.realizedForexDiff >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                            <strong className={a.realizedForexDiff >= 0 ? 'text-success' : 'text-destructive'}>
                               ({a.realizedForexDiff >= 0 ? '+' : ''}{formatINR(a.realizedForexDiff)})
                             </strong>
                           </span>
@@ -505,7 +509,7 @@ export function PaymentDetailDrawer({
                 </div>
 
                 {tallyBundle && !tallyBundle.eligible && (
-                  <div className="rounded border border-amber-300 bg-amber-50 p-2 text-amber-900 text-[11px]">
+                  <div className="rounded border border-warning-border bg-warning-subtle p-2 text-warning text-[11px]">
                     {tallyBundle.ineligibleReason}
                   </div>
                 )}
@@ -597,6 +601,7 @@ export function PaymentDetailDrawer({
                         <Button
                           size="sm"
                           variant="ghost"
+                          aria-label={`Download ${att.fileName}`}
                           className="h-7 text-xs"
                           onClick={() => void handleDownloadAttachment(att)}
                         >
@@ -606,8 +611,9 @@ export function PaymentDetailDrawer({
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-7 text-xs text-rose-600"
-                            onClick={() => void handleDeleteAttachment(att.id)}
+                            aria-label={`Delete ${att.fileName}`}
+                            className="h-7 text-xs text-destructive hover:bg-destructive-subtle"
+                            onClick={() => setDeleteAttachmentTarget(att)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -627,6 +633,48 @@ export function PaymentDetailDrawer({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <AlertDialogPrimitive.Root
+        open={Boolean(deleteAttachmentTarget)}
+        onOpenChange={(o) => {
+          if (!o && !deletingAttachment) setDeleteAttachmentTarget(null);
+        }}
+      >
+        <AlertDialogPrimitive.Portal>
+          <AlertDialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          <AlertDialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-card p-5 sm:p-6 shadow-lg">
+            <div className="space-y-1.5">
+              <AlertDialogPrimitive.Title className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <Trash2 className="h-5 w-5 text-destructive" />
+                Delete Remittance Attachment?
+              </AlertDialogPrimitive.Title>
+              <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
+                This will permanently delete{' '}
+                <strong>{deleteAttachmentTarget?.fileName}</strong>{' '}
+                {deleteAttachmentTarget
+                  ? `(${DOC_TYPE_LABELS[deleteAttachmentTarget.docType] || deleteAttachmentTarget.docType})`
+                  : ''}{' '}
+                from disk. This action cannot be undone.
+              </AlertDialogPrimitive.Description>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <AlertDialogPrimitive.Cancel asChild>
+                <Button type="button" variant="outline" disabled={deletingAttachment}>
+                  Cancel
+                </Button>
+              </AlertDialogPrimitive.Cancel>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={deletingAttachment}
+                onClick={() => void handleDeleteAttachment()}
+              >
+                {deletingAttachment ? 'Deleting...' : 'Delete Attachment'}
+              </Button>
+            </div>
+          </AlertDialogPrimitive.Content>
+        </AlertDialogPrimitive.Portal>
+      </AlertDialogPrimitive.Root>
     </Dialog>
   );
 }
