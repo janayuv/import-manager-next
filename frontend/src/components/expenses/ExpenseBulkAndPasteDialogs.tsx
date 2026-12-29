@@ -211,6 +211,18 @@ export function ExpenseBulkImportDialog({
   onCompleted,
 }: BulkExpenseImportDialogProps) {
   const targetShipmentId = React.useId();
+  const activeShipments = React.useMemo(
+    () => shipments.filter((s) => !s.isFrozen),
+    [shipments],
+  );
+
+  React.useEffect(() => {
+    if (!open || !bulkShipmentId || bulkShipmentId === '__MULTIPLE__') return;
+    if (shipments.some((s) => s.id === bulkShipmentId && s.isFrozen)) {
+      setBulkShipmentId('__MULTIPLE__');
+    }
+  }, [open, bulkShipmentId, shipments, setBulkShipmentId]);
+
   return (
     <CsvImportDialog
       open={open}
@@ -255,9 +267,9 @@ export function ExpenseBulkImportDialog({
             <SelectItem value="__MULTIPLE__">
               🌐 Multiple Shipments (Specified via &apos;Shipment Invoice No&apos; in CSV)
             </SelectItem>
-            {shipments.map((s) => (
-              <SelectItem key={s.id} value={s.id} disabled={s.isFrozen}>
-                {s.invoiceNumber} — {s.supplierName || 'No Supplier'} {s.isFrozen ? '(Frozen - Locked)' : ''}
+            {activeShipments.map((s) => (
+              <SelectItem key={s.id} value={s.id}>
+                {s.invoiceNumber} — {s.supplierName || 'No Supplier'}
               </SelectItem>
             ))}
           </SelectContent>

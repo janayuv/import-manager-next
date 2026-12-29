@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AuthProvider } from '@/contexts/AuthContext';
+import {
+  EXPENSE_DRAFT_STORAGE_BASE,
+  getUserScopedStorageKey,
+} from '@/lib/session-cleanup';
 import { ExpenseReportsPage } from '@/pages/ExpenseReportsPage';
 import { ExpensesPage } from '@/pages/ExpensesPage';
 import { LandedCostReportPage } from '@/pages/LandedCostReportPage';
@@ -86,6 +90,10 @@ vi.mock('@/services/master-service', () => ({
 describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = vi.fn();
+    }
     vi.mocked(supplierService.list).mockResolvedValue({
       items: [],
       totalCount: 0,
@@ -1864,5 +1872,347 @@ describe('Stage 7: Import Expenses, 5-View Expense Reports & Landed Cost Report'
       'CU Global Logistics',
     );
     expect(within(screen.getByText('Bill #3').closest('div')!).getByText('Select Service Provider')).toBeInTheDocument();
+  });
+
+  it('excludes frozen shipments from Single Invoice and Multi-Provider Batch entry while keeping them in ledger filter', async () => {
+    vi.mocked(expenseService.listExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-1',
+        name: 'DHL Express',
+        gstin: '29AAACD1234F1Z5',
+        state: 'Karnataka',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-1',
+        name: 'Clearance',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-ACTIVE',
+          supplierId: 'SUP-1',
+          supplierName: 'Bosch GmbH',
+          invoiceNumber: 'INV-ACTIVE-1',
+          invoiceDate: '2026-11-10',
+          goodsCategory: 'Machinery',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 10,
+          etd: '',
+          eta: '',
+          status: 'Active',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+        {
+          id: 'SH-FROZEN',
+          supplierId: 'SUP-2',
+          supplierName: 'Siemens AG',
+          invoiceNumber: 'INV-FROZEN-1',
+          invoiceDate: '2026-10-01',
+          goodsCategory: 'Machinery',
+          invoiceValue: 2000,
+          invoiceCurrency: 'EUR',
+          incoterm: 'FOB',
+          shipmentMode: 'Sea',
+          shipmentType: 'FCL',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 20,
+          etd: '',
+          eta: '',
+          status: 'Delivered',
+          dateOfDelivery: '2026-10-20',
+          isFrozen: true,
+          createdAt: '',
+        },
+      ],
+      totalCount: 2,
+      page: 1,
+      pageSize: 500,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const filterTrigger = await screen.findByRole('combobox', { name: 'Filter by shipment' });
+    fireEvent.click(filterTrigger);
+    await waitFor(() => {
+      expect(screen.getByText(/INV-FROZEN-1/)).toBeInTheDocument();
+      expect(screen.getByText(/INV-ACTIVE-1/)).toBeInTheDocument();
+    });
+    fireEvent.click(filterTrigger);
+
+    fireEvent.click(screen.getByRole('button', { name: /New Expense Invoice/i }));
+    await waitFor(() => expect(screen.getByText('New Multi-Line Expense Invoice')).toBeInTheDocument());
+
+    const singleShipmentTrigger = screen.getByRole('combobox', { name: 'Shipment' });
+    expect(singleShipmentTrigger).toHaveTextContent('INV-ACTIVE-1');
+    fireEvent.click(singleShipmentTrigger);
+    await waitFor(() => {
+      expect(screen.getAllByText(/INV-ACTIVE-1/).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByText(/INV-FROZEN-1/)).not.toBeInTheDocument();
+    fireEvent.click(singleShipmentTrigger);
+
+    fireEvent.click(screen.getByRole('button', { name: /Multi-Provider Batch/i }));
+    const batchShipmentTrigger = await screen.findByRole('combobox', { name: 'Batch Shipment' });
+    expect(batchShipmentTrigger).toHaveTextContent('INV-ACTIVE-1');
+    fireEvent.click(batchShipmentTrigger);
+    await waitFor(() => {
+      expect(screen.getAllByText(/INV-ACTIVE-1/).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByText(/INV-FROZEN-1/)).not.toBeInTheDocument();
+  });
+
+  it('ignores frozen shipmentId URL param and warns when restoring a draft whose shipment is frozen', async () => {
+    const warnSpy = vi.spyOn(toast, 'warning');
+    const draftKey = getUserScopedStorageKey(EXPENSE_DRAFT_STORAGE_BASE, 'admin')!;
+    window.localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        savedAt: Date.now(),
+        shipmentId: 'SH-FROZEN',
+        serviceProviderId: 'SP-1',
+        invoiceNo: 'DRAFT-99',
+        invoiceDate: '2026-11-12',
+        isPaidByClearingAgent: false,
+        clearingAgentId: '',
+        chaReimburseInvoiceNo: '',
+        chaReimburseInvoiceDate: '',
+        remarks: 'Draft note',
+        roundOffInr: '0',
+        draftLines: [
+          {
+            key: 'line-1',
+            expenseTypeId: 'ET-1',
+            amountInr: '1000',
+            isManualGst: false,
+            cgstPct: '9.00',
+            sgstPct: '9.00',
+            igstPct: '0.00',
+            manualCgstInr: '0',
+            manualSgstInr: '0',
+            manualIgstInr: '0',
+            tdsPct: '2.00',
+            remarks: '',
+          },
+        ],
+      }),
+    );
+
+    vi.mocked(expenseService.listExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([
+      {
+        id: 'SP-1',
+        name: 'DHL Express',
+        gstin: '29AAACD1234F1Z5',
+        state: 'Karnataka',
+        gstTreatment: 'AUTO',
+        contactPerson: '',
+        contactEmail: '',
+        contactPhone: '',
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([
+      {
+        id: 'ET-1',
+        name: 'Clearance',
+        defaultCgstRateBp: 900,
+        defaultSgstRateBp: 900,
+        defaultIgstRateBp: 0,
+        defaultTdsRateBp: 200,
+        isActive: true,
+        createdAt: '',
+      },
+    ]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-FROZEN',
+          supplierId: 'SUP-2',
+          supplierName: 'Siemens AG',
+          invoiceNumber: 'INV-FROZEN-1',
+          invoiceDate: '2026-10-01',
+          goodsCategory: 'Machinery',
+          invoiceValue: 2000,
+          invoiceCurrency: 'EUR',
+          incoterm: 'FOB',
+          shipmentMode: 'Sea',
+          shipmentType: 'FCL',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 20,
+          etd: '',
+          eta: '',
+          status: 'Delivered',
+          dateOfDelivery: '2026-10-20',
+          isFrozen: true,
+          createdAt: '',
+        },
+        {
+          id: 'SH-ACTIVE',
+          supplierId: 'SUP-1',
+          supplierName: 'Bosch GmbH',
+          invoiceNumber: 'INV-ACTIVE-1',
+          invoiceDate: '2026-11-10',
+          goodsCategory: 'Machinery',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 10,
+          etd: '',
+          eta: '',
+          status: 'Active',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+      ],
+      totalCount: 2,
+      page: 1,
+      pageSize: 500,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/expenses?shipmentId=SH-FROZEN']}>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /New Expense Invoice/i }));
+    await waitFor(() => expect(screen.getByText('New Multi-Line Expense Invoice')).toBeInTheDocument());
+
+    const shipmentTrigger = screen.getByRole('combobox', { name: 'Shipment' });
+    expect(shipmentTrigger).toHaveTextContent('INV-ACTIVE-1');
+    expect(shipmentTrigger).not.toHaveTextContent('INV-FROZEN-1');
+
+    fireEvent.click(screen.getByRole('button', { name: /Restore Draft/i }));
+    await waitFor(() => {
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('INV-FROZEN-1'));
+    });
+    expect(shipmentTrigger).toHaveTextContent('INV-ACTIVE-1');
+    expect(shipmentTrigger).not.toHaveTextContent('INV-FROZEN-1');
+  });
+
+  it('excludes frozen shipments from Bulk CSV Import target shipment dropdown', async () => {
+    vi.mocked(expenseService.listExpenseInvoices).mockResolvedValue([]);
+    vi.mocked(expenseService.listServiceProviders).mockResolvedValue([]);
+    vi.mocked(expenseService.listExpenseTypes).mockResolvedValue([]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SH-ACTIVE',
+          supplierId: 'SUP-1',
+          supplierName: 'Bosch GmbH',
+          invoiceNumber: 'INV-ACTIVE-1',
+          invoiceDate: '2026-11-10',
+          goodsCategory: 'Machinery',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Air',
+          shipmentType: 'Dutiable',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 10,
+          etd: '',
+          eta: '',
+          status: 'Active',
+          dateOfDelivery: '',
+          isFrozen: false,
+          createdAt: '',
+        },
+        {
+          id: 'SH-FROZEN',
+          supplierId: 'SUP-2',
+          supplierName: 'Siemens AG',
+          invoiceNumber: 'INV-FROZEN-1',
+          invoiceDate: '2026-10-01',
+          goodsCategory: 'Machinery',
+          invoiceValue: 2000,
+          invoiceCurrency: 'EUR',
+          incoterm: 'FOB',
+          shipmentMode: 'Sea',
+          shipmentType: 'FCL',
+          blAwbNumber: '',
+          blAwbDate: '',
+          vesselName: '',
+          containerNumber: '',
+          grossWeightKg: 20,
+          etd: '',
+          eta: '',
+          status: 'Delivered',
+          dateOfDelivery: '2026-10-20',
+          isFrozen: true,
+          createdAt: '',
+        },
+      ],
+      totalCount: 2,
+      page: 1,
+      pageSize: 500,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ExpensesPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Bulk CSV Import/i }));
+    await waitFor(() => expect(screen.getByText('Bulk Expense CSV Import')).toBeInTheDocument());
+
+    const targetSelect = screen.getByRole('combobox', { name: /Target Shipment for Uploaded Expenses/i });
+    fireEvent.click(targetSelect);
+
+    await waitFor(() => {
+      expect(screen.getByText(/INV-ACTIVE-1/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/INV-FROZEN-1/)).not.toBeInTheDocument();
   });
 });

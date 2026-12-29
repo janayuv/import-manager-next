@@ -167,6 +167,11 @@ export function ExpensesPage() {
   const [types, setTypes] = React.useState<ExpenseType[]>([]);
   const [shipments, setShipments] = React.useState<Shipment[]>([]);
 
+  const activeShipments = React.useMemo(
+    () => shipments.filter((s) => !s.isFrozen),
+    [shipments],
+  );
+
   const shipmentFilterOptions = React.useMemo(
     () => [
       { value: 'all', label: 'All Shipments', keywords: 'all shipments' },
@@ -188,6 +193,33 @@ export function ExpensesPage() {
   const [entryMode, setEntryMode] = React.useState<'single' | 'batch'>('single');
   const [editingInv, setEditingInv] = React.useState<ExpenseInvoice | null>(null);
   const [shipmentId, setShipmentId] = React.useState(shipmentIdParam);
+
+  const editorShipmentOptions = React.useMemo(() => {
+    const eligible = editingInv
+      ? shipments.filter((s) => !s.isFrozen || s.id === editingInv.shipmentId)
+      : activeShipments;
+    return eligible.map((s) => ({
+      value: s.id,
+      label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
+      sublabel:
+        `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`.trim() ||
+        undefined,
+      keywords: `${s.invoiceNumber} ${s.supplierName} ${s.blAwbNumber || ''}`,
+    }));
+  }, [editingInv, shipments, activeShipments, dateFormat]);
+
+  const selectedShipmentFrozen = React.useMemo(
+    () => Boolean(shipments.find((s) => s.id === shipmentId)?.isFrozen),
+    [shipments, shipmentId],
+  );
+
+  React.useEffect(() => {
+    if (!invOpen || editingInv || !shipmentId) return;
+    const current = shipments.find((s) => s.id === shipmentId);
+    if (current?.isFrozen) {
+      setShipmentId(activeShipments[0]?.id ?? '');
+    }
+  }, [invOpen, editingInv, shipmentId, shipments, activeShipments]);
   const [serviceProviderId, setServiceProviderId] = React.useState('');
   const [invoiceNo, setInvoiceNo] = React.useState('');
   const [invoiceDate, setInvoiceDate] = React.useState(new Date().toISOString().slice(0, 10));
@@ -1015,12 +1047,12 @@ export function ExpensesPage() {
     draftTouchedRef.current = false;
     autoPopulatedKeyRef.current = '';
     setEditorChecklist(null);
-    const activeSh = shipments.find((s) => !s.isFrozen);
+    const activeSh = activeShipments[0];
     setShipmentId((prev) => {
-      if (shipmentFilter && shipments.some((s) => s.id === shipmentFilter && !s.isFrozen)) {
+      if (shipmentFilter && activeShipments.some((s) => s.id === shipmentFilter)) {
         return shipmentFilter;
       }
-      return prev && shipments.some((s) => s.id === prev && !s.isFrozen) ? prev : (activeSh?.id ?? '');
+      return prev && activeShipments.some((s) => s.id === prev) ? prev : (activeSh?.id ?? '');
     });
     const defaultProv = providers[0] ?? null;
     setServiceProviderId(defaultProv?.id ?? '');
@@ -1426,6 +1458,10 @@ export function ExpensesPage() {
       toast.error('Please select a shipment.');
       return;
     }
+    if (selectedShipmentFrozen) {
+      toast.error('Frozen shipments cannot accept new expenses. Please choose an active shipment.');
+      return;
+    }
     if (batchSummary.hasAnyErrors || batchBills.length === 0) {
       toast.error('Please resolve highlighted bill errors before saving.');
       return;
@@ -1637,7 +1673,17 @@ export function ExpensesPage() {
   const handleRestoreDraft = () => {
     if (!recoverableDraft) return;
     draftTouchedRef.current = true;
-    setShipmentId(recoverableDraft.shipmentId);
+    const draftShipment = shipments.find((s) => s.id === recoverableDraft.shipmentId);
+    if (draftShipment && !draftShipment.isFrozen) {
+      setShipmentId(recoverableDraft.shipmentId);
+    } else {
+      setShipmentId(activeShipments[0]?.id ?? '');
+      if (draftShipment?.isFrozen) {
+        toast.warning(
+          `Saved draft's shipment (${draftShipment.invoiceNumber}) is now frozen — please select an active shipment.`,
+        );
+      }
+    }
     setServiceProviderId(recoverableDraft.serviceProviderId);
     setInvoiceNo(recoverableDraft.invoiceNo);
     setInvoiceDate(recoverableDraft.invoiceDate);
@@ -1726,10 +1772,15 @@ export function ExpensesPage() {
     !negativeNetPayable &&
     !sameClearingAgentAsProvider &&
     Boolean(shipmentId) &&
+    (!selectedShipmentFrozen || Boolean(editingInv)) &&
     Boolean(serviceProviderId) &&
     Boolean(invoiceNo.trim());
 
   const handleSaveInvoice = async (saveAndNew = false) => {
+    if (!editingInv && selectedShipmentFrozen) {
+      toast.error('Frozen shipments cannot accept new expenses. Please choose an active shipment.');
+      return;
+    }
     if (isPaidByClearingAgent && !clearingAgentId) {
       toast.error('Please select the Clearing Agent who paid these charges.');
       return;
@@ -1916,7 +1967,7 @@ export function ExpensesPage() {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
               e.preventDefault();
               if (entryMode === 'batch') {
-                if (!savingInv && shipmentId && batchBills.length > 0 && !batchSummary.hasAnyErrors) {
+                if (!savingInv && shipmentId && !selectedShipmentFrozen && batchBills.length > 0 && !batchSummary.hasAnyErrors) {
                   void handleSaveBatch();
                 }
               } else if (canSubmitInvoice) {
@@ -2001,7 +2052,7 @@ export function ExpensesPage() {
 
               {entryMode === 'batch' ? (
                 <Button
-                  disabled={savingInv || !shipmentId || batchBills.length === 0 || batchSummary.hasAnyErrors}
+                  disabled={savingInv || !shipmentId || selectedShipmentFrozen || batchBills.length === 0 || batchSummary.hasAnyErrors}
                   onClick={() => void handleSaveBatch()}
                 >
                   {savingInv ? 'Saving Batch...' : `Save All ${batchBills.length} Invoices`}
@@ -2103,14 +2154,8 @@ export function ExpensesPage() {
                         ariaLabel="Batch Shipment"
                         placeholder="Choose shipment"
                         searchPlaceholder="Search shipment invoice or supplier..."
-                        options={shipments
-                          .filter((s) => !s.isFrozen || s.id === shipmentId)
-                          .map((s) => ({
-                            value: s.id,
-                            label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
-                            sublabel: `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
-                            keywords: `${s.invoiceNumber} ${s.supplierName} ${s.blAwbNumber || ''}`,
-                          }))}
+                        emptyText="No active (unfrozen) shipments available."
+                        options={editorShipmentOptions}
                       />
                     </div>
 
@@ -2722,14 +2767,8 @@ export function ExpensesPage() {
                         ariaLabel="Shipment"
                         placeholder="Choose shipment"
                         searchPlaceholder="Search shipment invoice or supplier..."
-                        options={shipments
-                          .filter((s) => !s.isFrozen || s.id === shipmentId)
-                          .map((s) => ({
-                            value: s.id,
-                            label: `${s.invoiceNumber} — ${s.supplierName || 'No Supplier'}`,
-                            sublabel: `${s.invoiceDate ? formatDateSetting(s.invoiceDate, dateFormat) : ''}${s.blAwbNumber ? ` · BL/AWB: ${s.blAwbNumber}` : ''}`,
-                            keywords: `${s.invoiceNumber} ${s.supplierName} ${s.blAwbNumber || ''}`,
-                          }))}
+                        emptyText="No active (unfrozen) shipments available."
+                        options={editorShipmentOptions}
                       />
                     </div>
 
@@ -3032,7 +3071,7 @@ export function ExpensesPage() {
               </Button>
               {entryMode === 'batch' ? (
                 <Button
-                  disabled={savingInv || !shipmentId || batchBills.length === 0 || batchSummary.hasAnyErrors}
+                  disabled={savingInv || !shipmentId || selectedShipmentFrozen || batchBills.length === 0 || batchSummary.hasAnyErrors}
                   onClick={() => void handleSaveBatch()}
                 >
                   {savingInv ? 'Saving Batch...' : `Save All ${batchBills.length} Invoices`}
