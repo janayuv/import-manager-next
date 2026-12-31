@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Building2,
   CalendarClock,
   CheckCircle2,
   Cloud,
@@ -38,6 +40,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useCompany } from '@/contexts/CompanyContext';
 import { openExternalURL } from '@/services/app-service';
 import {
   Select,
@@ -53,6 +56,7 @@ import {
   databaseAdminService,
   googleDriveService,
   mobileSyncService,
+  type BackupCompanyIdentity,
   type BackupHealthStatus,
   type BackupRecord,
   type BackupSchedule,
@@ -114,7 +118,14 @@ function describeCronPreset(cronExpr: string): string {
   return found ? found.label : `Custom (${cronExpr})`;
 }
 
+function getFileBasename(path?: string): string {
+  if (!path) return '';
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] || path;
+}
+
 export function DatabaseBackupsPage() {
+  const { currentCompany, companies, switchCompany, refreshCompanies } = useCompany();
   const [activeTab, setActiveTab] = useState<string>('overview');
   const [stats, setStats] = useState<DatabaseOverviewStats | null>(null);
   const [tables, setTables] = useState<string[]>([]);
@@ -160,6 +171,11 @@ export function DatabaseBackupsPage() {
   const [restorePass, setRestorePass] = useState<string>('');
   const [verifySidecar, setVerifySidecar] = useState<boolean>(true);
   const [restoreSummary, setRestoreSummary] = useState<RestoreVerificationSummary | null>(null);
+  const [restoreDialogOpen, setRestoreDialogOpen] = useState<boolean>(false);
+  const [restoreVerifying, setRestoreVerifying] = useState<boolean>(false);
+  const [restoreExecuting, setRestoreExecuting] = useState<boolean>(false);
+  const [overrideChecked, setOverrideChecked] = useState<boolean>(false);
+  const [overrideCode, setOverrideCode] = useState<string>('');
   const [imkeyPath, setImkeyPath] = useState<string>('');
   const [imkeyTransportPass, setImkeyTransportPass] = useState<string>('');
 
@@ -268,8 +284,14 @@ export function DatabaseBackupsPage() {
   };
 
   useEffect(() => {
+    setRestorePath('');
+    setRestoreSummary(null);
+    setRestoreDialogOpen(false);
+    setOverrideChecked(false);
+    setOverrideCode('');
+    driveFilesLoadedRef.current = false;
     void loadAll();
-  }, []);
+  }, [currentCompany?.id]);
 
   useEffect(() => {
     if (
@@ -446,11 +468,77 @@ export function DatabaseBackupsPage() {
       setRestoreSummary(summary);
       toast.success(dryRun ? 'Dry-run verification passed!' : 'Backup restored safely!');
       if (!dryRun) {
-        await loadAll();
+        await Promise.all([loadAll(), refreshCompanies()]);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Restore failed');
     }
+  };
+
+  const handleInitiateLiveRestore = async () => {
+    if (!restorePath.trim()) {
+      toast.error('Enter or select a backup file path first');
+      return;
+    }
+    setRestoreVerifying(true);
+    try {
+      const summary = await backupService.restoreBackup({
+        backupPath: restorePath,
+        passphrase: restorePass || undefined,
+        dryRun: true,
+        verifySidecar,
+      });
+      setRestoreSummary(summary);
+      setOverrideChecked(false);
+      setOverrideCode('');
+      setRestoreDialogOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Pre-restore verification failed');
+    } finally {
+      setRestoreVerifying(false);
+    }
+  };
+
+  const handleConfirmLiveRestore = async () => {
+    if (!restoreSummary) return;
+    const isMismatch =
+      restoreSummary.companyMatchStatus === 'MISMATCH' ||
+      restoreSummary.companyMatchStatus === 'LEGACY_UNTAGGED';
+    setRestoreExecuting(true);
+    try {
+      const summary = await backupService.restoreBackup({
+        backupPath: restorePath,
+        passphrase: restorePass || undefined,
+        dryRun: false,
+        verifySidecar,
+        allowCompanyMismatch: isMismatch,
+        confirmTargetCompanyCode: isMismatch ? overrideCode.trim() : undefined,
+      });
+      setRestoreSummary(summary);
+      setRestoreDialogOpen(false);
+      setOverrideChecked(false);
+      setOverrideCode('');
+      toast.success('Backup restored safely!');
+      await Promise.all([loadAll(), refreshCompanies()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Restore failed');
+    } finally {
+      setRestoreExecuting(false);
+    }
+  };
+
+  const findMatchingSwitchCompany = (backupComp?: BackupCompanyIdentity | null) => {
+    if (!backupComp) return undefined;
+    const byId = companies.find(
+      (c) => backupComp.companyId && c.id === backupComp.companyId && c.id !== currentCompany?.id,
+    );
+    if (byId) return byId;
+    if (!backupComp.shortCode) return undefined;
+    return companies.find(
+      (c) =>
+        c.shortCode.toLowerCase() === backupComp.shortCode.toLowerCase() &&
+        c.id !== currentCompany?.id,
+    );
   };
 
   const handleVerifyLocalBackup = async (b: BackupRecord) => {
@@ -672,6 +760,27 @@ export function DatabaseBackupsPage() {
             Refresh
           </Button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Building2 className="h-4 w-4 text-primary shrink-0" />
+          <span className="font-semibold text-foreground">
+            Active Company: {currentCompany?.name || 'Primary Company'}
+          </span>
+          <Badge variant="secondary">{currentCompany?.shortCode || 'PRIMARY'}</Badge>
+          {currentCompany?.gstin && (
+            <Badge variant="outline">GSTIN: {currentCompany.gstin}</Badge>
+          )}
+          {(stats?.databasePath || currentCompany?.databasePath) && (
+            <span className="font-mono text-[11px] text-muted-foreground">
+              DB: {getFileBasename(stats?.databasePath || currentCompany?.databasePath)}
+            </span>
+          )}
+        </div>
+        <span className="text-muted-foreground">
+          Backups, Google Drive sync, and restores on this screen apply only to this company.
+        </span>
       </div>
 
       {stats?.restoreLocked && (
@@ -1025,7 +1134,13 @@ export function DatabaseBackupsPage() {
                     {hasSavedPass ? 'Vault Passphrase Saved' : 'Manual Passphrase'}
                   </Badge>
                 </div>
-                <CardDescription>Hot VACUUM INTO snapshot encrypted with AES-256-GCM + .sha256 sidecar.</CardDescription>
+                <CardDescription>
+                  Hot VACUUM INTO snapshot for{' '}
+                  <strong>
+                    {currentCompany?.name || 'Primary Company'} ({currentCompany?.shortCode || 'PRIMARY'})
+                  </strong>{' '}
+                  encrypted with AES-256-GCM + .sha256 sidecar in its dedicated folder.
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <Input
@@ -1106,19 +1221,65 @@ export function DatabaseBackupsPage() {
                   <Button variant="outline" onClick={() => void handleRestore(true)}>
                     Dry-Run Verify
                   </Button>
-                  <Button variant="destructive" onClick={() => void handleRestore(false)}>
+                  <Button
+                    variant="destructive"
+                    disabled={restoreVerifying}
+                    onClick={() => void handleInitiateLiveRestore()}
+                  >
+                    {restoreVerifying && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     Execute Live Restore
                   </Button>
                 </div>
 
                 {restoreSummary && (
-                  <div className="rounded border bg-muted/40 p-2.5 text-xs">
+                  <div className="space-y-2 rounded border bg-muted/40 p-2.5 text-xs">
                     <div>
                       Format: <strong>{restoreSummary.backupFormat}</strong> · Integrity:{' '}
                       <strong>{restoreSummary.integrityCheck}</strong> · FK:{' '}
                       <strong>{restoreSummary.foreignKeysOk ? 'OK' : 'FAIL'}</strong>
                     </div>
                     <div>Total Rows Verified: {restoreSummary.totalRows}</div>
+                    {restoreSummary.companyMatchStatus && (
+                      <div
+                        className={`rounded border p-2 ${
+                          restoreSummary.companyMatchStatus === 'MATCH'
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                            : restoreSummary.companyMatchStatus === 'MISMATCH'
+                              ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                          <span>
+                            Company Check:{' '}
+                            {restoreSummary.companyMatchStatus === 'MATCH'
+                              ? `Verified Match (${restoreSummary.backupCompany?.name || currentCompany?.name} · ${restoreSummary.backupCompany?.shortCode || currentCompany?.shortCode})`
+                              : restoreSummary.companyMatchStatus === 'MISMATCH'
+                                ? 'Company Mismatch Detected'
+                                : 'Legacy Untagged Backup'}
+                          </span>
+                          {restoreSummary.companyMatchStatus !== 'MATCH' &&
+                            (() => {
+                              const matchComp = findMatchingSwitchCompany(restoreSummary.backupCompany);
+                              if (!matchComp) return null;
+                              return (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => void switchCompany(matchComp.id)}
+                                >
+                                  <ArrowLeftRight className="mr-1 h-3 w-3" />
+                                  Switch to {matchComp.name}
+                                </Button>
+                              );
+                            })()}
+                        </div>
+                        {restoreSummary.companyMismatchReason && (
+                          <div className="mt-1 text-[11px]">{restoreSummary.companyMismatchReason}</div>
+                        )}
+                      </div>
+                    )}
                     {restoreSummary.safetyBackupPath && (
                       <div className="truncate">Safety Backup: {restoreSummary.safetyBackupPath}</div>
                     )}
@@ -1191,6 +1352,7 @@ export function DatabaseBackupsPage() {
                   </CardDescription>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline">Scoped to {currentCompany?.shortCode || 'PRIMARY'}</Badge>
                   <Badge variant={driveStatus?.hasClientConfig ? 'secondary' : 'outline'}>
                     {driveStatus?.hasClientConfig ? 'OAuth Client Saved' : 'Client Config Needed'}
                   </Badge>
@@ -2005,6 +2167,183 @@ export function DatabaseBackupsPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Confirm Live Restore Dialog */}
+      <Dialog
+        open={restoreDialogOpen}
+        onOpenChange={(open) => {
+          if (!restoreExecuting) {
+            setRestoreDialogOpen(open);
+            if (!open) {
+              setOverrideChecked(false);
+              setOverrideCode('');
+            }
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {restoreSummary?.companyMatchStatus === 'MATCH' ? (
+                <ShieldCheck className="h-5 w-5 text-emerald-500" />
+              ) : (
+                <ShieldAlert className="h-5 w-5 text-destructive" />
+              )}
+              Confirm Live Database Restore
+            </DialogTitle>
+            <DialogDescription>
+              Review the backup archive and target company details before overwriting the active database.
+            </DialogDescription>
+          </DialogHeader>
+
+          {restoreSummary &&
+            (() => {
+              const activeShortCode =
+                restoreSummary.activeCompany?.shortCode || currentCompany?.shortCode || 'PRIMARY';
+              const activeName =
+                restoreSummary.activeCompany?.name || currentCompany?.name || 'Primary Company';
+              const isMismatch =
+                restoreSummary.companyMatchStatus === 'MISMATCH' ||
+                restoreSummary.companyMatchStatus === 'LEGACY_UNTAGGED';
+              const matchComp = findMatchingSwitchCompany(restoreSummary.backupCompany);
+              const canForceRestore =
+                overrideChecked &&
+                overrideCode.trim().toUpperCase() === activeShortCode.trim().toUpperCase();
+
+              return (
+                <div className="space-y-3 py-1 text-xs">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded border bg-muted/30 p-2.5 space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">Backup Archive Company</div>
+                      <div className="font-semibold text-sm text-foreground">
+                        {restoreSummary.backupCompany?.name || 'Unknown / Legacy Archive'}
+                      </div>
+                      {restoreSummary.backupCompany?.shortCode && (
+                        <Badge variant="outline">{restoreSummary.backupCompany.shortCode}</Badge>
+                      )}
+                      {restoreSummary.backupCompany?.gstin && (
+                        <div className="text-muted-foreground">GSTIN: {restoreSummary.backupCompany.gstin}</div>
+                      )}
+                    </div>
+                    <div className="rounded border bg-muted/30 p-2.5 space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">Active Target Company</div>
+                      <div className="font-semibold text-sm text-foreground">{activeName}</div>
+                      <Badge variant="secondary">{activeShortCode}</Badge>
+                      {restoreSummary.activeCompany?.gstin && (
+                        <div className="text-muted-foreground">GSTIN: {restoreSummary.activeCompany.gstin}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded border bg-muted/20 px-2.5 py-2 text-muted-foreground">
+                    Format: <strong>{restoreSummary.backupFormat}</strong> · Integrity:{' '}
+                    <strong>{restoreSummary.integrityCheck}</strong> · Foreign Keys:{' '}
+                    <strong>{restoreSummary.foreignKeysOk ? 'OK' : 'FAIL'}</strong> · Rows:{' '}
+                    <strong>{restoreSummary.totalRows}</strong>
+                  </div>
+
+                  {!isMismatch ? (
+                    <div className="rounded border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-200">
+                      Company identity verified. An automatic pre-restore safety snapshot will be saved before replacing{' '}
+                      <strong>{activeName}</strong> ({activeShortCode}).
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded border border-destructive/50 bg-destructive/10 p-3">
+                      <div className="flex items-start gap-2 text-destructive">
+                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-semibold">Restore Blocked — Company Mismatch</div>
+                          <div>{restoreSummary.companyMismatchReason}</div>
+                        </div>
+                      </div>
+
+                      {matchComp && (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          className="w-full"
+                          onClick={() => {
+                            setRestoreDialogOpen(false);
+                            void switchCompany(matchComp.id);
+                          }}
+                        >
+                          <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5" />
+                          Switch to {matchComp.name} ({matchComp.shortCode})
+                        </Button>
+                      )}
+
+                      <div className="border-t border-destructive/30 pt-2.5 space-y-2">
+                        <div className="font-semibold text-foreground">
+                          Admin Recovery Override (New PC / Legacy Archive)
+                        </div>
+                        <label
+                          htmlFor="override-company-mismatch-checkbox"
+                          className="flex items-start gap-2 cursor-pointer text-foreground"
+                        >
+                          <input
+                            id="override-company-mismatch-checkbox"
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4 rounded border-input"
+                            checked={overrideChecked}
+                            onChange={(e) => setOverrideChecked(e.target.checked)}
+                          />
+                          <span>
+                            I understand this will overwrite <strong>{activeName}</strong> ({activeShortCode}) with this
+                            backup.
+                          </span>
+                        </label>
+                        <div className="space-y-1">
+                          <Label htmlFor="override-company-code-input" className="text-[11px]">
+                            Type <code>{activeShortCode}</code> to confirm override
+                          </Label>
+                          <Input
+                            id="override-company-code-input"
+                            placeholder={`Type ${activeShortCode} to confirm override`}
+                            value={overrideCode}
+                            onChange={(e) => setOverrideCode(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <DialogFooter className="gap-2 sm:gap-0 pt-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={restoreExecuting}
+                      onClick={() => setRestoreDialogOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    {!isMismatch ? (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={restoreExecuting}
+                        onClick={() => void handleConfirmLiveRestore()}
+                      >
+                        {restoreExecuting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        Confirm &amp; Restore Database
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={!canForceRestore || restoreExecuting}
+                        onClick={() => void handleConfirmLiveRestore()}
+                      >
+                        {restoreExecuting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        Force Restore (Override Company Check)
+                      </Button>
+                    )}
+                  </DialogFooter>
+                </div>
+              );
+            })()}
+        </DialogContent>
+      </Dialog>
 
       {/* Delete Local Backup Dialog */}
       <Dialog open={Boolean(deleteLocalTarget)} onOpenChange={(o) => !o && setDeleteLocalTarget(null)}>

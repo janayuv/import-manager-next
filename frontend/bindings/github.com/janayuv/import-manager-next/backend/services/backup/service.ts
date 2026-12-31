@@ -117,7 +117,7 @@ export function GetBackupHealth(): $CancellablePromise<models$0.BackupHealthStat
 }
 
 /**
- * GetBackupsDirectory returns the local directory where encrypted backups are stored.
+ * GetBackupsDirectory returns the local directory where encrypted backups are stored for the active company.
  */
 export function GetBackupsDirectory(): $CancellablePromise<string> {
     return $Call.ByID(2201873212);
@@ -226,6 +226,13 @@ export function SaveBackupSchedule(input: models$0.SaveBackupScheduleInput): $Ca
  */
 export function SetCloudUploader(uploader: $models.CloudBackupUploader): $CancellablePromise<void> {
     return $Call.ByID(3230586205, uploader);
+}
+
+/**
+ * SetCompanyProvider attaches the active company provider so backups and restores are scoped and verified per company.
+ */
+export function SetCompanyProvider(provider: $models.ActiveCompanyProvider): $CancellablePromise<void> {
+    return $Call.ByID(4186196912, provider);
 }
 
 /**

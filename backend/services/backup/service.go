@@ -27,19 +27,26 @@ type CloudBackupUploader interface {
 	UploadScheduledBackup(ctx context.Context, actor, localFilePath string) (models.GoogleDriveRemoteFile, error)
 }
 
+// ActiveCompanyProvider resolves the currently active company metadata.
+type ActiveCompanyProvider interface {
+	GetActiveCompany() (models.Company, error)
+}
+
 // Service manages IMBK2 encrypted backups, IMBK2/IMBK1 restore workflows, .imkey export/import, and schedules.
 type Service struct {
-	db            *sql.DB
-	security      *security.Service
-	audit         *audit.Service
-	secrets       crypto.SecretStore
-	restoreCtrl   *connection.RestoreControl
-	cloudUploader CloudBackupUploader
-	backupsDir    string
-	tempDir       string
-	dbKey         string
-	execMu        sync.Mutex
-	activeOps     atomic.Int32
+	db              *sql.DB
+	security        *security.Service
+	audit           *audit.Service
+	secrets         crypto.SecretStore
+	restoreCtrl     *connection.RestoreControl
+	cloudUploader   CloudBackupUploader
+	companyProvider ActiveCompanyProvider
+	backupsDir      string
+	tempDir         string
+	dbKey           string
+	execMu          sync.Mutex
+	stateMu         sync.RWMutex
+	activeOps       atomic.Int32
 }
 
 // IsOperationRunning returns true while any backup, safety snapshot, restore, or cloud backup sync is in progress.
@@ -72,23 +79,95 @@ func NewService(
 
 // SetCloudUploader attaches a cloud backup uploader (e.g. Google Drive) to the backup service.
 func (s *Service) SetCloudUploader(uploader CloudBackupUploader) {
-	s.execMu.Lock()
-	defer s.execMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	s.cloudUploader = uploader
 }
 
-// GetBackupsDirectory returns the local directory where encrypted backups are stored.
+// SetCompanyProvider attaches the active company provider so backups and restores are scoped and verified per company.
+func (s *Service) SetCompanyProvider(provider ActiveCompanyProvider) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.companyProvider = provider
+}
+
+func sanitizeCompanySlug(shortCode string) string {
+	upper := strings.ToUpper(strings.TrimSpace(shortCode))
+	var b strings.Builder
+	for _, r := range upper {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "PRIMARY"
+	}
+	return b.String()
+}
+
+func (s *Service) activeCompanyIdentity() models.BackupCompanyIdentity {
+	s.stateMu.RLock()
+	db := s.db
+	provider := s.companyProvider
+	s.stateMu.RUnlock()
+
+	if ident, err := transactions.ReadCompanyIdentity(db); err == nil && ident != nil && ident.CompanyID != "" {
+		if (ident.Name == "" || ident.ShortCode == "") && provider != nil {
+			if activeComp, cErr := provider.GetActiveCompany(); cErr == nil && strings.EqualFold(activeComp.ID, ident.CompanyID) {
+				if ident.Name == "" {
+					ident.Name = activeComp.Name
+				}
+				if ident.ShortCode == "" {
+					ident.ShortCode = activeComp.ShortCode
+				}
+			}
+		}
+		if ident.ShortCode == "" {
+			ident.ShortCode = "PRIMARY"
+		}
+		return *ident
+	}
+
+	if provider != nil {
+		if activeComp, err := provider.GetActiveCompany(); err == nil && strings.TrimSpace(activeComp.ID) != "" {
+			shortCode := strings.TrimSpace(activeComp.ShortCode)
+			if shortCode == "" {
+				shortCode = "PRIMARY"
+			}
+			return models.BackupCompanyIdentity{
+				CompanyID: activeComp.ID,
+				Name:      activeComp.Name,
+				ShortCode: shortCode,
+				GSTIN:     activeComp.GSTIN,
+				IECCode:   activeComp.IECCode,
+			}
+		}
+	}
+
+	return models.BackupCompanyIdentity{
+		CompanyID: "comp_default",
+		Name:      "Primary Company",
+		ShortCode: "PRIMARY",
+	}
+}
+
+func (s *Service) companyBackupsDir() string {
+	slug := sanitizeCompanySlug(s.activeCompanyIdentity().ShortCode)
+	return filepath.Join(s.backupsDir, slug)
+}
+
+// GetBackupsDirectory returns the local directory where encrypted backups are stored for the active company.
 func (s *Service) GetBackupsDirectory() (string, error) {
 	if _, err := s.security.RequireAnyPermission(security.PermBackupCreate, security.PermBackupRestore, security.PermBackupSchedule, security.PermBackupSettings); err != nil {
 		return "", err
 	}
-	return s.backupsDir, nil
+	return s.companyBackupsDir(), nil
 }
 
 // SetDB rebinds the service to an active database handle.
 func (s *Service) SetDB(db *sql.DB) {
-	s.execMu.Lock()
-	defer s.execMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	s.db = db
 }
 
@@ -190,12 +269,13 @@ func (s *Service) CreateBackup(req models.CreateBackupRequest) (models.BackupRec
 	if err != nil {
 		return models.BackupRecord{}, err
 	}
+	slug := sanitizeCompanySlug(s.activeCompanyIdentity().ShortCode)
 	outDir := strings.TrimSpace(req.OutputDir)
 	if outDir == "" {
-		outDir = s.backupsDir
+		outDir = s.companyBackupsDir()
 	}
 
-	rec, err := s.createEncryptedBackupInternal(ctx, sess.UserID, passphrase, dest, outDir, "import_manager_backup", req.Notes, 0, true)
+	rec, err := s.createEncryptedBackupInternal(ctx, sess.UserID, passphrase, dest, outDir, fmt.Sprintf("%s_backup", slug), req.Notes, 0, true)
 	if err != nil {
 		return models.BackupRecord{}, err
 	}
@@ -230,7 +310,8 @@ func (s *Service) CreateSafetySnapshot(ctx context.Context, actor, passphrase, n
 	if strings.TrimSpace(passphrase) == "" {
 		passphrase = s.dbKey
 	}
-	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "safety_backup", notes, 0, false)
+	slug := sanitizeCompanySlug(s.activeCompanyIdentity().ShortCode)
+	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.companyBackupsDir(), fmt.Sprintf("safety_backup_%s", slug), notes, 0, false)
 }
 
 // CreatePreUpdateSnapshot creates an encrypted pre-update snapshot using the pre_update_ prefix
@@ -243,7 +324,8 @@ func (s *Service) CreatePreUpdateSnapshot(ctx context.Context, actor, notes stri
 	if strings.TrimSpace(passphrase) == "" {
 		passphrase = s.dbKey
 	}
-	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.backupsDir, "pre_update", notes, 0, false)
+	slug := sanitizeCompanySlug(s.activeCompanyIdentity().ShortCode)
+	return s.createEncryptedBackupInternal(ctx, actor, passphrase, "local", s.companyBackupsDir(), fmt.Sprintf("pre_update_%s", slug), notes, 0, false)
 }
 
 // PrunePreUpdateSnapshots removes older pre_update_*.imbk2 files (and .sha256 sidecars), keeping the newest keep files.
@@ -251,7 +333,8 @@ func (s *Service) PrunePreUpdateSnapshots(keep int) error {
 	if keep < 1 {
 		keep = 1
 	}
-	entries, err := os.ReadDir(s.backupsDir)
+	targetDir := s.companyBackupsDir()
+	entries, err := os.ReadDir(targetDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -284,7 +367,7 @@ func (s *Service) PrunePreUpdateSnapshots(keep int) error {
 		return list[i].name > list[j].name
 	})
 	for i := keep; i < len(list); i++ {
-		target := filepath.Join(s.backupsDir, list[i].name)
+		target := filepath.Join(targetDir, list[i].name)
 		_ = os.Remove(target)
 		_ = os.Remove(target + ".sha256")
 	}
@@ -617,20 +700,42 @@ func (s *Service) RestoreBackup(req models.RestoreBackupRequest) (models.Restore
 		totalRows += c
 	}
 
+	activeComp := s.activeCompanyIdentity()
+	backupComp := inspect.CompanyIdentity
+	matchStatus, mismatchReason := evaluateCompanyMatch(activeComp, backupComp)
+
 	summary := models.RestoreVerificationSummary{
-		DryRun:           req.DryRun,
-		SourcePath:       req.BackupPath,
-		BackupFormat:     format,
-		PayloadEncrypted: !isPlain,
-		SidecarVerified:  sidecarVerified,
-		IntegrityCheck:   inspect.IntegrityCheck,
-		ForeignKeysOK:    inspect.ForeignKeyErrors == 0,
-		TableCounts:      inspect.TableCounts,
-		TotalRows:        totalRows,
+		DryRun:                req.DryRun,
+		SourcePath:            req.BackupPath,
+		BackupFormat:          format,
+		PayloadEncrypted:      !isPlain,
+		SidecarVerified:       sidecarVerified,
+		IntegrityCheck:        inspect.IntegrityCheck,
+		ForeignKeysOK:         inspect.ForeignKeyErrors == 0,
+		TableCounts:           inspect.TableCounts,
+		TotalRows:             totalRows,
+		BackupCompany:         backupComp,
+		ActiveCompany:         &activeComp,
+		CompanyMatchStatus:    matchStatus,
+		CompanyMismatchReason: mismatchReason,
 	}
 
 	if req.DryRun {
 		return summary, nil
+	}
+
+	if matchStatus != "MATCH" {
+		if !req.AllowCompanyMismatch {
+			_ = s.audit.RecordTableAudit("backups", "restore", "RESTORE_BLOCKED_COMPANY_MISMATCH", sess.UserID, nil, summary, nil)
+			return models.RestoreVerificationSummary{}, fmt.Errorf("COMPANY_MISMATCH: %s", mismatchReason)
+		}
+		if strings.TrimSpace(activeComp.ShortCode) == "" ||
+			!strings.EqualFold(strings.TrimSpace(req.ConfirmTargetCompanyCode), strings.TrimSpace(activeComp.ShortCode)) {
+			return models.RestoreVerificationSummary{}, fmt.Errorf(
+				"COMPANY_MISMATCH_CONFIRM_REQUIRED: to override company mismatch, confirmTargetCompanyCode must match the active company short code %q",
+				activeComp.ShortCode,
+			)
+		}
 	}
 
 	if err := s.restoreCtrl.RequireIdle(); err != nil {
@@ -659,11 +764,81 @@ func (s *Service) RestoreBackup(req models.RestoreBackupRequest) (models.Restore
 		return models.RestoreVerificationSummary{}, fmt.Errorf("post-restore validation failed (integrity=%s, fkErrors=%d)", copyRes.IntegrityCheck, copyRes.ForeignKeyErrors)
 	}
 
+	if err := s.reconcileRestoredCompanyProfile(ctx, activeComp); err != nil {
+		return models.RestoreVerificationSummary{}, fmt.Errorf("reconcile restored company profile: %w", err)
+	}
+
 	_, _ = s.insertBackupRow(ctx, safetyRec)
 	summary.RestoredAt = time.Now().UTC().Format(time.RFC3339)
 
 	_ = s.audit.RecordTableAudit("backups", "restore", "RESTORE", sess.UserID, nil, summary, nil)
 	return summary, nil
+}
+
+func evaluateCompanyMatch(activeComp models.BackupCompanyIdentity, backupComp *models.BackupCompanyIdentity) (string, string) {
+	if backupComp == nil || strings.TrimSpace(backupComp.CompanyID) == "" {
+		return "LEGACY_UNTAGGED", fmt.Sprintf(
+			"This backup does not contain company profile metadata (legacy archive). Verify it belongs to %q (%s) before restoring.",
+			activeComp.Name, activeComp.ShortCode,
+		)
+	}
+	if strings.EqualFold(strings.TrimSpace(backupComp.CompanyID), strings.TrimSpace(activeComp.CompanyID)) {
+		return "MATCH", ""
+	}
+	sameShortCode := strings.TrimSpace(backupComp.ShortCode) != "" &&
+		strings.EqualFold(strings.TrimSpace(backupComp.ShortCode), strings.TrimSpace(activeComp.ShortCode))
+	sameGSTIN := strings.TrimSpace(backupComp.GSTIN) != "" &&
+		strings.EqualFold(strings.TrimSpace(backupComp.GSTIN), strings.TrimSpace(activeComp.GSTIN))
+	if sameShortCode || sameGSTIN {
+		return "MISMATCH", fmt.Sprintf(
+			"Company ID differs (backup=%s, active=%s), although short code/GSTIN matches %q (%s). This is expected when restoring a secondary company on a new PC — verify before overriding.",
+			backupComp.CompanyID, activeComp.CompanyID, activeComp.Name, activeComp.ShortCode,
+		)
+	}
+	return "MISMATCH", fmt.Sprintf(
+		"Wrong company backup: this archive belongs to %q (%s), but the currently active company is %q (%s). Switch to %q before restoring.",
+		backupComp.Name, backupComp.ShortCode, activeComp.Name, activeComp.ShortCode, backupComp.Name,
+	)
+}
+
+func (s *Service) reconcileRestoredCompanyProfile(ctx context.Context, activeComp models.BackupCompanyIdentity) error {
+	if strings.TrimSpace(activeComp.CompanyID) == "" {
+		return nil
+	}
+	var totalRows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM company_profile`).Scan(&totalRows); err != nil {
+		return err
+	}
+	if totalRows == 0 {
+		shortCode := strings.TrimSpace(activeComp.ShortCode)
+		if shortCode == "" {
+			shortCode = "PRIMARY"
+		}
+		name := strings.TrimSpace(activeComp.Name)
+		if name == "" {
+			name = "Primary Company"
+		}
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO company_profile (id, name, short_code, iec_code, gstin, base_currency, financial_year_from, financial_year_to)
+			VALUES (?, ?, ?, ?, ?, 'INR', '04-01', '03-31')`,
+			activeComp.CompanyID, name, shortCode, activeComp.IECCode, activeComp.GSTIN,
+		)
+		return err
+	}
+	var matchingRows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM company_profile WHERE id = ?`, activeComp.CompanyID).Scan(&matchingRows); err != nil {
+		return err
+	}
+	if matchingRows > 0 {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE company_profile
+		SET id = ?
+		WHERE rowid = (SELECT rowid FROM company_profile ORDER BY created_at DESC LIMIT 1)`,
+		activeComp.CompanyID,
+	)
+	return err
 }
 
 // ExportIMKey exports the active backup passphrase encrypted in IMKEY1 format wrapped with transportPassphrase.
@@ -1010,8 +1185,9 @@ func (s *Service) executeScheduledBackupInternal(ctx context.Context, scheduleID
 	}
 
 	// 1. Create hot snapshot + IMBK2 file + .sha256 sidecar
-	prefix := fmt.Sprintf("sched_%d", sched.ID)
-	rec, err := s.createEncryptedBackupInternal(ctx, "scheduler", passphrase, dest, s.backupsDir, prefix, sched.Notes, sched.ID, true)
+	slug := sanitizeCompanySlug(s.activeCompanyIdentity().ShortCode)
+	prefix := fmt.Sprintf("%s_sched_%d", slug, sched.ID)
+	rec, err := s.createEncryptedBackupInternal(ctx, "scheduler", passphrase, dest, s.companyBackupsDir(), prefix, sched.Notes, sched.ID, true)
 	if err != nil {
 		now := time.Now().UTC()
 		nowStr := now.Format(time.RFC3339)

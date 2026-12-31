@@ -65,6 +65,7 @@ export {
     BOERoDTEPDebitEntry,
     BOERoDTEPScripCheck,
     BackgroundJob,
+    BackupCompanyIdentity,
     BackupHealthStatus,
     BackupRecord,
     BackupSchedule,

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -317,14 +318,11 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		return cleanupOnErr(fmt.Errorf("init company service: %w", err))
 	}
 	rt.Company = companySvc
+	backupSvc.SetCompanyProvider(companySvc)
+	gdriveSvc.SetCompanyProvider(companySvc)
 
 	tallySvc := tally.NewService(dbMgr.DB(), boeEntrySvc, securitySvc, auditSvc, companySvc.GetActiveID)
 	tallySvc.SetAIRunner(aiSvc)
-	if !cfg.ReadOnlyGuard {
-		if recErr := tallySvc.RecoverInterruptedPushes(); recErr != nil {
-			logger.Warn("tally: failed to recover interrupted pushes on startup", "error", recErr)
-		}
-	}
 	rt.Tally = tallySvc
 
 	gmailAgentSvc := gmail_agent.NewService(dbMgr.DB(), securitySvc, auditSvc, keyStore, companySvc.GetActiveID(), dbKey)
@@ -337,19 +335,9 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 	gmailAgentSvc.SetRestoreControl(restoreCtrl)
 	sched.SetGmailRunner(gmailAgentSvc)
 	rt.GmailAgent = gmailAgentSvc
-	if cfg.DisableScheduler {
-		logger.Info("background scheduler disabled via IMPORT_MANAGER_DISABLE_SCHEDULER=1")
-	} else if !cfg.RecoveryMode {
-		sched.Start()
-	}
 
 	mobileSyncSvc := mobile_sync.NewService(securitySvc, backupSvc, companySvc, auditSvc, keyStore, cfg.Paths.BackupsDir, cfg.AppVersion, logger)
 	mobileSyncSvc.SetDB(dbMgr.DB())
-	if cfg.DisableMobileSync {
-		logger.Info("mobile sync server disabled via IMPORT_MANAGER_DISABLE_MOBILE_SYNC=1")
-	} else if !cfg.RecoveryMode && mobileSyncSvc.IsEnabled() {
-		_ = mobileSyncSvc.Start(mobile_sync.DefaultMobileSyncPort)
-	}
 	rt.MobileSync = mobileSyncSvc
 
 	healthSvc := health.NewService(
@@ -364,6 +352,40 @@ func Initialize(args []string, dataDirOverride string) (*Runtime, error) {
 		cfg.Paths,
 	)
 	rt.HealthService = healthSvc
+
+	// If a secondary company was active in companies_registry.json, mount its database now
+	// after all services are attached so RebindServices propagates the active DB everywhere.
+	if activeComp, activeErr := companySvc.GetActiveCompany(); activeErr == nil && strings.TrimSpace(activeComp.DatabasePath) != "" {
+		cleanActive := filepath.Clean(activeComp.DatabasePath)
+		cleanDefault := filepath.Clean(cfg.Paths.DatabasePath)
+		if !strings.EqualFold(cleanActive, cleanDefault) {
+			if _, statErr := os.Stat(cleanActive); statErr == nil {
+				if _, swErr := rt.SwitchDatabase(cleanActive, activeComp.ID); swErr != nil {
+					logger.Warn("failed to mount persisted active company database on startup; staying on default", "companyID", activeComp.ID, "path", cleanActive, "error", swErr)
+				}
+			} else {
+				logger.Warn("persisted active company database file not found on startup; staying on default", "companyID", activeComp.ID, "path", cleanActive, "error", statErr)
+			}
+		}
+	}
+
+	if !cfg.ReadOnlyGuard {
+		if recErr := tallySvc.RecoverInterruptedPushes(); recErr != nil {
+			logger.Warn("tally: failed to recover interrupted pushes on startup", "error", recErr)
+		}
+	}
+
+	if cfg.DisableScheduler {
+		logger.Info("background scheduler disabled via IMPORT_MANAGER_DISABLE_SCHEDULER=1")
+	} else if !cfg.RecoveryMode {
+		sched.Start()
+	}
+
+	if cfg.DisableMobileSync {
+		logger.Info("mobile sync server disabled via IMPORT_MANAGER_DISABLE_MOBILE_SYNC=1")
+	} else if !cfg.RecoveryMode && mobileSyncSvc.IsEnabled() {
+		_ = mobileSyncSvc.Start(mobile_sync.DefaultMobileSyncPort)
+	}
 
 	return rt, nil
 }

@@ -9,6 +9,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/janayuv/import-manager-next/backend/models"
 )
 
 const sqlitePlainHeader = "SQLite format 3\x00"
@@ -25,6 +27,7 @@ type DBInspectSummary struct {
 	ForeignKeyErrors  int
 	TableColumns      map[string][]string
 	TableCounts       map[string]int64
+	CompanyIdentity   *models.BackupCompanyIdentity
 }
 
 // CopyAttachedOptions controls table-level copy behavior from an attached SQLite database.
@@ -254,6 +257,10 @@ func InspectExternalDB(path, key string) (DBInspectSummary, error) {
 		}
 	}
 
+	if companyIdent, idErr := ReadCompanyIdentity(extDB); idErr == nil {
+		out.CompanyIdentity = companyIdent
+	}
+
 	tblRows, err := extDB.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
 	if err != nil {
 		return out, fmt.Errorf("list external tables: %w", err)
@@ -280,6 +287,49 @@ func InspectExternalDB(path, key string) (DBInspectSummary, error) {
 	}
 
 	return out, nil
+}
+
+// ReadCompanyIdentity reads the company_profile row from an open SQLite/SQLCipher database if present.
+func ReadCompanyIdentity(db *sql.DB) (*models.BackupCompanyIdentity, error) {
+	if db == nil {
+		return nil, nil
+	}
+	var tableExists int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='company_profile'`).Scan(&tableExists); err != nil {
+		return nil, err
+	}
+	if tableExists == 0 {
+		return nil, nil
+	}
+
+	var id, name, shortCode, gstin, iec string
+	err := db.QueryRow(`
+		SELECT COALESCE(id, ''), COALESCE(name, ''), COALESCE(short_code, ''), COALESCE(gstin, ''), COALESCE(iec_code, '')
+		FROM company_profile
+		ORDER BY created_at DESC
+		LIMIT 1`).Scan(&id, &name, &shortCode, &gstin, &iec)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	shortCode = strings.TrimSpace(shortCode)
+	gstin = strings.TrimSpace(gstin)
+	iec = strings.TrimSpace(iec)
+	if id == "" && name == "" && shortCode == "" {
+		return nil, nil
+	}
+	return &models.BackupCompanyIdentity{
+		CompanyID: id,
+		Name:      name,
+		ShortCode: shortCode,
+		GSTIN:     gstin,
+		IECCode:   iec,
+	}, nil
 }
 
 // CopyAttachedTables copies intersecting table columns from an external database file into main DB

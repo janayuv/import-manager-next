@@ -22,6 +22,7 @@ const mockGetOverview = vi.fn().mockResolvedValue({
 
 const mockListTables = vi.fn().mockResolvedValue(['suppliers', 'shipments']);
 const mockListBackups = vi.fn().mockResolvedValue([]);
+const mockRestoreBackup = vi.fn();
 const mockDeleteBackupRecord = vi.fn().mockResolvedValue(undefined);
 const mockDeleteBackupFile = vi.fn().mockResolvedValue(undefined);
 const mockListSchedules = vi.fn().mockResolvedValue([]);
@@ -237,7 +238,7 @@ vi.mock('@/services/data-ops-service', () => ({
     getBackupHealth: () => mockGetBackupHealth(),
     getBackupsDirectory: () => mockGetBackupsDirectory(),
     createBackup: vi.fn(),
-    restoreBackup: vi.fn(),
+    restoreBackup: (...args: unknown[]) => mockRestoreBackup(...args),
     saveBackupPassphrase: vi.fn(),
     clearBackupPassphrase: vi.fn(),
     exportIMKey: vi.fn(),
@@ -592,5 +593,94 @@ describe('Stage 9 Data Ops Pages', () => {
     });
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it('displays active company banner and blocks wrong-company live restore behind confirmation + short-code override', async () => {
+    mockRestoreBackup.mockReset();
+    mockRestoreBackup
+      .mockResolvedValueOnce({
+        dryRun: true,
+        sourcePath: 'C:\\Backups\\ACME\\ACME_backup.imbk2',
+        backupFormat: 'IMBK2',
+        payloadEncrypted: true,
+        sidecarVerified: true,
+        integrityCheck: 'ok',
+        foreignKeysOk: true,
+        tableCounts: { suppliers: 3 },
+        totalRows: 3,
+        companyMatchStatus: 'MISMATCH',
+        companyMismatchReason:
+          'Wrong company backup: this archive belongs to "Acme Exports" (ACME), but the currently active company is "Primary Company" (PRIMARY).',
+        backupCompany: {
+          companyId: 'comp_acme_1',
+          name: 'Acme Exports',
+          shortCode: 'ACME',
+        },
+        activeCompany: {
+          companyId: 'comp_default',
+          name: 'Primary Company',
+          shortCode: 'PRIMARY',
+        },
+      })
+      .mockResolvedValueOnce({
+        dryRun: false,
+        sourcePath: 'C:\\Backups\\ACME\\ACME_backup.imbk2',
+        backupFormat: 'IMBK2',
+        payloadEncrypted: true,
+        sidecarVerified: true,
+        integrityCheck: 'ok',
+        foreignKeysOk: true,
+        tableCounts: { suppliers: 3 },
+        totalRows: 3,
+        companyMatchStatus: 'MISMATCH',
+      });
+
+    render(
+      <MemoryRouter>
+        <DatabaseBackupsPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Active Company: Primary Company/i)).toBeInTheDocument();
+      expect(screen.getByText('PRIMARY')).toBeInTheDocument();
+    });
+
+    const backupTab = screen.getByRole('tab', { name: 'Backups & Drive' });
+    fireEvent.mouseDown(backupTab, { button: 0 });
+    fireEvent.click(backupTab);
+
+    const pathInput = await screen.findByPlaceholderText(/Path to \.imbk2 \/ \.imbk1 archive/i);
+    fireEvent.change(pathInput, { target: { value: 'C:\\Backups\\ACME\\ACME_backup.imbk2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Live Restore' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Confirm Live Database Restore/i)).toBeInTheDocument();
+      expect(screen.getByText(/Restore Blocked — Company Mismatch/i)).toBeInTheDocument();
+    });
+
+    const forceBtn = screen.getByRole('button', { name: /Force Restore \(Override Company Check\)/i });
+    expect(forceBtn).toBeDisabled();
+
+    const checkbox = screen.getByRole('checkbox');
+    fireEvent.click(checkbox);
+    const codeInput = screen.getByPlaceholderText(/Type PRIMARY to confirm override/i);
+    fireEvent.change(codeInput, { target: { value: 'WRONG' } });
+    expect(forceBtn).toBeDisabled();
+
+    fireEvent.change(codeInput, { target: { value: 'PRIMARY' } });
+    expect(forceBtn).not.toBeDisabled();
+
+    fireEvent.click(forceBtn);
+    await waitFor(() => {
+      expect(mockRestoreBackup).toHaveBeenLastCalledWith({
+        backupPath: 'C:\\Backups\\ACME\\ACME_backup.imbk2',
+        passphrase: undefined,
+        dryRun: false,
+        verifySidecar: true,
+        allowCompanyMismatch: true,
+        confirmTargetCompanyCode: 'PRIMARY',
+      });
+    });
   });
 });

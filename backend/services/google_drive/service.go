@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/janayuv/import-manager-next/backend/crypto"
+	"github.com/janayuv/import-manager-next/backend/database/transactions"
 	"github.com/janayuv/import-manager-next/backend/models"
 	"github.com/janayuv/import-manager-next/backend/services/audit"
 	"github.com/janayuv/import-manager-next/backend/services/security"
@@ -47,25 +48,32 @@ type oauthClientConfig struct {
 }
 
 type storedTokens struct {
-	AccessToken  string `json:"accessToken"`
-	RefreshToken string `json:"refreshToken"`
-	Expiry       string `json:"expiry"`
-	Email        string `json:"email"`
-	FolderID     string `json:"folderId"`
+	AccessToken      string            `json:"accessToken"`
+	RefreshToken     string            `json:"refreshToken"`
+	Expiry           string            `json:"expiry"`
+	Email            string            `json:"email"`
+	FolderID         string            `json:"folderId"`
+	CompanyFolderIDs map[string]string `json:"companyFolderIds,omitempty"`
+}
+
+// ActiveCompanyProvider resolves the currently active company metadata.
+type ActiveCompanyProvider interface {
+	GetActiveCompany() (models.Company, error)
 }
 
 // Service manages Google Drive OAuth2 loopback authorization and encrypted backup cloud synchronization.
 type Service struct {
-	db          *sql.DB
-	security    *security.Service
-	audit       *audit.Service
-	secrets     crypto.SecretStore
-	backupsDir  string
-	httpClient  *http.Client
-	AuthBaseURL string
-	TokenURL    string
-	APIBaseURL  string
-	RedirectURI string
+	db              *sql.DB
+	security        *security.Service
+	audit           *audit.Service
+	secrets         crypto.SecretStore
+	companyProvider ActiveCompanyProvider
+	backupsDir      string
+	httpClient      *http.Client
+	AuthBaseURL     string
+	TokenURL        string
+	APIBaseURL      string
+	RedirectURI     string
 
 	mu            sync.Mutex
 	pendingState  string
@@ -110,6 +118,44 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db = db
+}
+
+// SetCompanyProvider attaches the active company provider so Drive backups are isolated per company.
+func (s *Service) SetCompanyProvider(provider ActiveCompanyProvider) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.companyProvider = provider
+}
+
+func sanitizeDriveCompanySlug(shortCode string) string {
+	upper := strings.ToUpper(strings.TrimSpace(shortCode))
+	var b strings.Builder
+	for _, r := range upper {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "PRIMARY"
+	}
+	return b.String()
+}
+
+func (s *Service) activeCompanySlug() string {
+	s.mu.Lock()
+	db := s.db
+	provider := s.companyProvider
+	s.mu.Unlock()
+
+	if ident, err := transactions.ReadCompanyIdentity(db); err == nil && ident != nil && strings.TrimSpace(ident.ShortCode) != "" {
+		return sanitizeDriveCompanySlug(ident.ShortCode)
+	}
+	if provider != nil {
+		if activeComp, err := provider.GetActiveCompany(); err == nil && strings.TrimSpace(activeComp.ShortCode) != "" {
+			return sanitizeDriveCompanySlug(activeComp.ShortCode)
+		}
+	}
+	return "PRIMARY"
 }
 
 func gdriveErr(msg string, err error) error {
@@ -160,8 +206,9 @@ func (s *Service) GetStatus() (models.GoogleDriveStatus, error) {
 	if _, err := s.security.RequireAnyPermission(security.PermBackupCreate, security.PermBackupRestore, security.PermBackupSettings); err != nil {
 		return models.GoogleDriveStatus{}, err
 	}
+	slug := s.activeCompanySlug()
 	status := models.GoogleDriveStatus{
-		FolderName:     DefaultFolderName,
+		FolderName:     fmt.Sprintf("%s/%s", DefaultFolderName, slug),
 		RetentionLimit: DefaultRetentionLimit,
 		TokenStatus:    "disconnected",
 	}
@@ -172,6 +219,9 @@ func (s *Service) GetStatus() (models.GoogleDriveStatus, error) {
 		status.Connected = true
 		status.AccountEmail = tok.Email
 		status.FolderID = tok.FolderID
+		if tok.CompanyFolderIDs != nil && tok.CompanyFolderIDs[slug] != "" {
+			status.FolderID = tok.CompanyFolderIDs[slug]
+		}
 		status.TokenExpiry = tok.Expiry
 		status.TokenStatus = computeTokenStatus(tok)
 	}
@@ -210,7 +260,7 @@ func (s *Service) TestConnection() (models.GoogleDriveStatus, error) {
 	if err != nil {
 		return models.GoogleDriveStatus{}, err
 	}
-	if _, err := s.ensureBackupFolder(ctx, &tok); err != nil {
+	if _, _, err := s.ensureCompanyBackupFolder(ctx, &tok); err != nil {
 		return models.GoogleDriveStatus{}, err
 	}
 	return s.GetStatus()
@@ -639,6 +689,88 @@ func (s *Service) ensureBackupFolder(ctx context.Context, tok *storedTokens) (st
 	return created.ID, nil
 }
 
+func (s *Service) ensureCompanyBackupFolder(ctx context.Context, tok *storedTokens) (string, string, error) {
+	rootID, err := s.ensureBackupFolder(ctx, tok)
+	if err != nil {
+		return "", "", err
+	}
+	slug := s.activeCompanySlug()
+	if tok.CompanyFolderIDs != nil && tok.CompanyFolderIDs[slug] != "" {
+		return tok.CompanyFolderIDs[slug], slug, nil
+	}
+
+	query := url.QueryEscape(fmt.Sprintf("name='%s' and '%s' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false", slug, rootID))
+	listURL := fmt.Sprintf("%s/drive/v3/files?q=%s&fields=files(id,name)", s.APIBaseURL, query)
+	resp, updatedTok, err := s.doAuthorized(ctx, *tok, func(accessToken string) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+		if reqErr != nil {
+			return nil, gdriveErr("build company folder lookup request", reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		return req, nil
+	})
+	*tok = updatedTok
+	if err != nil {
+		return "", slug, gdriveErr("company folder lookup failed", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", slug, formatDriveAPIError("company folder lookup", resp.StatusCode, body)
+	}
+
+	var listResp struct {
+		Files []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listResp); err == nil && len(listResp.Files) > 0 {
+		if tok.CompanyFolderIDs == nil {
+			tok.CompanyFolderIDs = make(map[string]string)
+		}
+		tok.CompanyFolderIDs[slug] = listResp.Files[0].ID
+		_ = s.saveTokens(*tok)
+		return tok.CompanyFolderIDs[slug], slug, nil
+	}
+
+	metaBody, _ := json.Marshal(map[string]any{
+		"name":     slug,
+		"mimeType": "application/vnd.google-apps.folder",
+		"parents":  []string{rootID},
+	})
+	createResp, updatedTok, err := s.doAuthorized(ctx, *tok, func(accessToken string) (*http.Request, error) {
+		createReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.APIBaseURL+"/drive/v3/files?fields=id", bytes.NewReader(metaBody))
+		if reqErr != nil {
+			return nil, gdriveErr("build create company folder request", reqErr)
+		}
+		createReq.Header.Set("Authorization", "Bearer "+accessToken)
+		createReq.Header.Set("Content-Type", "application/json")
+		return createReq, nil
+	})
+	*tok = updatedTok
+	if err != nil {
+		return "", slug, gdriveErr("create company backup folder failed", err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode < 200 || createResp.StatusCode >= 300 {
+		body, _ := io.ReadAll(createResp.Body)
+		return "", slug, formatDriveAPIError("create company folder", createResp.StatusCode, body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil || created.ID == "" {
+		return "", slug, gdriveErr("parse created company folder id", err)
+	}
+	if tok.CompanyFolderIDs == nil {
+		tok.CompanyFolderIDs = make(map[string]string)
+	}
+	tok.CompanyFolderIDs[slug] = created.ID
+	_ = s.saveTokens(*tok)
+	return created.ID, slug, nil
+}
+
 // UploadBackup uploads a local encrypted backup file into Google Drive's ImportManagerBackups folder
 // and enforces retention of at most 30 cloud backups.
 func (s *Service) UploadBackup(localFilePath string) (models.GoogleDriveRemoteFile, error) {
@@ -669,7 +801,7 @@ func (s *Service) uploadBackupInternal(ctx context.Context, actor, localFilePath
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err
 	}
-	folderID, err := s.ensureBackupFolder(ctx, &tok)
+	folderID, slug, err := s.ensureCompanyBackupFolder(ctx, &tok)
 	if err != nil {
 		return models.GoogleDriveRemoteFile{}, err
 	}
@@ -725,9 +857,12 @@ func (s *Service) uploadBackupInternal(ctx context.Context, actor, localFilePath
 	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
 		// Cached folderID may have been deleted/trashed in Drive; clear and recreate folder once.
+		if tok.CompanyFolderIDs != nil {
+			delete(tok.CompanyFolderIDs, slug)
+		}
 		tok.FolderID = ""
 		_ = s.saveTokens(tok)
-		if newFolderID, fErr := s.ensureBackupFolder(ctx, &tok); fErr == nil {
+		if newFolderID, _, fErr := s.ensureCompanyBackupFolder(ctx, &tok); fErr == nil {
 			folderID = newFolderID
 			resp, tok, err = uploadOnce(tok, folderID)
 			if err != nil {
@@ -784,7 +919,7 @@ func (s *Service) ListBackups() ([]models.GoogleDriveRemoteFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	folderID, err := s.ensureBackupFolder(ctx, &tok)
+	folderID, _, err := s.ensureCompanyBackupFolder(ctx, &tok)
 	if err != nil {
 		return nil, err
 	}
@@ -933,14 +1068,15 @@ func (s *Service) DownloadBackup(fileIDOrLocator, targetFilename string) (string
 		return "", gdriveErr("read download payload", err)
 	}
 
-	if err := os.MkdirAll(s.backupsDir, 0o700); err != nil {
+	companyDir := filepath.Join(s.backupsDir, s.activeCompanySlug())
+	if err := os.MkdirAll(companyDir, 0o700); err != nil {
 		return "", err
 	}
 	name := filepath.Base(strings.TrimSpace(targetFilename))
 	if name == "" || name == "." {
 		name = fmt.Sprintf("gdrive_%s.imbk2", fileID)
 	}
-	outPath := filepath.Join(s.backupsDir, name)
+	outPath := filepath.Join(companyDir, name)
 	if err := os.WriteFile(outPath, payload, 0o600); err != nil {
 		return "", gdriveErr("save downloaded backup", err)
 	}

@@ -30,27 +30,42 @@ type CreateBackupRequest struct {
 	Notes         string `json:"notes,omitempty"`
 }
 
+// BackupCompanyIdentity identifies the company that owns a backup archive or active database.
+type BackupCompanyIdentity struct {
+	CompanyID string `json:"companyId"`
+	Name      string `json:"name"`
+	ShortCode string `json:"shortCode"`
+	GSTIN     string `json:"gstin,omitempty"`
+	IECCode   string `json:"iecCode,omitempty"`
+}
+
 // RestoreBackupRequest restores or dry-run validates an IMBK2 / legacy IMBK1 backup file.
 type RestoreBackupRequest struct {
-	BackupPath   string `json:"backupPath"`
-	Passphrase   string `json:"passphrase,omitempty"`
-	DryRun       bool   `json:"dryRun"`
-	VerifySidecar bool  `json:"verifySidecar"`
+	BackupPath               string `json:"backupPath"`
+	Passphrase               string `json:"passphrase,omitempty"`
+	DryRun                   bool   `json:"dryRun"`
+	VerifySidecar            bool   `json:"verifySidecar"`
+	AllowCompanyMismatch     bool   `json:"allowCompanyMismatch,omitempty"`
+	ConfirmTargetCompanyCode string `json:"confirmTargetCompanyCode,omitempty"`
 }
 
 // RestoreVerificationSummary describes parity and structural checks from backup dry-run or execution.
 type RestoreVerificationSummary struct {
-	DryRun           bool             `json:"dryRun"`
-	SourcePath       string           `json:"sourcePath"`
-	BackupFormat     string           `json:"backupFormat"` // IMBK2 | IMBK1
-	PayloadEncrypted bool             `json:"payloadEncrypted"`
-	SidecarVerified  bool             `json:"sidecarVerified"`
-	IntegrityCheck   string           `json:"integrityCheck"`
-	ForeignKeysOK    bool             `json:"foreignKeysOk"`
-	SafetyBackupPath string           `json:"safetyBackupPath,omitempty"`
-	TableCounts      map[string]int64 `json:"tableCounts"`
-	TotalRows        int64            `json:"totalRows"`
-	RestoredAt       string           `json:"restoredAt,omitempty"`
+	DryRun                bool                   `json:"dryRun"`
+	SourcePath            string                 `json:"sourcePath"`
+	BackupFormat          string                 `json:"backupFormat"` // IMBK2 | IMBK1
+	PayloadEncrypted      bool                   `json:"payloadEncrypted"`
+	SidecarVerified       bool                   `json:"sidecarVerified"`
+	IntegrityCheck        string                 `json:"integrityCheck"`
+	ForeignKeysOK         bool                   `json:"foreignKeysOk"`
+	SafetyBackupPath      string                 `json:"safetyBackupPath,omitempty"`
+	TableCounts           map[string]int64       `json:"tableCounts"`
+	TotalRows             int64                  `json:"totalRows"`
+	RestoredAt            string                 `json:"restoredAt,omitempty"`
+	BackupCompany         *BackupCompanyIdentity `json:"backupCompany,omitempty"`
+	ActiveCompany         *BackupCompanyIdentity `json:"activeCompany,omitempty"`
+	CompanyMatchStatus    string                 `json:"companyMatchStatus,omitempty"` // MATCH | MISMATCH | LEGACY_UNTAGGED
+	CompanyMismatchReason string                 `json:"companyMismatchReason,omitempty"`
 }
 
 // BackupSchedule represents a scheduled backup rule in backup_schedules.

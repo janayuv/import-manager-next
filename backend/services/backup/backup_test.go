@@ -15,6 +15,8 @@ import (
 	"golang.org/x/crypto/pbkdf2"
 
 	"github.com/janayuv/import-manager-next/backend/app/bootstrap"
+	"github.com/janayuv/import-manager-next/backend/crypto"
+	"github.com/janayuv/import-manager-next/backend/database/connection"
 	"github.com/janayuv/import-manager-next/backend/models"
 )
 
@@ -654,6 +656,215 @@ func TestBackupIsOperationRunningTrueWhileUploadInFlight(t *testing.T) {
 	}
 	if rt.Backup.IsOperationRunning() {
 		t.Fatalf("expected IsOperationRunning()=false after backup completed")
+	}
+}
+
+func TestBackupMultiCompanyIsolationAndRestoreCompanyGuard(t *testing.T) {
+	rt := setupBackupEnv(t)
+
+	// 1. Create supplier in PRIMARY and take backup
+	primarySup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Primary Only Supplier",
+		Country:      "India",
+		Email:        "primary@example.com",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create primary supplier: %v", err)
+	}
+	recPrimary, err := rt.Backup.CreateBackup(models.CreateBackupRequest{
+		Passphrase:    "MultiCompany#2026",
+		SavePassToKey: true,
+		Notes:         "Primary snapshot",
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup primary failed: %v", err)
+	}
+	if filepath.Base(filepath.Dir(recPrimary.Path)) != "PRIMARY" {
+		t.Fatalf("expected primary backup in PRIMARY folder, got %s", recPrimary.Path)
+	}
+	if !strings.HasPrefix(recPrimary.Filename, "PRIMARY_backup_") {
+		t.Fatalf("expected PRIMARY_backup_ filename prefix, got %s", recPrimary.Filename)
+	}
+
+	// 2. Create second company ACME and switch immediately
+	acme, err := rt.Company.CreateCompany(models.CreateCompanyInput{
+		Name:              "Acme Exports Pvt Ltd",
+		ShortCode:         "ACME",
+		GSTIN:             "27AAACA1234A1Z5",
+		SwitchImmediately: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompany ACME failed: %v", err)
+	}
+
+	acmeSup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Acme Exclusive Supplier",
+		Country:      "Germany",
+		Email:        "acme@example.de",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create ACME supplier: %v", err)
+	}
+	recAcme, err := rt.Backup.CreateBackup(models.CreateBackupRequest{
+		Passphrase: "MultiCompany#2026",
+		Notes:      "Acme snapshot",
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup ACME failed: %v", err)
+	}
+	if filepath.Base(filepath.Dir(recAcme.Path)) != "ACME" {
+		t.Fatalf("expected ACME backup in ACME folder, got %s", recAcme.Path)
+	}
+	if !strings.HasPrefix(recAcme.Filename, "ACME_backup_") {
+		t.Fatalf("expected ACME_backup_ filename prefix, got %s", recAcme.Filename)
+	}
+
+	// 3. Dry-run primary backup while ACME is active -> succeeds with MISMATCH metadata
+	drySummary, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:    recPrimary.Path,
+		DryRun:        true,
+		VerifySidecar: true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run mismatch failed unexpectedly: %v", err)
+	}
+	if drySummary.CompanyMatchStatus != "MISMATCH" {
+		t.Fatalf("expected CompanyMatchStatus=MISMATCH, got %q", drySummary.CompanyMatchStatus)
+	}
+	if drySummary.BackupCompany == nil || drySummary.BackupCompany.ShortCode != "PRIMARY" {
+		t.Fatalf("expected BackupCompany.ShortCode=PRIMARY, got %+v", drySummary.BackupCompany)
+	}
+	if drySummary.ActiveCompany == nil || drySummary.ActiveCompany.ShortCode != "ACME" {
+		t.Fatalf("expected ActiveCompany.ShortCode=ACME, got %+v", drySummary.ActiveCompany)
+	}
+
+	// 4. Live restore primary backup while ACME is active -> blocked by default, ACME data intact
+	if _, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:    recPrimary.Path,
+		DryRun:        false,
+		VerifySidecar: true,
+	}); err == nil || !strings.Contains(err.Error(), "COMPANY_MISMATCH") {
+		t.Fatalf("expected COMPANY_MISMATCH error, got %v", err)
+	}
+	listAcme, err := rt.Suppliers.List(models.SupplierPageRequest{Page: 1, PageSize: 100})
+	if err != nil || listAcme.TotalCount != 1 || listAcme.Items[0].ID != acmeSup.ID {
+		t.Fatalf("expected ACME supplier intact after blocked restore, got %+v (err=%v)", listAcme, err)
+	}
+
+	// 5. Override with wrong confirmation code -> blocked
+	if _, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:               recPrimary.Path,
+		DryRun:                   false,
+		VerifySidecar:            true,
+		AllowCompanyMismatch:     true,
+		ConfirmTargetCompanyCode: "WRONG",
+	}); err == nil || !strings.Contains(err.Error(), "COMPANY_MISMATCH_CONFIRM_REQUIRED") {
+		t.Fatalf("expected COMPANY_MISMATCH_CONFIRM_REQUIRED error, got %v", err)
+	}
+
+	// 6. Override with correct active short code "ACME" -> succeeds & preserves ACME registry link
+	overrideRes, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:               recPrimary.Path,
+		DryRun:                   false,
+		VerifySidecar:            true,
+		AllowCompanyMismatch:     true,
+		ConfirmTargetCompanyCode: "ACME",
+	})
+	if err != nil {
+		t.Fatalf("override restore failed: %v", err)
+	}
+	if !overrideRes.ForeignKeysOK || overrideRes.SafetyBackupPath == "" {
+		t.Fatalf("unexpected override restore summary: %+v", overrideRes)
+	}
+	activeAfterOverride, err := rt.Company.GetActiveCompany()
+	if err != nil || activeAfterOverride.ID != acme.ID {
+		t.Fatalf("expected active company ID %s preserved after override, got %+v (err=%v)", acme.ID, activeAfterOverride, err)
+	}
+	listAfterOverride, err := rt.Suppliers.List(models.SupplierPageRequest{Page: 1, PageSize: 100})
+	if err != nil {
+		t.Fatalf("list suppliers after override failed: %v", err)
+	}
+	foundPrimarySup := false
+	for _, s := range listAfterOverride.Items {
+		if s.ID == primarySup.ID {
+			foundPrimarySup = true
+		}
+	}
+	if !foundPrimarySup {
+		t.Fatalf("expected primary supplier %s after override restore", primarySup.ID)
+	}
+
+	// Restore ACME's own backup cleanly (MATCH)
+	if _, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:               recAcme.Path,
+		DryRun:                   false,
+		VerifySidecar:            true,
+		AllowCompanyMismatch:     true,
+		ConfirmTargetCompanyCode: "ACME",
+	}); err != nil {
+		t.Fatalf("restore ACME backup failed: %v", err)
+	}
+
+	// 7. Legacy untagged backup (no company_profile rows) -> LEGACY_UNTAGGED, blocked without override, succeeds with override
+	plainSnap := filepath.Join(t.TempDir(), "untagged.db")
+	if _, err := rt.DB.DB().Exec(`VACUUM INTO ?`, plainSnap); err != nil {
+		t.Fatalf("vacuum untagged snap: %v", err)
+	}
+	untaggedMgr, err := connection.OpenEncrypted(plainSnap, "backup-test-key-0123456789abcdef0123")
+	if err != nil {
+		t.Fatalf("open untagged snap: %v", err)
+	}
+	if _, err := untaggedMgr.DB().Exec(`DELETE FROM company_profile;`); err != nil {
+		_ = untaggedMgr.Close()
+		t.Fatalf("clear company_profile in untagged snap: %v", err)
+	}
+	_ = untaggedMgr.Close()
+
+	untaggedBytes, err := os.ReadFile(plainSnap)
+	if err != nil {
+		t.Fatalf("read untagged snap: %v", err)
+	}
+	encUntagged, err := crypto.EncryptBackupIMBK2(untaggedBytes, "MultiCompany#2026")
+	if err != nil {
+		t.Fatalf("encrypt untagged snap: %v", err)
+	}
+	untaggedPath := filepath.Join(t.TempDir(), "legacy_untagged.imbk2")
+	if err := os.WriteFile(untaggedPath, encUntagged, 0o600); err != nil {
+		t.Fatalf("write untagged backup: %v", err)
+	}
+
+	dryUntagged, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:    untaggedPath,
+		DryRun:        true,
+		VerifySidecar: false,
+	})
+	if err != nil {
+		t.Fatalf("dry-run untagged failed: %v", err)
+	}
+	if dryUntagged.CompanyMatchStatus != "LEGACY_UNTAGGED" {
+		t.Fatalf("expected LEGACY_UNTAGGED, got %q", dryUntagged.CompanyMatchStatus)
+	}
+	if _, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:    untaggedPath,
+		DryRun:        false,
+		VerifySidecar: false,
+	}); err == nil || !strings.Contains(err.Error(), "COMPANY_MISMATCH") {
+		t.Fatalf("expected COMPANY_MISMATCH for untagged live restore without override, got %v", err)
+	}
+	if _, err := rt.Backup.RestoreBackup(models.RestoreBackupRequest{
+		BackupPath:               untaggedPath,
+		DryRun:                   false,
+		VerifySidecar:            false,
+		AllowCompanyMismatch:     true,
+		ConfirmTargetCompanyCode: "ACME",
+	}); err != nil {
+		t.Fatalf("untagged live restore with override failed: %v", err)
+	}
+	activeAfterUntagged, err := rt.Company.GetActiveCompany()
+	if err != nil || activeAfterUntagged.ID != acme.ID || activeAfterUntagged.ShortCode != "ACME" {
+		t.Fatalf("expected ACME company_profile preserved after untagged restore, got %+v (err=%v)", activeAfterUntagged, err)
 	}
 }
 

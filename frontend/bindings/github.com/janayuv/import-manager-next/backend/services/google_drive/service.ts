@@ -17,6 +17,10 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 // @ts-ignore: Unused imports
 import * as models$0 from "../../models/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * CompleteOAuthCode manually exchanges an authorization code (used in headless/CLI fallback or tests).
  */
@@ -77,6 +81,13 @@ export function ListBackups(): $CancellablePromise<models$0.GoogleDriveRemoteFil
  */
 export function SaveClientConfig(input: models$0.GoogleDriveConfigInput): $CancellablePromise<void> {
     return $Call.ByID(3957703360, input);
+}
+
+/**
+ * SetCompanyProvider attaches the active company provider so Drive backups are isolated per company.
+ */
+export function SetCompanyProvider(provider: $models.ActiveCompanyProvider): $CancellablePromise<void> {
+    return $Call.ByID(2466839206, provider);
 }
 
 /**

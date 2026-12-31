@@ -6,6 +6,7 @@ import * as RawMobileSyncBindings from '../../bindings/github.com/janayuv/import
 import { wrapServiceBindings } from '@/lib/rpc';
 import type { ServerInfo as MobileSyncServerInfo } from '../../bindings/github.com/janayuv/import-manager-next/backend/services/mobile_sync/models.js';
 import type {
+  BackupCompanyIdentity,
   BackupHealthStatus,
   BackupRecord,
   BackupSchedule,
@@ -47,6 +48,7 @@ import type {
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
+  BackupCompanyIdentity,
   BackupHealthStatus,
   BackupRecord,
   BackupSchedule,

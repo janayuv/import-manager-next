@@ -6,6 +6,11 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
+ * ActiveCompanyProvider resolves the currently active company metadata.
+ */
+export type ActiveCompanyProvider = any;
+
+/**
  * CloudBackupUploader uploads verified local backups to a remote cloud destination (e.g. Google Drive).
  */
 export type CloudBackupUploader = any;

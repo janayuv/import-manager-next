@@ -243,3 +243,162 @@ func TestGoogleDriveTestConnectionAnd401AutoRefresh(t *testing.T) {
 		t.Fatalf("expected empty list and 1 refresh call, got len=%d refreshCalls=%d", len(list), refreshCalls)
 	}
 }
+
+func TestGoogleDrivePerCompanyFolderIsolation(t *testing.T) {
+	rt := setupDriveEnv(t)
+
+	var mu sync.Mutex
+	folders := map[string]string{}           // "parentID/name" -> folderID
+	folderFiles := map[string][]map[string]any{} // folderID -> files
+	nextID := 1
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "mock-access-token",
+				"refresh_token": "mock-refresh-token",
+				"expires_in":    3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/oauth2/v2/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "ops@importmanager.local"})
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files":
+			q := r.URL.Query().Get("q")
+			if strings.Contains(q, "application/vnd.google-apps.folder") {
+				// Return any matching folder
+				var matched []map[string]any
+				for key, id := range folders {
+					parts := strings.SplitN(key, "/", 2)
+					parent, name := parts[0], parts[1]
+					if strings.Contains(q, fmt.Sprintf("name='%s'", name)) &&
+						(parent == "" || strings.Contains(q, fmt.Sprintf("'%s' in parents", parent))) {
+						matched = append(matched, map[string]any{"id": id, "name": name})
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"files": matched})
+				return
+			}
+			// List files in parent folder
+			for folderID, files := range folderFiles {
+				if strings.Contains(q, fmt.Sprintf("'%s' in parents", folderID)) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files":
+			var body struct {
+				Name    string   `json:"name"`
+				Parents []string `json:"parents"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			parent := ""
+			if len(body.Parents) > 0 {
+				parent = body.Parents[0]
+			}
+			id := fmt.Sprintf("folder-%d", nextID)
+			nextID++
+			folders[parent+"/"+body.Name] = id
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			raw, _ := io.ReadAll(r.Body)
+			rawStr := string(raw)
+			targetFolder := ""
+			for _, id := range folders {
+				if strings.Contains(rawStr, id) {
+					targetFolder = id
+					break
+				}
+			}
+			fileID := fmt.Sprintf("file-%d", nextID)
+			nextID++
+			fileName := fmt.Sprintf("backup_%d.imbk2", nextID)
+			entry := map[string]any{
+				"id":           fileID,
+				"name":         fileName,
+				"size":         "256",
+				"createdTime":  "2026-12-31T12:00:00Z",
+				"modifiedTime": "2026-12-31T12:00:00Z",
+			}
+			folderFiles[targetFolder] = append(folderFiles[targetFolder], entry)
+			_ = json.NewEncoder(w).Encode(entry)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") && r.URL.Query().Get("alt") == "media":
+			_, _ = w.Write([]byte("IMBK2-COMPANY-SCOPED-DATA"))
+		default:
+			http.Error(w, "unexpected route: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rt.GoogleDrive.AuthBaseURL = srv.URL + "/auth"
+	rt.GoogleDrive.TokenURL = srv.URL + "/token"
+	rt.GoogleDrive.APIBaseURL = srv.URL
+	rt.GoogleDrive.RedirectURI = "http://127.0.0.1:0/callback"
+
+	_ = rt.GoogleDrive.SaveClientConfig(models.GoogleDriveConfigInput{
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+	})
+	if _, err := rt.GoogleDrive.CompleteOAuthCode("mock-code", ""); err != nil {
+		t.Fatalf("CompleteOAuthCode failed: %v", err)
+	}
+
+	// 1. PRIMARY company upload & status
+	stPrimary, err := rt.GoogleDrive.GetStatus()
+	if err != nil || stPrimary.FolderName != "ImportManagerBackups/PRIMARY" {
+		t.Fatalf("expected ImportManagerBackups/PRIMARY, got %+v (err=%v)", stPrimary, err)
+	}
+	primaryFile := filepath.Join(t.TempDir(), "PRIMARY_backup_1.imbk2")
+	_ = os.WriteFile(primaryFile, []byte("primary-payload"), 0o600)
+	upPrimary, err := rt.GoogleDrive.UploadBackup(primaryFile)
+	if err != nil {
+		t.Fatalf("UploadBackup PRIMARY failed: %v", err)
+	}
+	listPrimary, err := rt.GoogleDrive.ListBackups()
+	if err != nil || len(listPrimary) != 1 || listPrimary[0].ID != upPrimary.ID {
+		t.Fatalf("expected 1 PRIMARY backup in Drive, got %+v (err=%v)", listPrimary, err)
+	}
+
+	// 2. Create & switch to ACME -> Drive folder & list are isolated
+	if _, err := rt.Company.CreateCompany(models.CreateCompanyInput{
+		Name:              "Acme Exports",
+		ShortCode:         "ACME",
+		SwitchImmediately: true,
+	}); err != nil {
+		t.Fatalf("CreateCompany ACME failed: %v", err)
+	}
+	stAcme, err := rt.GoogleDrive.GetStatus()
+	if err != nil || stAcme.FolderName != "ImportManagerBackups/ACME" {
+		t.Fatalf("expected ImportManagerBackups/ACME, got %+v (err=%v)", stAcme, err)
+	}
+	listAcmeEmpty, err := rt.GoogleDrive.ListBackups()
+	if err != nil || len(listAcmeEmpty) != 0 {
+		t.Fatalf("expected 0 backups in ACME Drive folder before upload, got %+v (err=%v)", listAcmeEmpty, err)
+	}
+
+	acmeFile := filepath.Join(t.TempDir(), "ACME_backup_1.imbk2")
+	_ = os.WriteFile(acmeFile, []byte("acme-payload"), 0o600)
+	upAcme, err := rt.GoogleDrive.UploadBackup(acmeFile)
+	if err != nil {
+		t.Fatalf("UploadBackup ACME failed: %v", err)
+	}
+	dlAcmePath, err := rt.GoogleDrive.DownloadBackup(upAcme.Locator, "ACME_downloaded.imbk2")
+	if err != nil {
+		t.Fatalf("DownloadBackup ACME failed: %v", err)
+	}
+	if filepath.Base(filepath.Dir(dlAcmePath)) != "ACME" {
+		t.Fatalf("expected ACME Drive download in ACME subfolder, got %s", dlAcmePath)
+	}
+
+	// 3. Switch back to PRIMARY -> still sees only PRIMARY's backup
+	if _, err := rt.Company.SwitchCompany("comp_default"); err != nil {
+		t.Fatalf("SwitchCompany comp_default failed: %v", err)
+	}
+	listPrimaryAgain, err := rt.GoogleDrive.ListBackups()
+	if err != nil || len(listPrimaryAgain) != 1 || listPrimaryAgain[0].ID != upPrimary.ID {
+		t.Fatalf("expected only PRIMARY backup after switching back, got %+v (err=%v)", listPrimaryAgain, err)
+	}
+}
