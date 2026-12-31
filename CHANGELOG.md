@@ -2,6 +2,19 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.24.0] - 2026-12-31
+
+### Added
+- **Multi-Company Backup Isolation & Restore Company Guard**:
+  - Added tamper-proof `company_profile` inspection inside decrypted `IMBK2`/`IMBK1` payloads (`backend/database/transactions/attached_copy.go`, `backend/services/backup/service.go`) so dry-run reports `MATCH`, `MISMATCH`, or `LEGACY_UNTAGGED` and live restore blocks wrong-company overwrites (`COMPANY_MISMATCH`) unless an explicit admin recovery override (`allowCompanyMismatch` + active company short-code confirmation) is provided.
+  - Isolated local backups into per-company subdirectories (`<backupsDir>/<SHORTCODE>/`) with company-prefixed filenames (`<SHORTCODE>_backup_...`, `<SHORTCODE>_sched_<id>_...`, `safety_backup_<SHORTCODE>_...`, `pre_update_<SHORTCODE>_...`).
+  - Isolated Google Drive backups into per-company subfolders (`ImportManagerBackups/<SHORTCODE>/`) with independent 30-file retention per company (`backend/services/google_drive/service.go`).
+  - Added an **Active Company** banner, company-match status badges with one-click company switching on mismatch, and a mandatory **Confirm Live Database Restore** dialog with short-code override in `DatabaseBackupsPage.tsx`.
+
+### Fixed
+- **Persisted Active Company Mount on Startup (`backend/app/bootstrap/bootstrap.go`)**:
+  - Mounted the persisted `activeCompanyId` database from `companies_registry.json` during `bootstrap.Initialize` when it differs from the default database path, ensuring secondary companies open their own database immediately upon app restart.
+
 ## [2.23.3] - 2026-12-29
 
 ### Fixed
