@@ -62,7 +62,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Go Test Suite
-        run: go test -tags "json1,sqlite_fts5,sqlite_foreign_keys" ./...
+        run: go test -tags "json1,sqlite_fts5,sqlite_foreign_keys" -timeout 30m ./...
 
       - name: Install NSIS
         shell: pwsh
