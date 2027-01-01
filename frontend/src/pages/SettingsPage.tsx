@@ -34,6 +34,7 @@ import { useOptionalTheme } from '@/contexts/ThemeContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { CreateCompanyModal } from '@/components/company/CreateCompanyModal';
 import { CompanyProfileModal } from '@/components/company/CompanyProfileModal';
+import { NotificationSettingsCard } from '@/components/settings/NotificationSettingsCard';
 import { OpenRouterAISettingsCard } from '@/components/settings/OpenRouterAISettingsCard';
 import { emitAppAction } from '@/lib/app-events';
 import { insuranceService, type OpenCoverConfig } from '@/services/insurance-service';
@@ -581,6 +582,8 @@ export function SettingsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <NotificationSettingsCard canWrite={canWrite} />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">

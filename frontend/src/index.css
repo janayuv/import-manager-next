@@ -276,3 +276,187 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   Enterprise Notification Toasts (Sonner)
+   Synced with Default ERP Slate & Industrial Steel in Light & Dark modes
+   ========================================================================== */
+
+[data-sonner-toaster].im-toaster {
+  --normal-bg: var(--card);
+  --normal-border: var(--border);
+  --normal-text: var(--card-foreground);
+  --success-bg: var(--card);
+  --success-border: var(--success-border);
+  --success-text: var(--card-foreground);
+  --error-bg: var(--card);
+  --error-border: var(--destructive-border);
+  --error-text: var(--card-foreground);
+  --warning-bg: var(--card);
+  --warning-border: var(--warning-border);
+  --warning-text: var(--card-foreground);
+  --info-bg: var(--card);
+  --info-border: var(--info-border);
+  --info-text: var(--card-foreground);
+  font-family: var(--font-sans);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  color: var(--card-foreground);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 12px 30px -10px color-mix(in srgb, var(--foreground) 18%, transparent),
+    0 2px 6px -1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  padding: 12px 14px 14px 16px;
+  gap: 10px;
+  align-items: flex-start;
+  --im-accent: var(--primary);
+}
+
+.dark [data-sonner-toaster].im-toaster [data-sonner-toast] {
+  box-shadow:
+    0 14px 34px -10px rgba(0, 0, 0, 0.55),
+    0 2px 8px -1px rgba(0, 0, 0, 0.35);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background-color: var(--im-accent);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast][data-type='success'] {
+  border-color: var(--success-border);
+  --im-accent: var(--success);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast][data-type='error'] {
+  border-color: var(--destructive-border);
+  --im-accent: var(--destructive);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast][data-type='warning'] {
+  border-color: var(--warning-border);
+  --im-accent: var(--warning);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast][data-type='info'] {
+  border-color: var(--info-border);
+  --im-accent: var(--info);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-icon] {
+  margin: 0;
+  height: auto;
+  width: auto;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-content] {
+  gap: 2px;
+  user-select: text;
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-title] {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--card-foreground);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-description] {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-close-button] {
+  position: static;
+  margin-left: auto;
+  order: 3;
+  transform: none;
+  height: 22px;
+  width: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast] [data-close-button]:hover {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: var(--border);
+}
+
+/* Optional hover-pause countdown progress bar */
+@keyframes im-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast]::after {
+  content: '';
+  position: absolute;
+  left: 3.5px;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  transform-origin: left center;
+  background-color: color-mix(in srgb, var(--im-accent) 72%, transparent);
+  animation: im-toast-countdown var(--im-toast-duration, 4500ms) linear forwards;
+  pointer-events: none;
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast]:hover::after {
+  animation-play-state: paused;
+}
+
+[data-sonner-toaster].im-toaster [data-sonner-toast][data-type='loading']::after,
+html[data-im-toast-progress='false'] [data-sonner-toaster].im-toaster [data-sonner-toast]::after {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sonner-toaster].im-toaster [data-sonner-toast]::after {
+    display: none;
+  }
+}
+
+/* Compact density option */
+html[data-im-toast-compact='true'] [data-sonner-toaster].im-toaster [data-sonner-toast] {
+  padding: 8px 12px 10px 14px;
+  gap: 8px;
+}
+
+html[data-im-toast-compact='true'] [data-sonner-toaster].im-toaster [data-sonner-toast] [data-title] {
+  font-size: 12.5px;
+}
+
+html[data-im-toast-compact='true'] [data-sonner-toaster].im-toaster [data-sonner-toast] [data-description] {
+  font-size: 11.5px;
+}
+
+/* Zero-flicker Quiet Mode suppression for non-critical popups */
+html[data-im-quiet-mode='true']
+  [data-sonner-toaster].im-toaster
+  [data-sonner-toast]:not([data-type='error']):not([data-type='warning']):not([data-type='loading']):not(.im-preview-toast) {
+  display: none !important;
+}

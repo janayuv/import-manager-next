@@ -55,6 +55,36 @@ func (s *Service) SetDB(db *sql.DB) {
 	s.db = db
 }
 
+var validNotificationCategories = map[string]bool{
+	"shipments":  true,
+	"insurance":  true,
+	"tally":      true,
+	"gmail":      true,
+	"rodtep":     true,
+	"customs":    true,
+	"backup":     true,
+	"operations": true,
+}
+
+var validNotificationPositions = map[string]bool{
+	"top-right":     true,
+	"bottom-right":  true,
+	"top-center":    true,
+	"bottom-center": true,
+}
+
+// DefaultNotificationPreferences returns default toast and alert display settings.
+func DefaultNotificationPreferences() *models.NotificationPreferences {
+	return &models.NotificationPreferences{
+		Position:        "top-right",
+		QuietMode:       false,
+		SoundEnabled:    false,
+		ShowProgressBar: true,
+		CompactMode:     false,
+		MutedCategories: []string{},
+	}
+}
+
 // DefaultProfile builds canonical version-1 settings matching legacy defaults.
 func DefaultProfile() models.AppSettingsProfile {
 	mods := make(map[string]models.ModuleDisplaySettings, len(managedModules))
@@ -79,6 +109,7 @@ func DefaultProfile() models.AppSettingsProfile {
 		DateFormat:           "DD/MM/YYYY",
 		TextFormat:           "preserve",
 		Modules:              mods,
+		Notifications:        DefaultNotificationPreferences(),
 	}
 }
 
@@ -122,6 +153,15 @@ func (s *Service) SaveProfile(p models.AppSettingsProfile) (models.AppSettingsPr
 	}
 	if p.Mode != "light" && p.Mode != "dark" && p.Mode != "system" {
 		return models.AppSettingsProfile{}, fmt.Errorf("unsupported color mode %q", p.Mode)
+	}
+	if p.Notifications == nil && s.db != nil {
+		var existingRaw string
+		if qErr := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, profileStorageKey).Scan(&existingRaw); qErr == nil {
+			var existing models.AppSettingsProfile
+			if json.Unmarshal([]byte(existingRaw), &existing) == nil && existing.Notifications != nil {
+				p.Notifications = existing.Notifications
+			}
+		}
 	}
 	enforceInvariants(&p)
 
@@ -200,4 +240,21 @@ func enforceInvariants(p *models.AppSettingsProfile) {
 	sh := p.Modules["shipment"]
 	sh.FieldCases["shipmentType"] = "uppercase"
 	p.Modules["shipment"] = sh
+
+	if p.Notifications == nil {
+		p.Notifications = DefaultNotificationPreferences()
+		return
+	}
+	if !validNotificationPositions[p.Notifications.Position] {
+		p.Notifications.Position = "top-right"
+	}
+	seen := make(map[string]bool, len(p.Notifications.MutedCategories))
+	cleaned := make([]string, 0, len(p.Notifications.MutedCategories))
+	for _, cat := range p.Notifications.MutedCategories {
+		if validNotificationCategories[cat] && !seen[cat] {
+			seen[cat] = true
+			cleaned = append(cleaned, cat)
+		}
+	}
+	p.Notifications.MutedCategories = cleaned
 }

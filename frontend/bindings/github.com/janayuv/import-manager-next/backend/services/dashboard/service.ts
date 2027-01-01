@@ -28,11 +28,21 @@ export function GetActionQueues(): $CancellablePromise<models$0.DashboardActionQ
 }
 
 /**
+ * GetNotificationFeed aggregates live permission-filtered ERP action alerts across modules.
+ * It relies on RequirePermission (non-mutating session Peek) so background refreshes never reset idle timeout.
+ */
+export function GetNotificationFeed(): $CancellablePromise<models$0.NotificationFeed> {
+    return $Call.ByID(724358129).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GetOverview returns cached (within 180s) or freshly computed real-database ERP metrics.
  */
 export function GetOverview(filter: models$0.DashboardFilter): $CancellablePromise<models$0.DashboardOverview> {
     return $Call.ByID(3183432689, filter).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -59,4 +69,5 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
 
 // Private type creation functions
 const $$createType0 = models$0.DashboardActionQueues.createFrom;
-const $$createType1 = models$0.DashboardOverview.createFrom;
+const $$createType1 = models$0.NotificationFeed.createFrom;
+const $$createType2 = models$0.DashboardOverview.createFrom;

@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { ThemeModeToggle } from '@/components/layout/ThemeModeToggle';
 import { AppStatusBar } from '@/components/layout/AppStatusBar';
+import { NotificationCenter } from '@/components/notifications/NotificationCenter';
 import { CommandPaletteDialog } from '@/components/system/CommandPaletteDialog';
 import { KeyboardShortcutsDialog } from '@/components/system/KeyboardShortcutsDialog';
 import { DocumentPreviewDialog, type DocumentPreviewFile } from '@/components/system/DocumentPreviewDialog';
@@ -67,7 +68,7 @@ import { LoadingState, StatusBanner } from '@/components/ui/state-view';
 import { CompanySwitcher } from '@/components/company/CompanySwitcher';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { subscribeAppActions } from '@/lib/app-events';
+import { emitAppAction, subscribeAppActions } from '@/lib/app-events';
 import { tallyService } from '@/services/tally-service';
 import { cn } from '@/lib/utils';
 
@@ -295,8 +296,14 @@ export function AppShell() {
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
-      const isInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+      const isInput =
+        activeTag === 'input' ||
+        activeTag === 'textarea' ||
+        activeTag === 'select' ||
+        Boolean(target?.isContentEditable) ||
+        Boolean((document.activeElement as HTMLElement | null)?.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -307,6 +314,15 @@ export function AppShell() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleSidebar(!sidebarHidden);
+      } else if (
+        !e.defaultPrevented &&
+        !isInput &&
+        e.altKey &&
+        e.shiftKey &&
+        e.key.toLowerCase() === 'n'
+      ) {
+        e.preventDefault();
+        emitAppAction({ type: 'toggle-notifications' });
       } else if (!isInput && (e.key === '?' || ((e.ctrlKey || e.metaKey) && e.key === '/'))) {
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
@@ -782,6 +798,7 @@ export function AppShell() {
                 <span className="hidden sm:inline">Ask AI</span>
               </Button>
             )}
+            <NotificationCenter />
             <Button
               variant="ghost"
               size="icon"

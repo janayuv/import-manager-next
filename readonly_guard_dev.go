@@ -96,7 +96,8 @@ var readOnlyAllowedMethods = map[string]bool{
 	"github.com/janayuv/import-manager-next/backend/services/company.Service.ListCompanies":    true,
 
 	// Dashboard Service (saveCached is skipped when IMPORT_MANAGER_READ_ONLY=1)
-	"github.com/janayuv/import-manager-next/backend/services/dashboard.Service.GetOverview": true,
+	"github.com/janayuv/import-manager-next/backend/services/dashboard.Service.GetNotificationFeed": true,
+	"github.com/janayuv/import-manager-next/backend/services/dashboard.Service.GetOverview":         true,
 
 	// Database Management Service
 	"github.com/janayuv/import-manager-next/backend/services/database_management.Service.BrowseTable":           true,

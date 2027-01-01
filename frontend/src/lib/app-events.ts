@@ -4,7 +4,9 @@ export type AppActionEvent =
   | { type: 'open-updates' }
   | { type: 'open-copilot'; prompt?: string; autoSend?: boolean }
   | { type: 'security-policy-updated' }
-  | { type: 'insurance-updated' };
+  | { type: 'insurance-updated' }
+  | { type: 'toggle-notifications' }
+  | { type: 'notifications-refresh' };
 
 const EVENT_NAME = 'im:app-action';
 

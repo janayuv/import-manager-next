@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { Toaster, toast } from 'sonner';
+import { toast } from 'sonner';
 import { AppShell } from '@/components/layout/AppShell';
 import { IdleTimeoutWarningDialog } from '@/components/auth/IdleTimeoutWarningDialog';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
+import { AppToaster } from '@/components/notifications/AppToaster';
 import { LoadingState } from '@/components/ui/state-view';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider } from '@/contexts/CompanyContext';
+import { NotificationProvider } from '@/contexts/NotificationContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { UnsavedChangesProvider } from '@/contexts/UnsavedChangesContext';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -393,11 +395,13 @@ export function App() {
     <AuthProvider>
       <ThemeProvider>
         <CompanyProvider>
-          <UnsavedChangesProvider>
-            <AuthenticatedRoutes />
-            <IdleTimeoutWarningDialog />
-            <Toaster richColors position="top-right" />
-          </UnsavedChangesProvider>
+          <NotificationProvider>
+            <UnsavedChangesProvider>
+              <AuthenticatedRoutes />
+              <IdleTimeoutWarningDialog />
+              <AppToaster />
+            </UnsavedChangesProvider>
+          </NotificationProvider>
         </CompanyProvider>
       </ThemeProvider>
     </AuthProvider>

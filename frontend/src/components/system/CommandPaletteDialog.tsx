@@ -5,6 +5,8 @@ import {
   Award,
   BadgePercent,
   BarChart3,
+  Bell,
+  BellOff,
   Bot,
   Box,
   Calculator,
@@ -20,6 +22,7 @@ import {
   Moon,
   PackageSearch,
   Receipt,
+  RefreshCw,
   Search,
   Settings,
   Shield,
@@ -31,7 +34,9 @@ import {
   Users,
   Wand2,
 } from 'lucide-react';
+import { useOptionalNotifications } from '@/contexts/NotificationContext';
 import { useOptionalTheme } from '@/contexts/ThemeContext';
+import { emitAppAction } from '@/lib/app-events';
 import { cn } from '@/lib/utils';
 
 export interface CommandItem {
@@ -59,6 +64,7 @@ export function CommandPaletteDialog({
 }: CommandPaletteDialogProps) {
   const navigate = useNavigate();
   const themeCtx = useOptionalTheme();
+  const notifCtx = useOptionalNotifications();
   const [query, setQuery] = React.useState('');
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -335,6 +341,44 @@ export function CommandPaletteDialog({
         },
       },
       {
+        id: 'act-notifications-open',
+        title: 'Open Notification Center',
+        subtitle: 'Inspect live ERP alerts and recent toast activity (Alt+Shift+N)',
+        category: 'Tools & Actions',
+        icon: Bell,
+        keywords: ['notifications', 'alerts', 'bell', 'inbox', 'errors'],
+        action: () => {
+          onOpenChange(false);
+          emitAppAction({ type: 'toggle-notifications' });
+        },
+      },
+      {
+        id: 'act-notifications-refresh',
+        title: 'Refresh Live ERP Alerts',
+        subtitle: 'Fetch latest overdue ETA, Tally, RoDTEP, and backup alerts',
+        category: 'Tools & Actions',
+        icon: RefreshCw,
+        keywords: ['notifications', 'refresh', 'alerts', 'sync'],
+        action: () => {
+          onOpenChange(false);
+          emitAppAction({ type: 'notifications-refresh' });
+        },
+      },
+      {
+        id: 'pref-quiet-mode',
+        title: notifCtx?.preferences.quietMode
+          ? 'Disable Quiet Mode (Notifications)'
+          : 'Enable Quiet Mode (Do Not Disturb)',
+        subtitle: 'Toggle suppression of routine info/success toast popups',
+        category: 'Preferences',
+        icon: BellOff,
+        keywords: ['quiet', 'dnd', 'mute', 'notifications', 'toast'],
+        action: () => {
+          void notifCtx?.toggleQuietMode();
+          onOpenChange(false);
+        },
+      },
+      {
         id: 'pref-theme-dark',
         title: 'Switch to Dark Mode',
         subtitle: 'Set interface appearance to dark',
@@ -361,7 +405,7 @@ export function CommandPaletteDialog({
     ];
 
     return list;
-  }, [nav, onOpenChange, onOpenShortcuts, onOpenUpdates, themeCtx]);
+  }, [nav, notifCtx, onOpenChange, onOpenShortcuts, onOpenUpdates, themeCtx]);
 
   // Filter commands
   const filtered = React.useMemo(() => {

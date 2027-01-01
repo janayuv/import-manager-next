@@ -149,6 +149,39 @@ type ModuleDisplaySettings struct {
 	FieldCases       map[string]string `json:"fieldCases"`
 }
 
+// NotificationPreferences stores persistent per-company/UI toast and alert preferences.
+type NotificationPreferences struct {
+	Position        string   `json:"position"`        // "top-right" | "bottom-right" | "top-center" | "bottom-center"
+	QuietMode       bool     `json:"quietMode"`
+	SoundEnabled    bool     `json:"soundEnabled"`
+	ShowProgressBar bool     `json:"showProgressBar"`
+	CompactMode     bool     `json:"compactMode"`
+	MutedCategories []string `json:"mutedCategories"`
+}
+
+// NotificationFeedItem represents a live actionable ERP notification surfaced in the header Notification Center.
+type NotificationFeedItem struct {
+	ID               string `json:"id"`
+	Category         string `json:"category"` // shipments | insurance | tally | gmail | rodtep | customs | backup | operations
+	Severity         string `json:"severity"` // critical | warning | info
+	Title            string `json:"title"`
+	Subtitle         string `json:"subtitle"`
+	Count            int    `json:"count"`
+	NavigationTarget string `json:"navigationTarget"`
+	Fingerprint      string `json:"fingerprint"`
+	Acknowledgeable  bool   `json:"acknowledgeable,omitempty"`
+	AlertID          string `json:"alertId,omitempty"`
+	UpdatedAt        string `json:"updatedAt,omitempty"`
+}
+
+// NotificationFeed bundles live permission-filtered ERP alerts for the Notification Center.
+type NotificationFeed struct {
+	GeneratedAt   string                 `json:"generatedAt"`
+	CriticalCount int                    `json:"criticalCount"`
+	TotalCount    int                    `json:"totalCount"`
+	Items         []NotificationFeedItem `json:"items"`
+}
+
 // AppSettingsProfile mirrors all persistent ERP formatting, precision, and appearance settings.
 type AppSettingsProfile struct {
 	SchemaVersion        int                              `json:"schemaVersion"`
@@ -160,5 +193,6 @@ type AppSettingsProfile struct {
 	DateFormat           string                           `json:"dateFormat"`           // DD/MM/YYYY | YYYY-MM-DD | MM/DD/YYYY
 	TextFormat           string                           `json:"textFormat"`           // preserve | uppercase | titlecase
 	Modules              map[string]ModuleDisplaySettings `json:"modules"`
+	Notifications        *NotificationPreferences         `json:"notifications,omitempty"`
 	UpdatedAt            string                           `json:"updatedAt"`
 }

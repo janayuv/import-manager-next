@@ -16,6 +16,9 @@ import type {
   DashboardStatusCount,
   DashboardSupplierSummary,
   ModuleDisplaySettings,
+  NotificationFeed,
+  NotificationFeedItem,
+  NotificationPreferences,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -33,6 +36,9 @@ export type {
   DashboardStatusCount,
   DashboardSupplierSummary,
   ModuleDisplaySettings,
+  NotificationFeed,
+  NotificationFeedItem,
+  NotificationPreferences,
 };
 
 const DashboardBindings = wrapServiceBindings(RawDashboardBindings);
@@ -44,6 +50,9 @@ export const dashboardService = {
   },
   getActionQueues(): Promise<DashboardActionQueues> {
     return DashboardBindings.GetActionQueues();
+  },
+  getNotificationFeed(): Promise<NotificationFeed> {
+    return DashboardBindings.GetNotificationFeed();
   },
   invalidateCache(): Promise<void> {
     return DashboardBindings.InvalidateCache();
