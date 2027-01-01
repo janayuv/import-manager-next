@@ -2,6 +2,15 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.25.0] - 2027-01-02
+
+### Added
+- **Enterprise Notification Center & Theme-Synced Toasts**:
+  - Added theme-synced `AppToaster` (`frontend/src/components/notifications/AppToaster.tsx`, `frontend/src/index.css`) matched to both Default ERP Slate and Industrial Steel themes across Light and Dark modes, featuring semantic left accent stripes, Lucide icon badges, selectable text, hover-pause countdown progress bars, compact density mode, and zero-flicker Quiet Mode suppression.
+  - Added a unified header **Notification Center** (`Alt+Shift+N` shortcut + Command Palette actions) with **Action Alerts** and **Activity** tabs, live unread/critical pulse badge, severity filter chips, automatic session toast capture with one-click **Copy Error**, inline **Acknowledge** for workflow stability alerts, and inline **Quick Settings**.
+  - Added a single permission-aware live ERP alert aggregator (`Dashboard.GetNotificationFeed`, allowlisted in `readonly_guard_dev.go`) covering Overdue ETAs, Overdue Open Cover Marine Insurance, active-lock ranked Tally Push issues (Vouchers, Expenses & Payments), Pending Email AI proposals, Expiring RoDTEP scrips, Missing BOE/Expenses, Backup health, and Workflow SLA/Stability alerts.
+  - Added SQLCipher-persisted `NotificationPreferences` inside `AppSettingsProfile` (zero database schema migrations) with a **Notifications & Alerts** card in `SettingsPage.tsx` (Toast Position, Quiet Mode, synthesized Web Audio Alert Chime with Test button, Preview Toast, and 8 Category Mute toggles).
+
 ## [2.24.1] - 2027-01-01
 
 ### Fixed
