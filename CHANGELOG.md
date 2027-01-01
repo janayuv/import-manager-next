@@ -2,6 +2,12 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.24.1] - 2027-01-01
+
+### Fixed
+- **Release Workflow Go Test Timeout (`.github/workflows/release.yml`)**:
+  - Added `-timeout 30m` to `go test` in the **Run Go Test Suite** step so `backend/services/backup` (which exceeds Go's default 10m timeout on `windows-latest` runners) completes cleanly during tagged releases.
+
 ## [2.24.0] - 2026-12-31
 
 ### Added
