@@ -487,7 +487,6 @@ export function ExpenseLinesGrid({
             </TableHead>
             <TableHead className="w-22 min-w-[88px] px-2 text-center">TDS%</TableHead>
             <TableHead className="w-28 min-w-[112px] px-2 text-right whitespace-nowrap">Net (INR)</TableHead>
-            <TableHead className="min-w-[170px] px-2">Remarks</TableHead>
             <TableHead stickyActions className="w-20 min-w-[76px] px-2 text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
@@ -669,17 +668,11 @@ export function ExpenseLinesGrid({
                     <AmountCalculatorPopover
                       currentAmountInr={line.amountInr}
                       ariaLabel={`${billLabelPrefix}Split charge calculator line ${idx + 1}`}
-                      onApply={(amountInr, expressionNote) => {
-                        const patch: Partial<DraftLine> = {
+                      onApply={(amountInr) => {
+                        updateLine(idx, {
                           amountInr,
                           isSuggested: (Number.parseFloat(amountInr) || 0) > 0 ? false : line.isSuggested,
-                        };
-                        if (expressionNote) {
-                          patch.remarks = line.remarks.trim()
-                            ? `${line.remarks.trim()} (${expressionNote})`
-                            : expressionNote;
-                        }
-                        updateLine(idx, patch);
+                        });
                       }}
                     />
                   </div>
@@ -799,20 +792,6 @@ export function ExpenseLinesGrid({
                     value={line.tdsPct}
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => updateLine(idx, { tdsPct: e.target.value })}
-                  />
-                </TableCell>
-
-                <TableCell className="px-2 py-2 align-top text-right font-mono text-xs font-semibold pt-3">
-                  {formatPaiseINR(lineCalc.netAmountPaise)}
-                </TableCell>
-
-                <TableCell className="px-2 py-2 align-top">
-                  <Input
-                    className="h-8 text-xs"
-                    maxLength={250}
-                    placeholder="Line remarks (Enter adds row)"
-                    value={line.remarks}
-                    onChange={(e) => updateLine(idx, { remarks: e.target.value })}
                     onKeyDown={(e) => {
                       if (
                         e.key === 'Enter' &&
@@ -826,6 +805,10 @@ export function ExpenseLinesGrid({
                       }
                     }}
                   />
+                </TableCell>
+
+                <TableCell className="px-2 py-2 align-top text-right font-mono text-xs font-semibold pt-3">
+                  {formatPaiseINR(lineCalc.netAmountPaise)}
                 </TableCell>
 
                 <TableCell className="px-2 py-2 align-top text-right">

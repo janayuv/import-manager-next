@@ -2013,7 +2013,7 @@ export function ExpensesPage() {
                 <p className="text-xs text-muted-foreground">
                   {entryMode === 'batch'
                     ? 'Enter multiple service provider bills for one shipment with optional shared CHA reimbursement — saved atomically.'
-                    : 'Whole-rupee integer-paise math · Tab across cells · Enter on last Remarks adds a line · Ctrl+Enter saves'}
+                    : 'Whole-rupee integer-paise math · Tab across cells · Enter on last TDS% adds a line · Ctrl+Enter saves'}
                 </p>
               </div>
             </div>

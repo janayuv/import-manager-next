@@ -634,19 +634,24 @@ describe('ExpenseLinesGrid inline math & calculator popover', () => {
     expect(screen.queryByLabelText('Calculator expression')).not.toBeInTheDocument();
   });
 
-  it('applies calculated total and records breakdown in Remarks with Apply + Note', () => {
+  it('omits the Line remarks column and Apply + Note calculator button', () => {
     render(<CalculatorGridHarness />);
 
+    expect(screen.queryByRole('columnheader', { name: /Remarks/i })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Line remarks/i)).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /Split charge calculator line 1/i }));
+    expect(screen.queryByRole('button', { name: /Apply \+ Note/i })).not.toBeInTheDocument();
+  });
 
-    const exprInput = screen.getByLabelText('Calculator expression') as HTMLInputElement;
-    fireEvent.change(exprInput, { target: { value: '150+1500' } });
+  it('adds a new line on Enter in the last row TDS % input without submitting the form', () => {
+    const onSubmit = vi.fn();
+    render(<CalculatorGridHarness onSubmitForm={onSubmit} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Apply \+ Note/i }));
+    const tdsInput = screen.getByLabelText(/TDS % line 1/i) as HTMLInputElement;
+    fireEvent.keyDown(tdsInput, { key: 'Enter' });
 
-    const basicInput = screen.getByLabelText('Basic (INR)') as HTMLInputElement;
-    const remarksInput = screen.getByPlaceholderText('Line remarks (Enter adds row)') as HTMLInputElement;
-    expect(basicInput.value).toBe('1650');
-    expect(remarksInput.value).toBe('150+1500');
+    expect(screen.getByLabelText(/TDS % line 2/i)).toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

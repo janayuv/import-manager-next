@@ -8,7 +8,7 @@ import { evaluateMathExpression, formatCalcAmountInr } from '@/lib/expense-calcu
 interface AmountCalculatorPopoverProps {
   currentAmountInr: string;
   ariaLabel: string;
-  onApply: (amountInr: string, expressionNote?: string) => void;
+  onApply: (amountInr: string) => void;
 }
 
 const KEYPAD_ROWS: Array<Array<{ label: string; value: string; span?: number; variant?: 'op' | 'action' }>> = [
@@ -63,7 +63,6 @@ export function AmountCalculatorPopover({
   };
 
   const evaluated = React.useMemo(() => evaluateMathExpression(expr), [expr]);
-  const hasOperator = /[+\-*/]/.test(expr.replace(/^-/, ''));
 
   const handleKeyPress = (val: string) => {
     if (val === 'CLEAR') {
@@ -83,10 +82,10 @@ export function AmountCalculatorPopover({
     setExpr((prev) => prev + val);
   };
 
-  const handleApply = (withNote: boolean) => {
+  const handleApply = () => {
     if (evaluated === null) return;
     const formatted = formatCalcAmountInr(evaluated);
-    onApply(formatted, withNote ? expr.trim() : undefined);
+    onApply(formatted);
     setOpen(false);
   };
 
@@ -125,7 +124,7 @@ export function AmountCalculatorPopover({
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              handleApply(false);
+              handleApply();
             } else if (e.key === 'Escape') {
               setOpen(false);
             }
@@ -155,21 +154,10 @@ export function AmountCalculatorPopover({
             size="sm"
             className="h-7 flex-1 text-xs gap-1"
             disabled={evaluated === null}
-            onClick={() => handleApply(false)}
+            onClick={handleApply}
           >
             <Check className="h-3 w-3" />
             Apply
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 text-xs"
-            disabled={evaluated === null || !hasOperator}
-            title="Apply total and save expression to Remarks"
-            onClick={() => handleApply(true)}
-          >
-            Apply + Note
           </Button>
         </div>
       </PopoverContent>
