@@ -38,6 +38,7 @@ import {
   StepExpensesPanel,
   StepFreezePanel,
 } from '@/components/shipment-wizard/StepDeliveryExpensesFreezePanels';
+import { StepTallyPrimePanel } from '@/components/shipment-wizard/StepTallyPrimePanel';
 import { WizardMilestoneStepper } from '@/components/shipment-wizard/WizardMilestoneStepper';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -410,11 +411,11 @@ export function ShipmentWizardPage() {
             </h1>
             <Badge variant="outline" className="gap-1">
               <ListChecks className="h-3 w-3 text-primary" />
-              7 Milestones
+              8 Milestones
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            Central non-sequential lifecycle orchestrator across Received Invoice, BL/AWB, BOE First/Final Copy, Delivery/Warehouse, Expenses, and Freeze.
+            Central non-sequential lifecycle orchestrator across Received Invoice, BL/AWB, BOE First/Final Copy, Delivery/Warehouse, Expenses, Tally Prime Push, and Freeze.
           </p>
         </div>
 
@@ -992,6 +993,14 @@ export function ShipmentWizardPage() {
                       state={wizardState}
                       canWrite={canWrite}
                       onRefreshState={refreshActiveState}
+                    />
+                  )}
+                  {activeMilestoneMeta.key === 'tally_prime' && (
+                    <StepTallyPrimePanel
+                      state={wizardState}
+                      onRefreshState={refreshActiveState}
+                      onGoToBoeFinal={() => handleSelectStep('boe_final_copy')}
+                      onGoToExpenses={() => handleSelectStep('expenses')}
                     />
                   )}
                   {activeMilestoneMeta.key === 'freeze' && (

@@ -42,19 +42,21 @@ var canonicalMilestones = []milestoneDef{
 	{Key: models.WizardMilestoneBOEFinalCopy, Title: "BOE Final Copy", StepNumber: 4},
 	{Key: models.WizardMilestoneDeliveryWarehouse, Title: "Delivery / Warehouse", StepNumber: 5},
 	{Key: models.WizardMilestoneExpenses, Title: "Expenses Entry", StepNumber: 6},
-	{Key: models.WizardMilestoneFreeze, Title: "All Done — Freeze", StepNumber: 7},
+	{Key: models.WizardMilestoneTallyPrime, Title: "Tally Prime Push", StepNumber: 7},
+	{Key: models.WizardMilestoneFreeze, Title: "All Done — Freeze", StepNumber: 8},
 }
 
 var canonicalActivities = []activityDef{
 	{Code: models.WizardActivitySupplierInvoice, MilestoneKey: models.WizardMilestoneReceivedInvoice, Label: "Supplier Invoice Header"},
 	{Code: models.WizardActivityCommercialInvoiceLines, MilestoneKey: models.WizardMilestoneReceivedInvoice, Label: "Commercial Invoice Lines"},
-	{Code: models.WizardActivitySupplierPayment, MilestoneKey: models.WizardMilestoneReceivedInvoice, Label: "Supplier Payment", IsInformational: true},
 	{Code: models.WizardActivityBLAWBDetails, MilestoneKey: models.WizardMilestoneBLAWB, Label: "BL / AWB & Transit Details"},
 	{Code: models.WizardActivityBOEFirstCopy, MilestoneKey: models.WizardMilestoneBOEFirstCopy, Label: "BOE First Copy Filing"},
 	{Code: models.WizardActivityCustomsDutyPayment, MilestoneKey: models.WizardMilestoneBOEFirstCopy, Label: "Customs Duty Payment"},
 	{Code: models.WizardActivityBOEFinalCopy, MilestoneKey: models.WizardMilestoneBOEFinalCopy, Label: "BOE Final Copy & Duty Calculation"},
 	{Code: models.WizardActivityCargoRoutingAndDelivery, MilestoneKey: models.WizardMilestoneDeliveryWarehouse, Label: "Cargo Routing & Delivery"},
 	{Code: models.WizardActivityExpensesEntry, MilestoneKey: models.WizardMilestoneExpenses, Label: "Expenses Entry"},
+	{Code: models.WizardActivityTallyShipmentVouchers, MilestoneKey: models.WizardMilestoneTallyPrime, Label: "Tally Shipment Vouchers"},
+	{Code: models.WizardActivityTallyExpenseVouchers, MilestoneKey: models.WizardMilestoneTallyPrime, Label: "Tally Expense Vouchers"},
 	{Code: models.WizardActivityShipmentFreeze, MilestoneKey: models.WizardMilestoneFreeze, Label: "Freeze Shipment"},
 }
 
@@ -155,16 +157,26 @@ type persistedActivityRow struct {
 	UpdatedBy      string `json:"updatedBy"`
 }
 
+type tallyLogBrief struct {
+	Status        string
+	VoucherNumber string
+}
+
 type canonicalSnapshot struct {
-	Shipment           models.Shipment
-	Invoices           []models.WizardInvoiceRef
-	Payments           []models.WizardPaymentRef
-	SupplierPaid       float64
-	BOE                *models.WizardBOERef
-	BOEAttachments     []models.BOEAttachment
-	Containers         []models.ShipmentContainer
-	Expenses           []models.WizardExpenseRef
-	TotalExpensesPaise int64
+	Shipment               models.Shipment
+	Invoices               []models.WizardInvoiceRef
+	BOE                    *models.WizardBOERef
+	BOEAttachments         []models.BOEAttachment
+	Containers             []models.ShipmentContainer
+	Expenses               []models.WizardExpenseRef
+	TotalExpensesPaise     int64
+	Tally                  *models.WizardTallySummary
+	TallyVoucherBlocked    bool
+	TallyVoucherInProgress bool
+	TallyVoucherReason     string
+	TallyExpenseBlocked    bool
+	TallyExpenseInProgress bool
+	TallyExpenseReason     string
 }
 
 func nowTimestamp() string {
@@ -219,10 +231,6 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 	if err != nil {
 		return nil, err
 	}
-	paymentsByShip, paidByShip, err := s.loadPaymentsGrouped("")
-	if err != nil {
-		return nil, err
-	}
 	boeDetailsByID, latestCalcByShip, calcBOEByID, err := s.loadAllBOEsAndCalcs()
 	if err != nil {
 		return nil, err
@@ -236,6 +244,14 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 		return nil, err
 	}
 	expensesByShip, totalPaiseByShip, err := s.loadExpensesGrouped("")
+	if err != nil {
+		return nil, err
+	}
+	voucherLogsByShip, err := s.loadTallyVoucherLogsGrouped("")
+	if err != nil {
+		return nil, err
+	}
+	expenseLogsByShip, err := s.loadTallyExpenseLogsGrouped("")
 	if err != nil {
 		return nil, err
 	}
@@ -266,8 +282,6 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 		snap := buildSnapshotFromBatch(
 			sh,
 			invoicesByShip[sh.ID],
-			paymentsByShip[sh.ID],
-			paidByShip[sh.ID],
 			boeDetailsByID,
 			latestCalcByShip[sh.ID],
 			attByBOE,
@@ -275,6 +289,8 @@ func (s *Service) ListWizardShipments(filter models.ShipmentWizardListFilter) ([
 			containersByShip[sh.ID],
 			expensesByShip[sh.ID],
 			totalPaiseByShip[sh.ID],
+			voucherLogsByShip[sh.ID],
+			expenseLogsByShip[sh.ID],
 		)
 
 		reconciled := reconcileActivities(sh, wf.ID, activitiesByShip[sh.ID], snap)
@@ -454,9 +470,6 @@ func (s *Service) GetWizardState(shipmentID string) (models.ShipmentWizardState,
 		return models.ShipmentWizardState{}, err
 	}
 
-	supplierPending := math.Max(0, sh.InvoiceValue-snap.SupplierPaid)
-	supplierPending = math.Round(supplierPending*100) / 100
-
 	return models.ShipmentWizardState{
 		WorkflowID:              wf.ID,
 		Shipment:                sh,
@@ -469,15 +482,13 @@ func (s *Service) GetWizardState(shipmentID string) (models.ShipmentWizardState,
 		Milestones:              milestones,
 		Activities:              reconciled,
 		Invoices:                snap.Invoices,
-		Payments:                snap.Payments,
-		SupplierPaymentPaid:     snap.SupplierPaid,
-		SupplierPaymentPending:  supplierPending,
 		BOE:                     snap.BOE,
 		BOEAttachments:          snap.BOEAttachments,
 		Containers:              snap.Containers,
 		Expenses:                snap.Expenses,
 		TotalExpensesPaise:      snap.TotalExpensesPaise,
 		ExpenseChecklist:        expenseChecklist,
+		Tally:                   snap.Tally,
 		FreezeReadiness:         readiness,
 	}, nil
 }
@@ -728,8 +739,8 @@ func (s *Service) ensureWorkflowTx(tx *sql.Tx, shipmentID, userID string) (workf
 		return workflowRow{}, nil, err
 	}
 
-	// Clean up retired activity rows (Freight & Liner Charges, Delivery Order) from pre-existing workflows.
-	for _, retiredCode := range []string{"FREIGHT_LINER_CHARGES", "DELIVERY_ORDER"} {
+	// Clean up retired activity rows from pre-existing workflows.
+	for _, retiredCode := range []string{"FREIGHT_LINER_CHARGES", "DELIVERY_ORDER", "SUPPLIER_PAYMENT"} {
 		if row, exists := persisted[retiredCode]; exists {
 			if _, dErr := tx.Exec(`
 				UPDATE shipment_clearance_activities
@@ -948,13 +959,6 @@ func (s *Service) loadCanonicalSnapshot(sh models.Shipment, invRefs []models.Wiz
 		Invoices: invRefs,
 	}
 
-	payments, paidTotal, err := s.loadShipmentPayments(sh.ID)
-	if err != nil {
-		return canonicalSnapshot{}, err
-	}
-	snap.Payments = payments
-	snap.SupplierPaid = paidTotal
-
 	boeRef, calcID, calcBOEID, err := s.loadShipmentBOE(sh)
 	if err != nil {
 		return canonicalSnapshot{}, err
@@ -986,6 +990,16 @@ func (s *Service) loadCanonicalSnapshot(sh models.Shipment, invRefs []models.Wiz
 	}
 	snap.Expenses = expenses
 	snap.TotalExpensesPaise = totalPaise
+
+	voucherLogsByShip, err := s.loadTallyVoucherLogsGrouped(sh.ID)
+	if err != nil {
+		return canonicalSnapshot{}, err
+	}
+	expenseLogsByShip, err := s.loadTallyExpenseLogsGrouped(sh.ID)
+	if err != nil {
+		return canonicalSnapshot{}, err
+	}
+	applyTallySnapshot(&snap, voucherLogsByShip[sh.ID], expenseLogsByShip[sh.ID])
 
 	return snap, nil
 }
@@ -1020,8 +1034,6 @@ type boeDetailRow struct {
 func buildSnapshotFromBatch(
 	sh models.Shipment,
 	invRefs []models.WizardInvoiceRef,
-	payments []models.WizardPaymentRef,
-	paidTotal float64,
 	boeDetailsByID map[string]boeDetailRow,
 	latestCalc boeCalcRow,
 	attByBOE map[string][]models.BOEAttachment,
@@ -1029,12 +1041,11 @@ func buildSnapshotFromBatch(
 	containers []models.ShipmentContainer,
 	expenses []models.WizardExpenseRef,
 	totalExpensesPaise int64,
+	voucherLogs map[string]tallyLogBrief,
+	expenseLogs map[string]map[string]tallyLogBrief,
 ) canonicalSnapshot {
 	if invRefs == nil {
 		invRefs = []models.WizardInvoiceRef{}
-	}
-	if payments == nil {
-		payments = []models.WizardPaymentRef{}
 	}
 	if containers == nil {
 		containers = []models.ShipmentContainer{}
@@ -1067,107 +1078,179 @@ func buildSnapshotFromBatch(
 	}
 	attachments := mergeAttachments(attByBOE[resolvedBOEID], attByCalc[latestCalc.ID])
 
-	return canonicalSnapshot{
+	snap := canonicalSnapshot{
 		Shipment:           sh,
 		Invoices:           invRefs,
-		Payments:           payments,
-		SupplierPaid:       paidTotal,
 		BOE:                boeRef,
 		BOEAttachments:     attachments,
 		Containers:         containers,
 		Expenses:           expenses,
 		TotalExpensesPaise: totalExpensesPaise,
 	}
+	applyTallySnapshot(&snap, voucherLogs, expenseLogs)
+	return snap
 }
 
-func (s *Service) loadShipmentPayments(shipmentID string) ([]models.WizardPaymentRef, float64, error) {
-	grouped, paidMap, err := s.loadPaymentsGrouped(shipmentID)
-	if err != nil {
-		return nil, 0, err
-	}
-	list := grouped[shipmentID]
-	if list == nil {
-		list = []models.WizardPaymentRef{}
-	}
-	return list, paidMap[shipmentID], nil
-}
+const tallyActiveLockOrderExpr = `CASE WHEN status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT','MANUAL_DONE') THEN 0 WHEN status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC, pushed_at DESC, rowid DESC`
 
-func (s *Service) loadPaymentsGrouped(shipmentID string) (map[string][]models.WizardPaymentRef, map[string]float64, error) {
+func (s *Service) loadTallyVoucherLogsGrouped(shipmentID string) (map[string]map[string]tallyLogBrief, error) {
 	cleanID := strings.TrimSpace(shipmentID)
-	query := `
-		SELECT pa.id, pa.payment_id, p.voucher_number, p.payment_date, p.payment_type,
-		       p.payment_mode, p.currency, COALESCE(p.reference_number, ''), p.status,
-		       COALESCE(pa.po_id, ''), COALESCE(po.po_number, ''),
-		       COALESCE(pa.invoice_id, ''), COALESCE(pa.shipment_id, ''),
-		       COALESCE(inv.shipment_id, ''),
-		       pa.gross_amount, pa.advance_adjusted, pa.deductions, pa.net_paid_amount
-		FROM payment_allocations pa
-		JOIN payments p ON p.id = pa.payment_id
-		LEFT JOIN purchase_orders po ON po.id = pa.po_id AND po.deleted_at IS NULL
-		LEFT JOIN invoices inv ON inv.id = pa.invoice_id AND inv.deleted_at IS NULL
-		WHERE p.deleted_at IS NULL
-		  AND UPPER(COALESCE(p.status, '')) != 'CANCELLED'`
+	where := ""
 	var args []any
 	if cleanID != "" {
-		query += ` AND (pa.shipment_id = ? OR inv.shipment_id = ?)`
-		args = append(args, cleanID, cleanID)
-	} else {
-		query += ` AND (COALESCE(pa.shipment_id, '') != '' OR COALESCE(inv.shipment_id, '') != '')`
+		where = "WHERE shipment_id = ?"
+		args = append(args, cleanID)
 	}
-	query += ` ORDER BY p.payment_date DESC, p.voucher_number DESC, pa.id ASC`
+	query := fmt.Sprintf(`
+		SELECT shipment_id, entry_kind, status, COALESCE(tally_voucher_number, '')
+		FROM (
+			SELECT shipment_id, entry_kind, status, tally_voucher_number,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY shipment_id, entry_kind
+			           ORDER BY %s
+			       ) AS rn
+			FROM tally_voucher_logs
+			%s
+		)
+		WHERE rn = 1`, tallyActiveLockOrderExpr, where)
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("query payment allocations: %w", err)
+		return nil, fmt.Errorf("query tally_voucher_logs: %w", err)
 	}
 	defer rows.Close()
 
-	grouped := make(map[string][]models.WizardPaymentRef)
-	paidTotals := make(map[string]float64)
-	seen := make(map[string]map[string]bool)
-
-	addForShip := func(sid string, ref models.WizardPaymentRef) {
-		if sid == "" {
-			return
-		}
-		if seen[sid] == nil {
-			seen[sid] = make(map[string]bool)
-		}
-		if seen[sid][ref.AllocationID] {
-			return
-		}
-		seen[sid][ref.AllocationID] = true
-		grouped[sid] = append(grouped[sid], ref)
-		if strings.EqualFold(strings.TrimSpace(ref.PaymentStatus), "PROCESSED") {
-			paidTotals[sid] += ref.GrossAmount
-		}
-	}
-
+	out := make(map[string]map[string]tallyLogBrief)
 	for rows.Next() {
-		var p models.WizardPaymentRef
-		var invShipID string
-		if err := rows.Scan(
-			&p.AllocationID, &p.PaymentID, &p.VoucherNumber, &p.PaymentDate, &p.PaymentType,
-			&p.PaymentMode, &p.Currency, &p.ReferenceNumber, &p.PaymentStatus,
-			&p.POID, &p.PONumber, &p.InvoiceID, &p.ShipmentID, &invShipID,
-			&p.GrossAmount, &p.AdvanceAdjusted, &p.Deductions, &p.NetPaidAmount,
-		); err != nil {
-			return nil, nil, err
+		var sid, kind string
+		var b tallyLogBrief
+		if err := rows.Scan(&sid, &kind, &b.Status, &b.VoucherNumber); err != nil {
+			return nil, err
 		}
-		if cleanID != "" {
-			addForShip(cleanID, p)
-		} else {
-			addForShip(strings.TrimSpace(p.ShipmentID), p)
-			addForShip(strings.TrimSpace(invShipID), p)
+		if out[sid] == nil {
+			out[sid] = make(map[string]tallyLogBrief, 2)
+		}
+		out[sid][strings.ToUpper(strings.TrimSpace(kind))] = b
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadTallyExpenseLogsGrouped(shipmentID string) (map[string]map[string]map[string]tallyLogBrief, error) {
+	cleanID := strings.TrimSpace(shipmentID)
+	where := "WHERE ei.deleted_at IS NULL"
+	var args []any
+	if cleanID != "" {
+		where += " AND ei.shipment_id = ?"
+		args = append(args, cleanID)
+	}
+	query := fmt.Sprintf(`
+		SELECT shipment_id, expense_invoice_id, entry_kind, status, COALESCE(tally_voucher_number, '')
+		FROM (
+			SELECT ei.shipment_id, l.expense_invoice_id, l.entry_kind, l.status, l.tally_voucher_number,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY l.expense_invoice_id, l.entry_kind
+			           ORDER BY CASE WHEN l.status IN ('PUSHING','PUSHED','UNKNOWN','INCIDENT','MANUAL_DONE') THEN 0 WHEN l.status = 'XML_EXPORTED' THEN 1 ELSE 2 END ASC, l.pushed_at DESC, l.rowid DESC
+			       ) AS rn
+			FROM tally_expense_logs l
+			JOIN expense_invoices ei ON ei.id = l.expense_invoice_id
+			%s
+		)
+		WHERE rn = 1`, where)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query tally_expense_logs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]map[string]map[string]tallyLogBrief)
+	for rows.Next() {
+		var sid, expID, kind string
+		var b tallyLogBrief
+		if err := rows.Scan(&sid, &expID, &kind, &b.Status, &b.VoucherNumber); err != nil {
+			return nil, err
+		}
+		if out[sid] == nil {
+			out[sid] = make(map[string]map[string]tallyLogBrief)
+		}
+		if out[sid][expID] == nil {
+			out[sid][expID] = make(map[string]tallyLogBrief, 2)
+		}
+		out[sid][expID][strings.ToUpper(strings.TrimSpace(kind))] = b
+	}
+	return out, rows.Err()
+}
+
+func isTallyFinishedStatus(st string) bool {
+	return st == "PUSHED" || st == "MANUAL_DONE"
+}
+
+func isTallyAttentionStatus(st string) bool {
+	return st == "UNKNOWN" || st == "INCIDENT"
+}
+
+func isTallyInProgressStatus(st string) bool {
+	switch st {
+	case "PUSHED", "MANUAL_DONE", "XML_EXPORTED", "PUSHING", "FAILED":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyTallySnapshot(
+	snap *canonicalSnapshot,
+	voucherLogs map[string]tallyLogBrief,
+	expenseLogs map[string]map[string]tallyLogBrief,
+) {
+	invLog := voucherLogs["INVOICE"]
+	boeLog := voucherLogs["BOE"]
+
+	summary := &models.WizardTallySummary{
+		InvoiceStatus:        invLog.Status,
+		InvoiceVoucherNumber: invLog.VoucherNumber,
+		BOEStatus:            boeLog.Status,
+		BOEVoucherNumber:     boeLog.VoucherNumber,
+	}
+
+	var voucherBlockedReasons []string
+	if isTallyAttentionStatus(invLog.Status) {
+		voucherBlockedReasons = append(voucherBlockedReasons, fmt.Sprintf("Invoice voucher is %s in Tally", invLog.Status))
+	}
+	if isTallyAttentionStatus(boeLog.Status) {
+		voucherBlockedReasons = append(voucherBlockedReasons, fmt.Sprintf("BOE voucher is %s in Tally", boeLog.Status))
+	}
+	snap.TallyVoucherBlocked = len(voucherBlockedReasons) > 0
+	snap.TallyVoucherReason = strings.Join(voucherBlockedReasons, "; ")
+	snap.TallyVoucherInProgress = isTallyInProgressStatus(invLog.Status) || isTallyInProgressStatus(boeLog.Status)
+
+	var expBlockedReasons []string
+	for _, exp := range snap.Expenses {
+		logs := expenseLogs[exp.ID]
+		requiredKinds := []string{"EXPENSE_BILL"}
+		if exp.IsPaidByClearingAgent {
+			requiredKinds = append(requiredKinds, "EXPENSE_CHA_REIMB")
+		}
+		for _, kind := range requiredKinds {
+			summary.TotalExpenseVouchers++
+			st := logs[kind].Status
+			if isTallyFinishedStatus(st) {
+				summary.CompletedExpenseVouchers++
+				snap.TallyExpenseInProgress = true
+			} else if st == "XML_EXPORTED" {
+				summary.ExportedExpenseVouchers++
+				snap.TallyExpenseInProgress = true
+			} else if isTallyAttentionStatus(st) {
+				summary.AttentionExpenseVouchers++
+				snap.TallyExpenseBlocked = true
+				expBlockedReasons = append(expBlockedReasons, fmt.Sprintf("%s (%s) is %s", exp.InvoiceNo, kind, st))
+			} else if isTallyInProgressStatus(st) {
+				snap.TallyExpenseInProgress = true
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	for sid, total := range paidTotals {
-		paidTotals[sid] = math.Round(total*100) / 100
-	}
-	return grouped, paidTotals, nil
+	snap.TallyExpenseReason = strings.Join(expBlockedReasons, "; ")
+	snap.Tally = summary
 }
 
 func (s *Service) loadShipmentBOE(sh models.Shipment) (*models.WizardBOERef, string, string, error) {
@@ -1559,6 +1642,8 @@ func reconcileActivities(
 			default:
 				isPinned = false
 			}
+		} else if derived == models.WizardStatusBlocked {
+			blockerReason = deriveActivityBlockerReason(def.Code, snap)
 		}
 
 		out = append(out, models.WizardActivityState{
@@ -1608,15 +1693,6 @@ func deriveActivityStatus(code string, sh models.Shipment, snap canonicalSnapsho
 			return models.WizardStatusInProgress
 		}
 		return models.WizardStatusPending
-
-	case models.WizardActivitySupplierPayment:
-		if snap.SupplierPaid <= 0 {
-			return models.WizardStatusPending
-		}
-		if sh.InvoiceValue <= 0 || snap.SupplierPaid+0.01 >= sh.InvoiceValue {
-			return models.WizardStatusCompleted
-		}
-		return models.WizardStatusInProgress
 
 	case models.WizardActivityBLAWBDetails:
 		if strings.TrimSpace(sh.BLAWBNumber) != "" && strings.TrimSpace(sh.BLAWBDate) != "" {
@@ -1715,6 +1791,33 @@ func deriveActivityStatus(code string, sh models.Shipment, snap canonicalSnapsho
 		}
 		return models.WizardStatusPending
 
+	case models.WizardActivityTallyShipmentVouchers:
+		if snap.TallyVoucherBlocked {
+			return models.WizardStatusBlocked
+		}
+		if snap.Tally != nil && isTallyFinishedStatus(snap.Tally.InvoiceStatus) && isTallyFinishedStatus(snap.Tally.BOEStatus) {
+			return models.WizardStatusCompleted
+		}
+		if snap.TallyVoucherInProgress {
+			return models.WizardStatusInProgress
+		}
+		return models.WizardStatusPending
+
+	case models.WizardActivityTallyExpenseVouchers:
+		if len(snap.Expenses) == 0 {
+			return models.WizardStatusPending
+		}
+		if snap.TallyExpenseBlocked {
+			return models.WizardStatusBlocked
+		}
+		if snap.Tally != nil && snap.Tally.TotalExpenseVouchers > 0 && snap.Tally.CompletedExpenseVouchers == snap.Tally.TotalExpenseVouchers {
+			return models.WizardStatusCompleted
+		}
+		if snap.TallyExpenseInProgress {
+			return models.WizardStatusInProgress
+		}
+		return models.WizardStatusPending
+
 	case models.WizardActivityShipmentFreeze:
 		if sh.IsFrozen {
 			return models.WizardStatusCompleted
@@ -1722,6 +1825,17 @@ func deriveActivityStatus(code string, sh models.Shipment, snap canonicalSnapsho
 		return models.WizardStatusPending
 	}
 	return models.WizardStatusPending
+}
+
+func deriveActivityBlockerReason(code string, snap canonicalSnapshot) string {
+	switch code {
+	case models.WizardActivityTallyShipmentVouchers:
+		return snap.TallyVoucherReason
+	case models.WizardActivityTallyExpenseVouchers:
+		return snap.TallyExpenseReason
+	default:
+		return ""
+	}
 }
 
 func buildMilestones(activities []models.WizardActivityState) []models.WizardMilestoneSummary {
@@ -1785,7 +1899,6 @@ func buildFreezeReadiness(sh models.Shipment, activities []models.WizardActivity
 		PendingItems:            make([]models.WizardActivityState, 0),
 		BlockedItems:            make([]models.WizardActivityState, 0),
 		ExcludedInformational:   make([]string, 0),
-		SupplierPaymentStatus:   models.WizardStatusPending,
 		MissingRequiredExpenses: make([]string, 0),
 		ExpenseCriteriaWarnings: make([]string, 0),
 	}
@@ -1793,9 +1906,6 @@ func buildFreezeReadiness(sh models.Shipment, activities []models.WizardActivity
 	for _, act := range activities {
 		if act.IsInformational {
 			rep.ExcludedInformational = append(rep.ExcludedInformational, act.ActivityCode)
-			if act.ActivityCode == models.WizardActivitySupplierPayment {
-				rep.SupplierPaymentStatus = act.Status
-			}
 			continue
 		}
 		if act.ActivityCode == models.WizardActivityShipmentFreeze {

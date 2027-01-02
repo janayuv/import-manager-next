@@ -426,7 +426,7 @@ export {
     WizardExpenseRef,
     WizardInvoiceRef,
     WizardMilestoneSummary,
-    WizardPaymentRef,
+    WizardTallySummary,
     WorkflowIncident,
     WorkflowRule,
     WorkflowRuleVersion

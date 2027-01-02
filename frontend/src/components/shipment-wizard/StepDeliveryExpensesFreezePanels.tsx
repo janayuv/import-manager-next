@@ -1420,7 +1420,7 @@ export interface StepFreezePanelProps {
 }
 
 /**
- * Milestone 7 panel: Readiness checklist (excluding SUPPLIER_PAYMENT) and Confirmation Warning AlertDialog
+ * Milestone 8 panel: Readiness checklist (operational, customs, expenses, Tally Prime) and Confirmation Warning AlertDialog
  * when pending or blocked clearance items remain before freezing.
  */
 export function StepFreezePanel({
@@ -1485,7 +1485,7 @@ export function StepFreezePanel({
                 Freeze Readiness Summary
               </CardTitle>
               <CardDescription>
-                Supplier payments ({readiness.supplierPaymentStatus}) are excluded from freeze checks.
+                Review operational, customs, expense, and Tally Prime readiness before locking the shipment ledger.
               </CardDescription>
             </div>
             {!state.shipment.isFrozen && canWrite && (
@@ -1614,7 +1614,7 @@ export function StepFreezePanel({
 
               {!hasUnresolved && (
                 <p className="text-muted-foreground">
-                  All operational, customs, and expense items are resolved. Ready to freeze without warnings.
+                  All operational, customs, expense, and Tally Prime items are resolved. Ready to freeze without warnings.
                 </p>
               )}
             </>
@@ -1636,7 +1636,7 @@ export function StepFreezePanel({
               <AlertDialogPrimitive.Description className="text-sm text-muted-foreground">
                 {missingRequiredExpenses.length > 0
                   ? `${state.shipment.id} (${shipmentProfile}) is missing required expenses: ${missingRequiredExpenses.join(', ')}.`
-                  : 'Freezing now locks all shipment, BOE, container, and expense records while the following items remain unresolved (supplier payments are excluded):'}
+                  : 'Freezing now locks all shipment, BOE, container, and expense records while the following items remain unresolved:'}
               </AlertDialogPrimitive.Description>
             </div>
 

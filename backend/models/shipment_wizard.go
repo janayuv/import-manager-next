@@ -1,6 +1,6 @@
 package models
 
-// Milestone key constants for the 7-stage Shipment Clearance & Closure Wizard.
+// Milestone key constants for the 8-stage Shipment Clearance & Closure Wizard.
 const (
 	WizardMilestoneReceivedInvoice   = "received_invoice"
 	WizardMilestoneBLAWB             = "bl_awb"
@@ -8,20 +8,22 @@ const (
 	WizardMilestoneBOEFinalCopy      = "boe_final_copy"
 	WizardMilestoneDeliveryWarehouse = "delivery_warehouse"
 	WizardMilestoneExpenses          = "expenses"
+	WizardMilestoneTallyPrime        = "tally_prime"
 	WizardMilestoneFreeze            = "freeze"
 )
 
-// Activity code constants for the 10 canonical clearance activities.
+// Activity code constants for the 11 canonical clearance activities.
 const (
 	WizardActivitySupplierInvoice         = "SUPPLIER_INVOICE"
 	WizardActivityCommercialInvoiceLines  = "COMMERCIAL_INVOICE_LINES"
-	WizardActivitySupplierPayment         = "SUPPLIER_PAYMENT"
 	WizardActivityBLAWBDetails            = "BL_AWB_DETAILS"
 	WizardActivityBOEFirstCopy            = "BOE_FIRST_COPY"
 	WizardActivityCustomsDutyPayment      = "CUSTOMS_DUTY_PAYMENT"
 	WizardActivityBOEFinalCopy            = "BOE_FINAL_COPY"
 	WizardActivityCargoRoutingAndDelivery = "CARGO_ROUTING_AND_DELIVERY"
 	WizardActivityExpensesEntry           = "EXPENSES_ENTRY"
+	WizardActivityTallyShipmentVouchers   = "TALLY_SHIPMENT_VOUCHERS"
+	WizardActivityTallyExpenseVouchers    = "TALLY_EXPENSE_VOUCHERS"
 	WizardActivityShipmentFreeze          = "SHIPMENT_FREEZE"
 )
 
@@ -96,7 +98,7 @@ type WizardActivityState struct {
 	Status          string `json:"status"`        // PENDING, IN_PROGRESS, COMPLETED, OPTIONAL, BLOCKED
 	DerivedStatus   string `json:"derivedStatus"` // Live canonical status before pinned override
 	IsStatusPinned  bool   `json:"isStatusPinned"`
-	IsInformational bool   `json:"isInformational"` // true for SUPPLIER_PAYMENT (excluded from Freeze Readiness)
+	IsInformational bool   `json:"isInformational"` // Reserved for non-blocking informational activities
 	BlockerReason   string `json:"blockerReason,omitempty"`
 	Notes           string `json:"notes,omitempty"`
 	CompletedAt     string `json:"completedAt,omitempty"`
@@ -117,25 +119,16 @@ type WizardInvoiceRef struct {
 	POID                 string  `json:"poId,omitempty"`
 }
 
-// WizardPaymentRef summarizes a read-only supplier payment allocation linked to the shipment or its invoices.
-type WizardPaymentRef struct {
-	AllocationID    string  `json:"allocationId"`
-	PaymentID       string  `json:"paymentId"`
-	VoucherNumber   string  `json:"voucherNumber"`
-	PaymentDate     string  `json:"paymentDate"`
-	PaymentType     string  `json:"paymentType"`
-	PaymentMode     string  `json:"paymentMode"`
-	Currency        string  `json:"currency"`
-	ReferenceNumber string  `json:"referenceNumber,omitempty"`
-	PaymentStatus   string  `json:"paymentStatus"` // DRAFT, PROCESSED, CANCELLED
-	POID            string  `json:"poId,omitempty"`
-	PONumber        string  `json:"poNumber,omitempty"`
-	InvoiceID       string  `json:"invoiceId,omitempty"`
-	ShipmentID      string  `json:"shipmentId,omitempty"`
-	GrossAmount     float64 `json:"grossAmount"`
-	AdvanceAdjusted float64 `json:"advanceAdjusted"`
-	Deductions      float64 `json:"deductions"`
-	NetPaidAmount   float64 `json:"netPaidAmount"`
+// WizardTallySummary summarizes Tally Prime voucher and expense push progress for a shipment.
+type WizardTallySummary struct {
+	InvoiceStatus            string `json:"invoiceStatus,omitempty"`
+	InvoiceVoucherNumber     string `json:"invoiceVoucherNumber,omitempty"`
+	BOEStatus                string `json:"boeStatus,omitempty"`
+	BOEVoucherNumber         string `json:"boeVoucherNumber,omitempty"`
+	TotalExpenseVouchers     int    `json:"totalExpenseVouchers"`
+	CompletedExpenseVouchers int    `json:"completedExpenseVouchers"`
+	ExportedExpenseVouchers  int    `json:"exportedExpenseVouchers"`
+	AttentionExpenseVouchers int    `json:"attentionExpenseVouchers"`
 }
 
 // WizardBOERef summarizes the 1:1 linked BOE detail record and latest BOE duty calculation.
@@ -187,8 +180,7 @@ type WizardExpenseRef struct {
 	Remarks               string  `json:"remarks,omitempty"`
 }
 
-// FreezeReadinessReport captures unresolved operational/customs/expense items prior to shipment freeze.
-// Informational-only activities (SUPPLIER_PAYMENT) are always excluded from warnings and blockers.
+// FreezeReadinessReport captures unresolved operational, customs, expense, and Tally items prior to shipment freeze.
 type FreezeReadinessReport struct {
 	ShipmentID              string                `json:"shipmentId"`
 	IsFrozen                bool                  `json:"isFrozen"`
@@ -201,7 +193,6 @@ type FreezeReadinessReport struct {
 	PendingItems            []WizardActivityState `json:"pendingItems"`
 	BlockedItems            []WizardActivityState `json:"blockedItems"`
 	ExcludedInformational   []string              `json:"excludedInformational"`
-	SupplierPaymentStatus   string                `json:"supplierPaymentStatus"`
 	MissingRequiredExpenses []string              `json:"missingRequiredExpenses"`
 	ExpenseCriteriaWarnings []string              `json:"expenseCriteriaWarnings"`
 }
@@ -219,15 +210,13 @@ type ShipmentWizardState struct {
 	Milestones              []WizardMilestoneSummary `json:"milestones"`
 	Activities              []WizardActivityState    `json:"activities"`
 	Invoices                []WizardInvoiceRef       `json:"invoices"`
-	Payments                []WizardPaymentRef       `json:"payments"`
-	SupplierPaymentPaid     float64                  `json:"supplierPaymentPaid"`
-	SupplierPaymentPending  float64                  `json:"supplierPaymentPending"`
 	BOE                     *WizardBOERef            `json:"boe,omitempty"`
 	BOEAttachments          []BOEAttachment          `json:"boeAttachments"`
 	Containers              []ShipmentContainer      `json:"containers"`
 	Expenses                []WizardExpenseRef        `json:"expenses"`
 	TotalExpensesPaise      int64                     `json:"totalExpensesPaise"`
 	ExpenseChecklist        *ShipmentExpenseChecklist `json:"expenseChecklist,omitempty"`
+	Tally                   *WizardTallySummary       `json:"tally,omitempty"`
 	FreezeReadiness         FreezeReadinessReport     `json:"freezeReadiness"`
 }
 

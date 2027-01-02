@@ -18,7 +18,6 @@ import (
 	"github.com/janayuv/import-manager-next/backend/services/expenses"
 	"github.com/janayuv/import-manager-next/backend/services/invoice_wizard"
 	"github.com/janayuv/import-manager-next/backend/services/item_master"
-	"github.com/janayuv/import-manager-next/backend/services/payment_po"
 	"github.com/janayuv/import-manager-next/backend/services/security"
 	"github.com/janayuv/import-manager-next/backend/services/shipment"
 	"github.com/janayuv/import-manager-next/backend/services/shipment_wizard"
@@ -37,9 +36,8 @@ type wizardTestEnv struct {
 	supSvc     *supplier.Service
 	itemSvc    *item_master.Service
 	invWizSvc  *invoice_wizard.Service
-	boeSvc     *boe.Service
-	expSvc     *expenses.Service
-	paymentSvc *payment_po.Service
+	boeSvc    *boe.Service
+	expSvc    *expenses.Service
 }
 
 func setupWizardEnv(t *testing.T) *wizardTestEnv {
@@ -75,9 +73,8 @@ func setupWizardEnv(t *testing.T) *wizardTestEnv {
 		supSvc:     supplier.NewService(db, secSvc, auditSvc),
 		itemSvc:    item_master.NewService(db, secSvc, auditSvc, attDir),
 		invWizSvc:  invoice_wizard.NewService(db, secSvc, auditSvc),
-		boeSvc:     boe.NewService(db, secSvc, auditSvc, attDir),
-		expSvc:     expenses.NewService(db, secSvc, auditSvc, attDir),
-		paymentSvc: payment_po.NewService(db, secSvc, auditSvc),
+		boeSvc:    boe.NewService(db, secSvc, auditSvc, attDir),
+		expSvc:    expenses.NewService(db, secSvc, auditSvc, attDir),
 	}
 }
 
@@ -141,7 +138,7 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 	}
 
 	// Finalize commercial invoice externally via invoice_wizard
-	invDetail, err := env.invWizSvc.SaveInvoice(models.SaveInvoiceRequest{
+	if _, err := env.invWizSvc.SaveInvoice(models.SaveInvoiceRequest{
 		ShipmentID:           sh.ID,
 		Finalize:             true,
 		LineTotalDecimals:    2,
@@ -149,8 +146,7 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 		Lines: []models.InvoiceLineInput{
 			{ItemID: item.ID, Quantity: 20, UnitPrice: 50.0, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18},
 		},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("save invoice: %v", err)
 	}
 
@@ -197,7 +193,7 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 		t.Fatalf("expected 0 workflow rows before GetWizardState, got %d (err=%v)", wfCountBefore, err)
 	}
 
-	// Call GetWizardState -> lazily provisions workflow + 10 activities and reconciles live
+	// Call GetWizardState -> lazily provisions workflow + 11 activities and reconciles live
 	state, err := env.wiz.GetWizardState(sh.ID)
 	if err != nil {
 		t.Fatalf("GetWizardState failed: %v", err)
@@ -205,13 +201,16 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 	if !strings.HasPrefix(state.WorkflowID, "SCW-") {
 		t.Fatalf("expected SCW-* WorkflowID, got %q", state.WorkflowID)
 	}
-	if len(state.Activities) != 10 {
-		t.Fatalf("expected 10 canonical activities, got %d", len(state.Activities))
+	if len(state.Activities) != 11 {
+		t.Fatalf("expected 11 canonical activities, got %d", len(state.Activities))
+	}
+	if len(state.Milestones) != 8 {
+		t.Fatalf("expected 8 canonical milestones, got %d", len(state.Milestones))
 	}
 
 	var actCount int
-	if err := env.db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE workflow_id = ? AND deleted_at IS NULL`, state.WorkflowID).Scan(&actCount); err != nil || actCount != 10 {
-		t.Fatalf("expected 10 persisted activity rows, got %d (err=%v)", actCount, err)
+	if err := env.db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE workflow_id = ? AND deleted_at IS NULL`, state.WorkflowID).Scan(&actCount); err != nil || actCount != 11 {
+		t.Fatalf("expected 11 persisted activity rows, got %d (err=%v)", actCount, err)
 	}
 
 	if got := findActivity(t, state, "SUPPLIER_INVOICE").Status; got != "COMPLETED" {
@@ -229,107 +228,16 @@ func TestGetWizardState_LazilyProvisionsAndReconcilesExternalEdits(t *testing.T)
 	if got := findActivity(t, state, "BOE_FIRST_COPY").Status; got != "PENDING" {
 		t.Fatalf("expected BOE_FIRST_COPY == PENDING, got %s", got)
 	}
-
-	supPay := findActivity(t, state, "SUPPLIER_PAYMENT")
-	if !supPay.IsInformational {
-		t.Fatalf("expected SUPPLIER_PAYMENT to have IsInformational=true")
+	if got := findActivity(t, state, "TALLY_SHIPMENT_VOUCHERS").Status; got != "PENDING" {
+		t.Fatalf("expected TALLY_SHIPMENT_VOUCHERS == PENDING, got %s", got)
 	}
-	if supPay.Status != "PENDING" {
-		t.Fatalf("expected unpaid SUPPLIER_PAYMENT == PENDING, got %s", supPay.Status)
+	if got := findActivity(t, state, "TALLY_EXPENSE_VOUCHERS").Status; got != "PENDING" {
+		t.Fatalf("expected TALLY_EXPENSE_VOUCHERS == PENDING, got %s", got)
 	}
-	for _, p := range state.FreezeReadiness.PendingItems {
-		if p.ActivityCode == "SUPPLIER_PAYMENT" {
-			t.Fatalf("SUPPLIER_PAYMENT must be excluded from FreezeReadiness.PendingItems")
+	for _, a := range state.Activities {
+		if a.ActivityCode == "SUPPLIER_PAYMENT" {
+			t.Fatalf("SUPPLIER_PAYMENT must not be present in canonical activities")
 		}
-	}
-	for _, b := range state.FreezeReadiness.BlockedItems {
-		if b.ActivityCode == "SUPPLIER_PAYMENT" {
-			t.Fatalf("SUPPLIER_PAYMENT must be excluded from FreezeReadiness.BlockedItems")
-		}
-	}
-
-	// DRAFT payment allocation must NOT flip SUPPLIER_PAYMENT out of PENDING
-	if _, err := env.db.Exec(`
-		INSERT INTO payments (id, voucher_number, payment_date, supplier_id, payment_type, payment_mode, currency, exchange_rate, total_amount, status)
-		VALUES ('PAY-DRAFT-01', 'PAY-DRAFT-V01', '2026-11-16', ?, 'SINGLE_INVOICE', 'TT', 'USD', 84.0, 500.0, 'DRAFT')`,
-		sup.ID,
-	); err != nil {
-		t.Fatalf("insert draft payment: %v", err)
-	}
-	if _, err := env.db.Exec(`
-		INSERT INTO payment_allocations (id, payment_id, invoice_id, shipment_id, gross_amount, advance_adjusted, deductions, net_paid_amount)
-		VALUES ('PA-DRAFT-01', 'PAY-DRAFT-01', ?, ?, 500.0, 0, 0, 500.0)`,
-		invDetail.Invoice.ID, sh.ID,
-	); err != nil {
-		t.Fatalf("insert draft payment allocation: %v", err)
-	}
-	stateDraftPay, err := env.wiz.GetWizardState(sh.ID)
-	if err != nil {
-		t.Fatalf("GetWizardState after draft payment: %v", err)
-	}
-	if got := findActivity(t, stateDraftPay, "SUPPLIER_PAYMENT").Status; got != "PENDING" {
-		t.Fatalf("expected SUPPLIER_PAYMENT == PENDING when only DRAFT payment exists, got %s", got)
-	}
-	// Cancel the draft payment so its balance reservation is released before creating the real $400 + $600 payments
-	if _, err := env.db.Exec(`UPDATE payments SET status = 'CANCELLED' WHERE id = 'PAY-DRAFT-01'`); err != nil {
-		t.Fatalf("cancel draft payment: %v", err)
-	}
-
-	// Partial supplier payment -> IN_PROGRESS
-	pay1, err := env.paymentSvc.CreatePayment(models.PaymentInput{
-		PaymentDate:     "2026-11-17",
-		SupplierID:      sup.ID,
-		PaymentType:     "SINGLE_INVOICE",
-		PaymentMode:     "TT",
-		Currency:        "USD",
-		ExchangeRate:    84.0,
-		TotalAmount:     400.0,
-		ReferenceNumber: "UTR-PART-01",
-		Allocations: []models.PaymentAllocationInput{
-			{InvoiceID: invDetail.Invoice.ID, ShipmentID: sh.ID, GrossAmount: 400.0},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create partial payment: %v", err)
-	}
-	// Disambiguate second-resolution voucher_number before creating second payment in the same second
-	if _, err := env.db.Exec(`UPDATE payments SET voucher_number = 'PAY-PART-001' WHERE id = ?`, pay1.ID); err != nil {
-		t.Fatalf("disambiguate pay1 voucher_number: %v", err)
-	}
-	statePart, err := env.wiz.GetWizardState(sh.ID)
-	if err != nil {
-		t.Fatalf("GetWizardState after partial payment: %v", err)
-	}
-	if got := findActivity(t, statePart, "SUPPLIER_PAYMENT").Status; got != "IN_PROGRESS" {
-		t.Fatalf("expected partial SUPPLIER_PAYMENT == IN_PROGRESS, got %s", got)
-	}
-
-	// Remaining supplier payment -> COMPLETED
-	_, err = env.paymentSvc.CreatePayment(models.PaymentInput{
-		PaymentDate:     "2026-11-18",
-		SupplierID:      sup.ID,
-		PaymentType:     "SINGLE_INVOICE",
-		PaymentMode:     "TT",
-		Currency:        "USD",
-		ExchangeRate:    84.0,
-		TotalAmount:     600.0,
-		ReferenceNumber: "UTR-FINAL-02",
-		Allocations: []models.PaymentAllocationInput{
-			{InvoiceID: invDetail.Invoice.ID, GrossAmount: 600.0},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create final payment: %v", err)
-	}
-	statePaid, err := env.wiz.GetWizardState(sh.ID)
-	if err != nil {
-		t.Fatalf("GetWizardState after full payment: %v", err)
-	}
-	if got := findActivity(t, statePaid, "SUPPLIER_PAYMENT").Status; got != "COMPLETED" {
-		t.Fatalf("expected fully paid SUPPLIER_PAYMENT == COMPLETED, got %s", got)
-	}
-	if statePaid.SupplierPaymentPaid != 1000.0 || statePaid.SupplierPaymentPending != 0.0 {
-		t.Fatalf("unexpected supplier payment summary: count=%d paid=%.2f pending=%.2f", len(statePaid.Payments), statePaid.SupplierPaymentPaid, statePaid.SupplierPaymentPending)
 	}
 }
 
@@ -496,8 +404,8 @@ func TestSetActivityStatus_PinnedOptionalAndBlockedSurvivesRestart(t *testing.T)
 	if err != nil {
 		t.Fatalf("GetWizardState retiring legacy activities: %v", err)
 	}
-	if len(afterRetire.Activities) != 10 {
-		t.Fatalf("expected 10 activities after retiring legacy rows, got %d", len(afterRetire.Activities))
+	if len(afterRetire.Activities) != 11 {
+		t.Fatalf("expected 11 activities after retiring legacy rows, got %d", len(afterRetire.Activities))
 	}
 	var activeRetiredCount int
 	if err := env.db.QueryRow(`
@@ -761,12 +669,14 @@ func TestListWizardShipments_FiltersAndSetDB(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert boeReady calc: %v", err)
 	}
-	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
-		ShipmentID:   shReady.ID,
-		ActivityCode: "EXPENSES_ENTRY",
-		Status:       "OPTIONAL",
-	}); err != nil {
-		t.Fatalf("mark shReady expenses optional: %v", err)
+	for _, code := range []string{"EXPENSES_ENTRY", "TALLY_SHIPMENT_VOUCHERS", "TALLY_EXPENSE_VOUCHERS"} {
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:   shReady.ID,
+			ActivityCode: code,
+			Status:       "OPTIONAL",
+		}); err != nil {
+			t.Fatalf("mark shReady %s optional: %v", code, err)
+		}
 	}
 
 	// 4. Frozen shipment
@@ -874,14 +784,6 @@ func TestRBACAndValidationErrors(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("expected error when pinning SHIPMENT_FREEZE to %s via SetActivityStatus", st)
 		}
-		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
-			ShipmentID:    sh.ID,
-			ActivityCode:  "SUPPLIER_PAYMENT",
-			Status:        st,
-			BlockerReason: "Attempt supplier payment pin",
-		}); err == nil {
-			t.Fatalf("expected error when pinning informational SUPPLIER_PAYMENT to %s", st)
-		}
 	}
 	for _, st := range []string{"PENDING", "IN_PROGRESS", "BOGUS"} {
 		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
@@ -891,14 +793,6 @@ func TestRBACAndValidationErrors(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("expected error when passing non-pinnable status %s without Unpin=true", st)
 		}
-	}
-	// Unpin=true remains allowed to clean up any previously pinned SHIPMENT_FREEZE or SUPPLIER_PAYMENT row
-	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
-		ShipmentID:   sh.ID,
-		ActivityCode: "SUPPLIER_PAYMENT",
-		Unpin:        true,
-	}); err != nil {
-		t.Fatalf("expected Unpin=true on SUPPLIER_PAYMENT to succeed, got %v", err)
 	}
 
 	// Switch role to viewer -> reads pass, writes fail with PermDataWrite error
@@ -1071,8 +965,8 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	if state1.Shipment.ID != "SHP-001" {
 		t.Fatalf("expected first shipment ID SHP-001, got %q", state1.Shipment.ID)
 	}
-	if !strings.HasPrefix(state1.WorkflowID, "SCW-") || len(state1.Activities) != 10 {
-		t.Fatalf("expected workflow + 10 activities created, got wf=%q acts=%d", state1.WorkflowID, len(state1.Activities))
+	if !strings.HasPrefix(state1.WorkflowID, "SCW-") || len(state1.Activities) != 11 {
+		t.Fatalf("expected workflow + 11 activities created, got wf=%q acts=%d", state1.WorkflowID, len(state1.Activities))
 	}
 	if state1.Shipment.Status != "docs-rcvd" {
 		t.Fatalf("expected initial status docs-rcvd, got %q", state1.Shipment.Status)
@@ -1242,24 +1136,13 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("expected CARGO_ROUTING_AND_DELIVERY == COMPLETED, got %s", got)
 	}
 
-	// 6. GetFreezeReadiness excludes SUPPLIER_PAYMENT even when unpaid, lists unresolved operational/expense items
+	// 6. GetFreezeReadiness lists unresolved operational/expense/tally items
 	readiness, err := env.wiz.GetFreezeReadiness(state1.Shipment.ID)
 	if err != nil {
 		t.Fatalf("GetFreezeReadiness failed: %v", err)
 	}
-	if readiness.SupplierPaymentStatus != "PENDING" {
-		t.Fatalf("expected unpaid SupplierPaymentStatus == PENDING, got %q", readiness.SupplierPaymentStatus)
-	}
-	if len(readiness.ExcludedInformational) != 1 || readiness.ExcludedInformational[0] != "SUPPLIER_PAYMENT" {
-		t.Fatalf("expected SUPPLIER_PAYMENT in ExcludedInformational, got %+v", readiness.ExcludedInformational)
-	}
 	if readiness.CanFreezeWithoutWarning || !readiness.RequiresOverride || readiness.PendingCount == 0 {
-		t.Fatalf("expected unresolved items (BL_AWB, COMMERCIAL_INVOICE_LINES, BOE_FINAL_COPY calc, EXPENSES_ENTRY) in readiness, got %+v", readiness)
-	}
-	for _, p := range readiness.PendingItems {
-		if p.ActivityCode == "SUPPLIER_PAYMENT" {
-			t.Fatalf("SUPPLIER_PAYMENT must NEVER appear in PendingItems")
-		}
+		t.Fatalf("expected unresolved items (BL_AWB, COMMERCIAL_INVOICE_LINES, BOE_FINAL_COPY calc, EXPENSES_ENTRY, TALLY_*) in readiness, got %+v", readiness)
 	}
 
 	// FreezeShipment without ConfirmIncompleteFreeze fails when unresolved items exist
@@ -1472,12 +1355,14 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveStepDeliveryOrWarehouse DIRECT_DELIVER other: %v", err)
 	}
-	if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
-		ShipmentID:   stateOther.Shipment.ID,
-		ActivityCode: "EXPENSES_ENTRY",
-		Status:       "OPTIONAL",
-	}); err != nil {
-		t.Fatalf("mark expenses optional other: %v", err)
+	for _, code := range []string{"EXPENSES_ENTRY", "TALLY_SHIPMENT_VOUCHERS", "TALLY_EXPENSE_VOUCHERS"} {
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:   stateOther.Shipment.ID,
+			ActivityCode: code,
+			Status:       "OPTIONAL",
+		}); err != nil {
+			t.Fatalf("mark %s optional other: %v", code, err)
+		}
 	}
 
 	readyOther, err := env.wiz.GetFreezeReadiness(stateOther.Shipment.ID)
@@ -1485,7 +1370,7 @@ func TestEndToEndNonSequentialWizardAndFreezeWarning(t *testing.T) {
 		t.Fatalf("GetFreezeReadiness other: %v", err)
 	}
 	if !readyOther.CanFreezeWithoutWarning || readyOther.RequiresOverride {
-		t.Fatalf("expected CanFreezeWithoutWarning=true even with unpaid SUPPLIER_PAYMENT, got %+v", readyOther)
+		t.Fatalf("expected CanFreezeWithoutWarning=true, got %+v", readyOther)
 	}
 	cleanFrozen, err := env.wiz.FreezeShipment(models.FreezeWizardRequest{
 		ShipmentID:              stateOther.Shipment.ID,
@@ -1923,6 +1808,15 @@ func TestFreezeReadiness_MissingRequiredExpensesAndDDPExemption(t *testing.T) {
 
 	// 2. DDP shipment freezes without warning (RequiresOverride == false for expenses)
 	shDDP := createCompleteShipment("INV-COND-DDP", "DDP", "Sea", "LCL", "BE-COND-2")
+	for _, code := range []string{"TALLY_SHIPMENT_VOUCHERS", "TALLY_EXPENSE_VOUCHERS"} {
+		if _, err := env.wiz.SetActivityStatus(models.SetWizardActivityStatusRequest{
+			ShipmentID:   shDDP.ID,
+			ActivityCode: code,
+			Status:       "OPTIONAL",
+		}); err != nil {
+			t.Fatalf("mark shDDP %s optional: %v", code, err)
+		}
+	}
 	readyDDP, err := env.wiz.GetFreezeReadiness(shDDP.ID)
 	if err != nil {
 		t.Fatalf("GetFreezeReadiness DDP: %v", err)
@@ -2116,5 +2010,193 @@ func TestDeliveryBOEGateUpdateAndReset(t *testing.T) {
 		ActionType: "RESET_DELIVERY",
 	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "frozen") {
 		t.Fatalf("expected frozen error on RESET_DELIVERY, got %v", err)
+	}
+}
+
+func TestTallyPrimeActivities_ReconciliationAndRetirement(t *testing.T) {
+	env := setupWizardEnv(t)
+	sup, _ := createBaseSupplierAndItem(t, env)
+
+	sh, err := env.shipRepo.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-TALLY-01",
+		InvoiceDate:     "2026-12-01",
+		GoodsCategory:   "Machinery",
+		InvoiceValue:    1500.0,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+		Status:          "delivered",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	// Simulate legacy workflow with SUPPLIER_PAYMENT row to verify automatic retirement
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_clearance_workflows (id, shipment_id, current_step_key, overall_status)
+		VALUES ('SCW-LEGACY', ?, 'received_invoice', 'IN_PROGRESS')`, sh.ID); err != nil {
+		t.Fatalf("insert legacy workflow: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO shipment_clearance_activities (id, workflow_id, shipment_id, milestone_key, activity_code, status, is_status_pinned)
+		VALUES ('SCA-LEGACY-PAY', 'SCW-LEGACY', ?, 'received_invoice', 'SUPPLIER_PAYMENT', 'PENDING', 0)`, sh.ID); err != nil {
+		t.Fatalf("insert legacy SUPPLIER_PAYMENT activity: %v", err)
+	}
+
+	st, err := env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState: %v", err)
+	}
+	var activeSupPay int
+	if err := env.db.QueryRow(`SELECT COUNT(*) FROM shipment_clearance_activities WHERE shipment_id = ? AND activity_code = 'SUPPLIER_PAYMENT' AND deleted_at IS NULL`, sh.ID).Scan(&activeSupPay); err != nil || activeSupPay != 0 {
+		t.Fatalf("expected SUPPLIER_PAYMENT to be soft-deleted, got count=%d err=%v", activeSupPay, err)
+	}
+	if findActivity(t, st, "TALLY_SHIPMENT_VOUCHERS").Status != "PENDING" {
+		t.Fatalf("expected initial TALLY_SHIPMENT_VOUCHERS == PENDING")
+	}
+	if findActivity(t, st, "TALLY_EXPENSE_VOUCHERS").Status != "PENDING" {
+		t.Fatalf("expected initial TALLY_EXPENSE_VOUCHERS == PENDING")
+	}
+
+	// 1. Shipment voucher XML_EXPORTED -> IN_PROGRESS
+	if _, err := env.db.Exec(`
+		INSERT INTO tally_voucher_logs (id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr, primary_ref_no, narration, remote_id, status, request_xml, pushed_by, pushed_at)
+		VALUES ('TVL-1', ?, 'INVOICE', 'Purchase', '2026-12-02', 120000, 'INV-TALLY-01', 'test', 'REM-1', 'XML_EXPORTED', '<xml/>', 'admin', '2026-12-02 10:00:00')`, sh.ID); err != nil {
+		t.Fatalf("insert xml log: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState xml: %v", err)
+	}
+	if got := findActivity(t, st, "TALLY_SHIPMENT_VOUCHERS").Status; got != "IN_PROGRESS" {
+		t.Fatalf("expected TALLY_SHIPMENT_VOUCHERS == IN_PROGRESS after XML_EXPORTED, got %s", got)
+	}
+
+	// 2. Invoice PUSHED, BOE INCIDENT -> BLOCKED with auto blocker reason
+	if _, err := env.db.Exec(`
+		INSERT INTO tally_voucher_logs (id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr, primary_ref_no, narration, remote_id, status, tally_voucher_number, request_xml, pushed_by, pushed_at)
+		VALUES
+		('TVL-2', ?, 'INVOICE', 'Purchase', '2026-12-02', 120000, 'INV-TALLY-01', 'test', 'REM-2', 'PUSHED', '104', '<xml/>', 'admin', '2026-12-02 10:05:00'),
+		('TVL-3', ?, 'BOE', 'Import Purchases', '2026-12-02', 25000, 'BE-100', 'test', 'REM-3', 'INCIDENT', '', '<xml/>', 'admin', '2026-12-02 10:06:00')`, sh.ID, sh.ID); err != nil {
+		t.Fatalf("insert pushed+incident logs: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState incident: %v", err)
+	}
+	vchAct := findActivity(t, st, "TALLY_SHIPMENT_VOUCHERS")
+	if vchAct.Status != "BLOCKED" || !strings.Contains(vchAct.BlockerReason, "INCIDENT") {
+		t.Fatalf("expected BLOCKED with INCIDENT reason, got %+v", vchAct)
+	}
+
+	// 3. Reset BOE incident and mark MANUAL_DONE -> COMPLETED
+	if _, err := env.db.Exec(`UPDATE tally_voucher_logs SET status = 'RESET' WHERE id = 'TVL-3'`); err != nil {
+		t.Fatalf("reset boe log: %v", err)
+	}
+	if _, err := env.db.Exec(`
+		INSERT INTO tally_voucher_logs (id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr, primary_ref_no, narration, remote_id, status, tally_voucher_number, request_xml, pushed_by, pushed_at)
+		VALUES ('TVL-4', ?, 'BOE', 'Import Purchases', '2026-12-02', 25000, 'BE-100', 'test', 'REM-4', 'MANUAL_DONE', '208', '<xml/>', 'admin', '2026-12-02 10:10:00')`, sh.ID); err != nil {
+		t.Fatalf("insert manual done boe log: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState completed vouchers: %v", err)
+	}
+	if got := findActivity(t, st, "TALLY_SHIPMENT_VOUCHERS").Status; got != "COMPLETED" {
+		t.Fatalf("expected TALLY_SHIPMENT_VOUCHERS == COMPLETED, got %s", got)
+	}
+	if st.Tally == nil || st.Tally.InvoiceVoucherNumber != "104" || st.Tally.BOEVoucherNumber != "208" {
+		t.Fatalf("unexpected Tally voucher summary: %+v", st.Tally)
+	}
+
+	// 4. Expense vouchers: create direct expense + CHA-paid expense
+	sp, err := env.expSvc.CreateServiceProvider(models.ServiceProviderInput{Name: "Port Logistics"})
+	if err != nil {
+		t.Fatalf("create sp: %v", err)
+	}
+	cha, err := env.expSvc.CreateServiceProvider(models.ServiceProviderInput{Name: "Apex CHA"})
+	if err != nil {
+		t.Fatalf("create cha: %v", err)
+	}
+	et, err := env.expSvc.CreateExpenseType(models.ExpenseTypeInput{Name: "Port Handling", IsActive: true})
+	if err != nil {
+		t.Fatalf("create et: %v", err)
+	}
+	exp1, err := env.expSvc.CreateExpenseInvoice(models.ExpenseInvoiceRequest{
+		ShipmentID:        sh.ID,
+		ServiceProviderID: sp.ID,
+		InvoiceNo:         "EXP-T-01",
+		InvoiceDate:       "2026-12-03",
+		Currency:          "INR",
+		Lines:             []models.ExpenseLineInput{{ExpenseTypeID: et.ID, AmountPaise: 100000}},
+	})
+	if err != nil {
+		t.Fatalf("create exp1: %v", err)
+	}
+	// Push exp1 -> COMPLETED
+	if _, err := env.db.Exec(`
+		INSERT INTO tally_expense_logs (id, expense_invoice_id, shipment_id, entry_kind, voucher_type, voucher_date, total_amount_inr, primary_ref_no, vendor_ref_no, narration, remote_id, status, tally_voucher_number, request_xml, pushed_by, pushed_at)
+		VALUES ('TEL-1', ?, ?, 'EXPENSE_BILL', 'Expenses Journal', '2026-12-03', 1000, 'EXP-T-01', 'EXP-T-01', 'test', 'EREM-1', 'PUSHED', 'E-01', '<xml/>', 'admin', '2026-12-03 10:00:00')`, exp1.ID, sh.ID); err != nil {
+		t.Fatalf("insert exp1 log: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState exp1 pushed: %v", err)
+	}
+	if got := findActivity(t, st, "TALLY_EXPENSE_VOUCHERS").Status; got != "COMPLETED" {
+		t.Fatalf("expected TALLY_EXPENSE_VOUCHERS == COMPLETED for single pushed bill, got %s", got)
+	}
+
+	// Add CHA-paid expense -> drops back to IN_PROGRESS until both BILL & CHA_REIMB are done
+	exp2, err := env.expSvc.CreateExpenseInvoice(models.ExpenseInvoiceRequest{
+		ShipmentID:              sh.ID,
+		ServiceProviderID:       sp.ID,
+		InvoiceNo:               "EXP-T-02",
+		InvoiceDate:             "2026-12-04",
+		Currency:                "INR",
+		IsPaidByClearingAgent:   true,
+		ClearingAgentID:         cha.ID,
+		CHAReimburseInvoiceNo:   "CHA-R-02",
+		CHAReimburseInvoiceDate: "2026-12-04",
+		Lines:                   []models.ExpenseLineInput{{ExpenseTypeID: et.ID, AmountPaise: 200000}},
+	})
+	if err != nil {
+		t.Fatalf("create exp2: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState exp2 added: %v", err)
+	}
+	if got := findActivity(t, st, "TALLY_EXPENSE_VOUCHERS").Status; got != "IN_PROGRESS" {
+		t.Fatalf("expected TALLY_EXPENSE_VOUCHERS == IN_PROGRESS when exp2 unpushed, got %s", got)
+	}
+
+	// Push exp2 bill + CHA reimb MANUAL_DONE -> COMPLETED
+	if _, err := env.db.Exec(`
+		INSERT INTO tally_expense_logs (id, expense_invoice_id, shipment_id, clearing_agent_id, entry_kind, voucher_type, voucher_date, total_amount_inr, primary_ref_no, vendor_ref_no, cha_ref_no, narration, remote_id, status, tally_voucher_number, request_xml, pushed_by, pushed_at)
+		VALUES
+		('TEL-2', ?, ?, ?, 'EXPENSE_BILL', 'Expenses Journal', '2026-12-04', 2000, 'EXP-T-02', 'EXP-T-02', 'CHA-R-02', 'test', 'EREM-2', 'PUSHED', 'E-02', '<xml/>', 'admin', '2026-12-04 10:00:00'),
+		('TEL-3', ?, ?, ?, 'EXPENSE_CHA_REIMB', 'Expenses Journal', '2026-12-04', 2000, 'CHA-R-02', 'EXP-T-02', 'CHA-R-02', 'test', 'EREM-3', 'MANUAL_DONE', 'E-03', '<xml/>', 'admin', '2026-12-04 10:05:00')`,
+		exp2.ID, sh.ID, cha.ID, exp2.ID, sh.ID, cha.ID); err != nil {
+		t.Fatalf("insert exp2 logs: %v", err)
+	}
+	st, err = env.wiz.GetWizardState(sh.ID)
+	if err != nil {
+		t.Fatalf("GetWizardState exp2 completed: %v", err)
+	}
+	if got := findActivity(t, st, "TALLY_EXPENSE_VOUCHERS").Status; got != "COMPLETED" {
+		t.Fatalf("expected TALLY_EXPENSE_VOUCHERS == COMPLETED, got %s", got)
+	}
+	if st.Tally == nil || st.Tally.TotalExpenseVouchers != 3 || st.Tally.CompletedExpenseVouchers != 3 {
+		t.Fatalf("expected 3/3 completed expense vouchers, got %+v", st.Tally)
+	}
+
+	// Verify ListWizardShipments reflects 8 milestones
+	summaries, err := env.wiz.ListWizardShipments(models.ShipmentWizardListFilter{Search: sh.ID})
+	if err != nil || len(summaries) != 1 {
+		t.Fatalf("ListWizardShipments: len=%d err=%v", len(summaries), err)
+	}
+	if summaries[0].TotalMilestones != 8 {
+		t.Fatalf("expected TotalMilestones == 8, got %d", summaries[0].TotalMilestones)
 	}
 }

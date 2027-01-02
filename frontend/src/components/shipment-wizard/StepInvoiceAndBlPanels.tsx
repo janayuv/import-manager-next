@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import {
   ExternalLink,
   FileText,
-  Info,
   Package,
   Plus,
   Save,
@@ -113,8 +112,7 @@ export interface StepReceivedInvoicePanelProps {
 }
 
 /**
- * Milestone 1 panel: Supplier Invoice Header create/update, Commercial Invoice lines summary,
- * and informational-only Supplier Payment reference (excluded from Freeze checks).
+ * Milestone 1 panel: Supplier Invoice Header create/update and Commercial Invoice lines summary.
  */
 export function StepReceivedInvoicePanel({
   state,
@@ -455,114 +453,56 @@ export function StepReceivedInvoicePanel({
       </Card>
 
       {state && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="flex items-center gap-1.5 text-sm">
-                    <FileText className="h-4 w-4 text-primary" />
-                    Commercial Invoice Lines
-                  </CardTitle>
-                  <CardDescription>
-                    {state.invoices.length} linked ({finalizedCount} finalized)
-                  </CardDescription>
-                </div>
-                <Badge variant={finalizedCount > 0 ? 'success' : 'outline'}>
-                  {finalizedCount > 0 ? 'Finalized' : state.invoices.length > 0 ? 'Draft' : 'Pending'}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2.5 text-xs">
-              {state.invoices.length === 0 ? (
-                <p className="text-muted-foreground">
-                  No commercial invoice line sheets linked yet. Add SKU quantities &amp; HSN rates in Invoice Wizard.
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {state.invoices.map((inv) => (
-                    <li
-                      key={inv.id}
-                      className="flex items-center justify-between rounded border border-border px-2.5 py-1.5"
-                    >
-                      <div>
-                        <span className="font-mono font-semibold">{inv.id}</span>
-                        <span className="ml-1.5 text-muted-foreground">
-                          ({inv.lineCount} lines • {formatCurrencyValue(state.shipment.invoiceCurrency, inv.computedTotal)})
-                        </span>
-                      </div>
-                      <Badge variant={inv.status.toLowerCase() === 'finalized' ? 'success' : 'secondary'}>
-                        {inv.status}
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <Button size="sm" variant="outline" asChild className="w-full">
-                <Link to={`/invoice-wizard?shipmentId=${encodeURIComponent(state.shipment.id)}`}>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Commercial Invoice Wizard</span>
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
                 <CardTitle className="flex items-center gap-1.5 text-sm">
-                  <Info className="h-4 w-4 text-muted-foreground" />
-                  Supplier Payment (Informational)
+                  <FileText className="h-4 w-4 text-primary" />
+                  Commercial Invoice Lines
                 </CardTitle>
-                <Badge variant="outline" className="text-[10px]">
-                  Not required for Freeze
-                </Badge>
+                <CardDescription>
+                  {state.invoices.length} linked ({finalizedCount} finalized)
+                </CardDescription>
               </div>
-              <CardDescription>
-                Read-only allocation reference from Payments &amp; Annexures. Excluded from Step 7 Freeze warnings.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              <div className="grid grid-cols-2 gap-2 rounded border border-border bg-muted/25 p-2.5">
-                <div>
-                  <span className="block text-muted-foreground">Paid</span>
-                  <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                    {formatCurrencyValue(state.shipment.invoiceCurrency, state.supplierPaymentPaid)}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-muted-foreground">Pending</span>
-                  <span className="font-mono font-semibold">
-                    {formatCurrencyValue(state.shipment.invoiceCurrency, state.supplierPaymentPending)}
-                  </span>
-                </div>
-              </div>
-              {state.payments.length > 0 && (
-                <ul className="space-y-1">
-                  {state.payments.map((p) => (
-                    <li
-                      key={p.allocationId}
-                      className="flex items-center justify-between rounded border border-border px-2.5 py-1"
-                    >
-                      <span className="font-mono">
-                        {p.voucherNumber} ({p.paymentDate})
+              <Badge variant={finalizedCount > 0 ? 'success' : 'outline'}>
+                {finalizedCount > 0 ? 'Finalized' : state.invoices.length > 0 ? 'Draft' : 'Pending'}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {state.invoices.length === 0 ? (
+              <p className="text-muted-foreground">
+                No commercial invoice line sheets linked yet. Add SKU quantities &amp; HSN rates in Invoice Wizard.
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {state.invoices.map((inv) => (
+                  <li
+                    key={inv.id}
+                    className="flex items-center justify-between rounded border border-border px-2.5 py-1.5"
+                  >
+                    <div>
+                      <span className="font-mono font-semibold">{inv.id}</span>
+                      <span className="ml-1.5 text-muted-foreground">
+                        ({inv.lineCount} lines • {formatCurrencyValue(state.shipment.invoiceCurrency, inv.computedTotal)})
                       </span>
-                      <span className="font-mono font-medium">
-                        {formatCurrencyValue(p.currency, p.netPaidAmount)} • {p.paymentStatus}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <Button size="sm" variant="outline" asChild className="w-full">
-                <Link to="/payments">
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>View Payments &amp; Annexures</span>
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
+                    </div>
+                    <Badge variant={inv.status.toLowerCase() === 'finalized' ? 'success' : 'secondary'}>
+                      {inv.status}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Button size="sm" variant="outline" asChild className="w-full sm:w-auto">
+              <Link to={`/invoice-wizard?shipmentId=${encodeURIComponent(state.shipment.id)}`}>
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Open Commercial Invoice Wizard</span>
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
       )}
 
       <AIInvoiceExtractDialog

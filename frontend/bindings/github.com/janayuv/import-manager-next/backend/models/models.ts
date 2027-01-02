@@ -9997,8 +9997,7 @@ export class ForexGainLossReport {
 }
 
 /**
- * FreezeReadinessReport captures unresolved operational/customs/expense items prior to shipment freeze.
- * Informational-only activities (SUPPLIER_PAYMENT) are always excluded from warnings and blockers.
+ * FreezeReadinessReport captures unresolved operational, customs, expense, and Tally items prior to shipment freeze.
  */
 export class FreezeReadinessReport {
     "shipmentId": string;
@@ -10012,7 +10011,6 @@ export class FreezeReadinessReport {
     "pendingItems": WizardActivityState[];
     "blockedItems": WizardActivityState[];
     "excludedInformational": string[];
-    "supplierPaymentStatus": string;
     "missingRequiredExpenses": string[];
     "expenseCriteriaWarnings": string[];
 
@@ -10051,9 +10049,6 @@ export class FreezeReadinessReport {
         if (!("excludedInformational" in $$source)) {
             this["excludedInformational"] = [];
         }
-        if (!("supplierPaymentStatus" in $$source)) {
-            this["supplierPaymentStatus"] = "";
-        }
         if (!("missingRequiredExpenses" in $$source)) {
             this["missingRequiredExpenses"] = [];
         }
@@ -10071,8 +10066,8 @@ export class FreezeReadinessReport {
         const $$createField8_0 = $$createType159;
         const $$createField9_0 = $$createType159;
         const $$createField10_0 = $$createType5;
+        const $$createField11_0 = $$createType5;
         const $$createField12_0 = $$createType5;
-        const $$createField13_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("pendingItems" in $$parsedSource) {
             $$parsedSource["pendingItems"] = $$createField8_0($$parsedSource["pendingItems"]);
@@ -10084,10 +10079,10 @@ export class FreezeReadinessReport {
             $$parsedSource["excludedInformational"] = $$createField10_0($$parsedSource["excludedInformational"]);
         }
         if ("missingRequiredExpenses" in $$parsedSource) {
-            $$parsedSource["missingRequiredExpenses"] = $$createField12_0($$parsedSource["missingRequiredExpenses"]);
+            $$parsedSource["missingRequiredExpenses"] = $$createField11_0($$parsedSource["missingRequiredExpenses"]);
         }
         if ("expenseCriteriaWarnings" in $$parsedSource) {
-            $$parsedSource["expenseCriteriaWarnings"] = $$createField13_0($$parsedSource["expenseCriteriaWarnings"]);
+            $$parsedSource["expenseCriteriaWarnings"] = $$createField12_0($$parsedSource["expenseCriteriaWarnings"]);
         }
         return new FreezeReadinessReport($$parsedSource as Partial<FreezeReadinessReport>);
     }
@@ -21407,15 +21402,13 @@ export class ShipmentWizardState {
     "milestones": WizardMilestoneSummary[];
     "activities": WizardActivityState[];
     "invoices": WizardInvoiceRef[];
-    "payments": WizardPaymentRef[];
-    "supplierPaymentPaid": number;
-    "supplierPaymentPending": number;
     "boe"?: WizardBOERef | null;
     "boeAttachments": BOEAttachment[];
     "containers": ShipmentContainer[];
     "expenses": WizardExpenseRef[];
     "totalExpensesPaise": number;
     "expenseChecklist"?: ShipmentExpenseChecklist | null;
+    "tally"?: WizardTallySummary | null;
     "freezeReadiness": FreezeReadinessReport;
 
     /** Creates a new ShipmentWizardState instance. */
@@ -21450,15 +21443,6 @@ export class ShipmentWizardState {
         if (!("invoices" in $$source)) {
             this["invoices"] = [];
         }
-        if (!("payments" in $$source)) {
-            this["payments"] = [];
-        }
-        if (!("supplierPaymentPaid" in $$source)) {
-            this["supplierPaymentPaid"] = 0;
-        }
-        if (!("supplierPaymentPending" in $$source)) {
-            this["supplierPaymentPending"] = 0;
-        }
         if (!("boeAttachments" in $$source)) {
             this["boeAttachments"] = [];
         }
@@ -21487,12 +21471,12 @@ export class ShipmentWizardState {
         const $$createField9_0 = $$createType159;
         const $$createField10_0 = $$createType292;
         const $$createField11_0 = $$createType294;
+        const $$createField12_0 = $$createType51;
+        const $$createField13_0 = $$createType285;
         const $$createField14_0 = $$createType296;
-        const $$createField15_0 = $$createType51;
-        const $$createField16_0 = $$createType285;
-        const $$createField17_0 = $$createType298;
-        const $$createField19_0 = $$createType300;
-        const $$createField20_0 = $$createType301;
+        const $$createField16_0 = $$createType298;
+        const $$createField17_0 = $$createType300;
+        const $$createField18_0 = $$createType301;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("shipment" in $$parsedSource) {
             $$parsedSource["shipment"] = $$createField1_0($$parsedSource["shipment"]);
@@ -21506,26 +21490,26 @@ export class ShipmentWizardState {
         if ("invoices" in $$parsedSource) {
             $$parsedSource["invoices"] = $$createField10_0($$parsedSource["invoices"]);
         }
-        if ("payments" in $$parsedSource) {
-            $$parsedSource["payments"] = $$createField11_0($$parsedSource["payments"]);
-        }
         if ("boe" in $$parsedSource) {
-            $$parsedSource["boe"] = $$createField14_0($$parsedSource["boe"]);
+            $$parsedSource["boe"] = $$createField11_0($$parsedSource["boe"]);
         }
         if ("boeAttachments" in $$parsedSource) {
-            $$parsedSource["boeAttachments"] = $$createField15_0($$parsedSource["boeAttachments"]);
+            $$parsedSource["boeAttachments"] = $$createField12_0($$parsedSource["boeAttachments"]);
         }
         if ("containers" in $$parsedSource) {
-            $$parsedSource["containers"] = $$createField16_0($$parsedSource["containers"]);
+            $$parsedSource["containers"] = $$createField13_0($$parsedSource["containers"]);
         }
         if ("expenses" in $$parsedSource) {
-            $$parsedSource["expenses"] = $$createField17_0($$parsedSource["expenses"]);
+            $$parsedSource["expenses"] = $$createField14_0($$parsedSource["expenses"]);
         }
         if ("expenseChecklist" in $$parsedSource) {
-            $$parsedSource["expenseChecklist"] = $$createField19_0($$parsedSource["expenseChecklist"]);
+            $$parsedSource["expenseChecklist"] = $$createField16_0($$parsedSource["expenseChecklist"]);
+        }
+        if ("tally" in $$parsedSource) {
+            $$parsedSource["tally"] = $$createField17_0($$parsedSource["tally"]);
         }
         if ("freezeReadiness" in $$parsedSource) {
-            $$parsedSource["freezeReadiness"] = $$createField20_0($$parsedSource["freezeReadiness"]);
+            $$parsedSource["freezeReadiness"] = $$createField18_0($$parsedSource["freezeReadiness"]);
         }
         return new ShipmentWizardState($$parsedSource as Partial<ShipmentWizardState>);
     }
@@ -26270,7 +26254,7 @@ export class WizardActivityState {
     "isStatusPinned": boolean;
 
     /**
-     * true for SUPPLIER_PAYMENT (excluded from Freeze Readiness)
+     * Reserved for non-blocking informational activities
      */
     "isInformational": boolean;
     "blockerReason"?: string;
@@ -26580,79 +26564,42 @@ export class WizardMilestoneSummary {
 }
 
 /**
- * WizardPaymentRef summarizes a read-only supplier payment allocation linked to the shipment or its invoices.
+ * WizardTallySummary summarizes Tally Prime voucher and expense push progress for a shipment.
  */
-export class WizardPaymentRef {
-    "allocationId": string;
-    "paymentId": string;
-    "voucherNumber": string;
-    "paymentDate": string;
-    "paymentType": string;
-    "paymentMode": string;
-    "currency": string;
-    "referenceNumber"?: string;
+export class WizardTallySummary {
+    "invoiceStatus"?: string;
+    "invoiceVoucherNumber"?: string;
+    "boeStatus"?: string;
+    "boeVoucherNumber"?: string;
+    "totalExpenseVouchers": number;
+    "completedExpenseVouchers": number;
+    "exportedExpenseVouchers": number;
+    "attentionExpenseVouchers": number;
 
-    /**
-     * DRAFT, PROCESSED, CANCELLED
-     */
-    "paymentStatus": string;
-    "poId"?: string;
-    "poNumber"?: string;
-    "invoiceId"?: string;
-    "shipmentId"?: string;
-    "grossAmount": number;
-    "advanceAdjusted": number;
-    "deductions": number;
-    "netPaidAmount": number;
-
-    /** Creates a new WizardPaymentRef instance. */
-    constructor($$source: Partial<WizardPaymentRef> = {}) {
-        if (!("allocationId" in $$source)) {
-            this["allocationId"] = "";
+    /** Creates a new WizardTallySummary instance. */
+    constructor($$source: Partial<WizardTallySummary> = {}) {
+        if (!("totalExpenseVouchers" in $$source)) {
+            this["totalExpenseVouchers"] = 0;
         }
-        if (!("paymentId" in $$source)) {
-            this["paymentId"] = "";
+        if (!("completedExpenseVouchers" in $$source)) {
+            this["completedExpenseVouchers"] = 0;
         }
-        if (!("voucherNumber" in $$source)) {
-            this["voucherNumber"] = "";
+        if (!("exportedExpenseVouchers" in $$source)) {
+            this["exportedExpenseVouchers"] = 0;
         }
-        if (!("paymentDate" in $$source)) {
-            this["paymentDate"] = "";
-        }
-        if (!("paymentType" in $$source)) {
-            this["paymentType"] = "";
-        }
-        if (!("paymentMode" in $$source)) {
-            this["paymentMode"] = "";
-        }
-        if (!("currency" in $$source)) {
-            this["currency"] = "";
-        }
-        if (!("paymentStatus" in $$source)) {
-            this["paymentStatus"] = "";
-        }
-        if (!("grossAmount" in $$source)) {
-            this["grossAmount"] = 0;
-        }
-        if (!("advanceAdjusted" in $$source)) {
-            this["advanceAdjusted"] = 0;
-        }
-        if (!("deductions" in $$source)) {
-            this["deductions"] = 0;
-        }
-        if (!("netPaidAmount" in $$source)) {
-            this["netPaidAmount"] = 0;
+        if (!("attentionExpenseVouchers" in $$source)) {
+            this["attentionExpenseVouchers"] = 0;
         }
 
         Object.assign(this, $$source);
     }
 
     /**
-     * Creates a new WizardPaymentRef instance from a string or object.
+     * Creates a new WizardTallySummary instance from a string or object.
      */
-    static createFrom($$source: any = {}): WizardPaymentRef {
+    static createFrom($$source: any = {}): WizardTallySummary {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new WizardPaymentRef($$parsedSource as Partial<WizardPaymentRef>);
+        return new WizardTallySummary($$parsedSource as Partial<WizardTallySummary>);
     }
 }
 
@@ -27176,13 +27123,13 @@ const $$createType289 = WizardMilestoneSummary.createFrom;
 const $$createType290 = $Create.Array($$createType289);
 const $$createType291 = WizardInvoiceRef.createFrom;
 const $$createType292 = $Create.Array($$createType291);
-const $$createType293 = WizardPaymentRef.createFrom;
-const $$createType294 = $Create.Array($$createType293);
-const $$createType295 = WizardBOERef.createFrom;
-const $$createType296 = $Create.Nullable($$createType295);
-const $$createType297 = WizardExpenseRef.createFrom;
-const $$createType298 = $Create.Array($$createType297);
-const $$createType299 = ShipmentExpenseChecklist.createFrom;
+const $$createType293 = WizardBOERef.createFrom;
+const $$createType294 = $Create.Nullable($$createType293);
+const $$createType295 = WizardExpenseRef.createFrom;
+const $$createType296 = $Create.Array($$createType295);
+const $$createType297 = ShipmentExpenseChecklist.createFrom;
+const $$createType298 = $Create.Nullable($$createType297);
+const $$createType299 = WizardTallySummary.createFrom;
 const $$createType300 = $Create.Nullable($$createType299);
 const $$createType301 = FreezeReadinessReport.createFrom;
 const $$createType302 = StandardRulePreviewItem.createFrom;

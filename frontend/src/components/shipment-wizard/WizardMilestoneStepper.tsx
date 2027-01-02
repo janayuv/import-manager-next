@@ -113,7 +113,7 @@ export function WizardMilestoneStepper({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-4 @6xl:grid-cols-7">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 @lg:grid-cols-4 @6xl:grid-cols-8">
         {WIZARD_MILESTONES.map((meta) => {
           const summary = byKey.get(meta.key);
           const status = (summary?.status || 'PENDING').toUpperCase();

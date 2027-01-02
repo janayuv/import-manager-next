@@ -8,6 +8,7 @@ import { ShipmentWizardPage } from '@/pages/ShipmentWizardPage';
 import { securityService } from '@/services/security-service';
 import { expenseService } from '@/services/expense-service';
 import { optionsService, supplierService } from '@/services/master-service';
+import { tallyService } from '@/services/tally-service';
 import {
   shipmentWizardService,
   type ShipmentWizardState,
@@ -15,6 +16,67 @@ import {
 } from '@/services/shipment-wizard-service';
 
 vi.mock('../../bindings/github.com/janayuv/import-manager-next/backend/services/shipment_wizard/service.js', () => ({}));
+vi.mock('../../bindings/github.com/janayuv/import-manager-next/backend/services/tally/controlservice.js', () => ({}));
+
+vi.mock('@/components/tally/TallyVoucherPreviewDialog', () => ({
+  TallyVoucherPreviewDialog: ({
+    open,
+    shipmentId,
+    onMutated,
+  }: {
+    open: boolean;
+    shipmentId: string | null;
+    onMutated?: () => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-tally-voucher-dialog">
+        <span>VoucherDialog:{shipmentId}</span>
+        <button type="button" onClick={() => onMutated?.()}>
+          Trigger Voucher Mutated
+        </button>
+      </div>
+    ) : null,
+}));
+
+vi.mock('@/components/tally/TallyExpensePreviewDialog', () => ({
+  TallyExpensePreviewDialog: ({
+    open,
+    expenseInvoiceId,
+    onMutated,
+  }: {
+    open: boolean;
+    expenseInvoiceId: string | null;
+    onMutated?: () => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-tally-expense-dialog">
+        <span>ExpenseDialog:{expenseInvoiceId}</span>
+        <button type="button" onClick={() => onMutated?.()}>
+          Trigger Expense Mutated
+        </button>
+      </div>
+    ) : null,
+}));
+
+vi.mock('@/components/tally/TallyBatchExpensePreviewDialog', () => ({
+  TallyBatchExpensePreviewDialog: ({
+    open,
+    items,
+    onMutated,
+  }: {
+    open: boolean;
+    items: Array<{ row: { expenseInvoiceId: string } }>;
+    onMutated?: () => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-tally-batch-dialog">
+        <span>BatchDialog:{items.map((i) => i.row.expenseInvoiceId).join(',')}</span>
+        <button type="button" onClick={() => onMutated?.()}>
+          Trigger Batch Mutated
+        </button>
+      </div>
+    ) : null,
+}));
 
 vi.mock('@/contexts/CompanyContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
@@ -72,6 +134,22 @@ vi.mock('@/services/expense-service', async (importOriginal) => {
   };
 });
 
+vi.mock('@/services/tally-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/tally-service')>();
+  return {
+    ...actual,
+    tallyService: {
+      ...actual.tallyService,
+      getSettings: vi.fn().mockResolvedValue({
+        livePushEnabled: true,
+        tallyCompanyName: 'Acme Imports Pvt Ltd',
+      }),
+      listEligibleShipments: vi.fn().mockResolvedValue([]),
+      listEligibleExpenseInvoices: vi.fn().mockResolvedValue([]),
+    },
+  };
+});
+
 vi.mock('@/services/shipment-wizard-service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/shipment-wizard-service')>();
   return {
@@ -118,7 +196,7 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       totalTrackedCount: 11,
       completionPercent: 9,
       completedMilestones: 1,
-      totalMilestones: 7,
+      totalMilestones: 8,
       beNumber: '',
       boeStage: '',
       inWarehouse: true,
@@ -144,8 +222,8 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       inProgressCount: 0,
       totalTrackedCount: 9,
       completionPercent: 100,
-      completedMilestones: 7,
-      totalMilestones: 7,
+      completedMilestones: 8,
+      totalMilestones: 8,
       beNumber: '9876543',
       boeStage: 'FINAL_COPY',
       inWarehouse: false,
@@ -171,8 +249,8 @@ function buildQueueFixtures(): ShipmentWizardSummary[] {
       inProgressCount: 0,
       totalTrackedCount: 9,
       completionPercent: 89,
-      completedMilestones: 6,
-      totalMilestones: 7,
+      completedMilestones: 7,
+      totalMilestones: 8,
       beNumber: '7654321',
       boeStage: 'FINAL_COPY',
       inWarehouse: false,
@@ -221,7 +299,8 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       { milestoneKey: 'boe_final_copy', title: 'BOE Final Copy', stepNumber: 4, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'delivery_warehouse', title: 'Delivery / Warehouse', stepNumber: 5, status: 'PENDING', completedCount: 0, totalCount: 1 },
       { milestoneKey: 'expenses', title: 'Expenses Entry', stepNumber: 6, status: 'PENDING', completedCount: 0, totalCount: 1 },
-      { milestoneKey: 'freeze', title: 'All Done — Freeze', stepNumber: 7, status: 'PENDING', completedCount: 0, totalCount: 1 },
+      { milestoneKey: 'tally_prime', title: 'Tally Prime Push', stepNumber: 7, status: 'PENDING', completedCount: 0, totalCount: 2 },
+      { milestoneKey: 'freeze', title: 'All Done — Freeze', stepNumber: 8, status: 'PENDING', completedCount: 0, totalCount: 1 },
     ],
     activities: [
       {
@@ -247,18 +326,6 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
         derivedStatus: 'COMPLETED',
         isStatusPinned: false,
         isInformational: false,
-      },
-      {
-        id: 'SCA-3',
-        workflowId: 'SCW-001',
-        shipmentId: 'SHP-001',
-        milestoneKey: 'received_invoice',
-        activityCode: 'SUPPLIER_PAYMENT',
-        label: 'Supplier Payment',
-        status: 'PENDING',
-        derivedStatus: 'PENDING',
-        isStatusPinned: false,
-        isInformational: true,
       },
       {
         id: 'SCA-4',
@@ -333,6 +400,30 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
         isInformational: false,
       },
       {
+        id: 'SCA-13',
+        workflowId: 'SCW-001',
+        shipmentId: 'SHP-001',
+        milestoneKey: 'tally_prime',
+        activityCode: 'TALLY_SHIPMENT_VOUCHERS',
+        label: 'Tally Shipment Vouchers',
+        status: 'PENDING',
+        derivedStatus: 'PENDING',
+        isStatusPinned: false,
+        isInformational: false,
+      },
+      {
+        id: 'SCA-14',
+        workflowId: 'SCW-001',
+        shipmentId: 'SHP-001',
+        milestoneKey: 'tally_prime',
+        activityCode: 'TALLY_EXPENSE_VOUCHERS',
+        label: 'Tally Expense Vouchers',
+        status: 'PENDING',
+        derivedStatus: 'PENDING',
+        isStatusPinned: false,
+        isInformational: false,
+      },
+      {
         id: 'SCA-12',
         workflowId: 'SCW-001',
         shipmentId: 'SHP-001',
@@ -346,9 +437,6 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       },
     ],
     invoices: [],
-    payments: [],
-    supplierPaymentPaid: 0,
-    supplierPaymentPending: 25400,
     boe: null,
     boeAttachments: [],
     containers: [],
@@ -365,8 +453,7 @@ function buildWizardStateSHP001(overrides: Partial<ShipmentWizardState> = {}): S
       blockedCount: 1,
       pendingItems: [],
       blockedItems: [],
-      excludedInformational: ['SUPPLIER_PAYMENT'],
-      supplierPaymentStatus: 'PENDING',
+      excludedInformational: [],
       missingRequiredExpenses: [],
       expenseCriteriaWarnings: [],
     },
@@ -400,7 +487,7 @@ describe('ShipmentWizardPage Shell, Queue & Non-Sequential Stepper', () => {
       userId: 'admin',
       username: 'admin',
       role: 'administrator',
-      permissions: ['data.read', 'data.write', 'role.write'],
+      permissions: ['data.read', 'data.write', 'role.write', 'tally.push'],
       rememberMe: false,
       createdAt: '',
       lastActive: '',
@@ -682,7 +769,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
       userId: 'admin',
       username: 'admin',
       role: 'administrator',
-      permissions: ['data.read', 'data.write', 'role.write'],
+      permissions: ['data.read', 'data.write', 'role.write', 'tally.push'],
       rememberMe: false,
       createdAt: '',
       lastActive: '',
@@ -693,7 +780,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     vi.mocked(shipmentWizardService.setActiveStep).mockResolvedValue();
   });
 
-  it('Step 1: creates a new shipment invoice header and shows commercial invoice & info-only supplier payment cards', async () => {
+  it('Step 1: creates a new shipment invoice header and shows commercial invoice card without supplier payment', async () => {
     const createdState = buildWizardStateSHP001({
       shipment: {
         ...buildWizardStateSHP001().shipment,
@@ -741,11 +828,10 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
       );
     });
 
-    expect(await screen.findByText(/Not required for Freeze/i)).toBeInTheDocument();
-    const invLink = screen.getByRole('link', { name: /Open Commercial Invoice Wizard/i });
+    const invLink = await screen.findByRole('link', { name: /Open Commercial Invoice Wizard/i });
     expect(invLink).toHaveAttribute('href', '/invoice-wizard?shipmentId=SHP-NEW');
-    const payLink = screen.getByRole('link', { name: /View Payments & Annexures/i });
-    expect(payLink).toHaveAttribute('href', '/payments');
+    expect(screen.queryByText(/Supplier Payment \(Informational\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /View Payments & Annexures/i })).not.toBeInTheDocument();
   });
 
   it('Step 2: saves BL/AWB details and container rows via saveStepBLAWB', async () => {
@@ -1523,8 +1609,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
             blockerReason: 'Awaiting transporter dispatch slot',
           },
         ],
-        excludedInformational: ['SUPPLIER_PAYMENT'],
-        supplierPaymentStatus: 'PENDING',
+        excludedInformational: [],
         missingRequiredExpenses: [],
         expenseCriteriaWarnings: [],
       },
@@ -1543,7 +1628,9 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
     const workspace = await screen.findByRole('region', { name: /Active Milestone Workspace/i });
     const freezeBtn = await within(workspace).findByRole('button', { name: /^Freeze Shipment$/i });
 
-    expect(screen.getByText(/Supplier payments \(PENDING\) are excluded from freeze checks/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Review operational, customs, expense, and Tally Prime readiness/i),
+    ).toBeInTheDocument();
     expect(screen.getAllByText('Expenses Entry').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Cargo Routing & Delivery').length).toBeGreaterThanOrEqual(1);
 
@@ -2243,8 +2330,7 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         blockedCount: 0,
         pendingItems: [],
         blockedItems: [],
-        excludedInformational: ['SUPPLIER_PAYMENT'],
-        supplierPaymentStatus: 'PENDING',
+        excludedInformational: [],
         missingRequiredExpenses: ['Warehouse Charges-LCL', 'Freight & Transport - Import SEA'],
         expenseCriteriaWarnings: ["Shipment Type (LCL/FCL) not set — expected expenses can't be checked"],
       },
@@ -2278,5 +2364,110 @@ describe('ShipmentWizardPage Step Panels (Steps 1–7)', () => {
         overrideReason: undefined,
       });
     });
+  });
+
+  it('Step 7 (Tally Prime): renders shipment & expense vouchers, opens preview/batch dialogs, and refreshes wizard state', async () => {
+    const step7TallyState = buildWizardStateSHP001({ currentStepKey: 'tally_prime' });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValue(step7TallyState);
+    vi.mocked(tallyService.getSettings).mockResolvedValue({
+      livePushEnabled: true,
+      tallyCompanyName: 'Acme Imports Pvt Ltd',
+    } as never);
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValue([
+      {
+        shipmentId: 'SHP-001',
+        invoiceNumber: 'INV-2026-001',
+        supplierName: 'Acme Precision Ltd',
+        beNumber: '7788990',
+        deliveryDate: '2026-11-28',
+        invoiceAmountInr: 2100000,
+        customsDutyTotalInr: 450000,
+        eligible: true,
+        eligibilityBadge: 'Ready',
+        invoiceStatus: 'PUSHED',
+        invoiceVoucherNumber: '104',
+        boeStatus: '',
+        boeVoucherNumber: '',
+        changedAfterPush: false,
+      } as never,
+    ]);
+    vi.mocked(tallyService.listEligibleExpenseInvoices).mockResolvedValue([
+      {
+        expenseInvoiceId: 'EXP-1',
+        shipmentId: 'SHP-001',
+        invoiceNo: 'BILL-01',
+        invoiceDate: '2026-11-20',
+        serviceProviderName: 'Swift CHA',
+        isPaidByClearingAgent: false,
+        netPayableInr: 11800,
+        eligible: true,
+        needsMapping: false,
+        eligibilityBadge: 'Ready',
+        billStatus: '',
+        billVoucherNumber: '',
+        chaStatus: '',
+        chaVoucherNumber: '',
+        changedAfterPush: false,
+      } as never,
+    ]);
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const workspace = await screen.findByRole('region', { name: /Active Milestone Workspace/i });
+
+    expect(await within(workspace).findByText('Pushed (Vch #104)')).toBeInTheDocument();
+    expect(within(workspace).getByText('BILL-01')).toBeInTheDocument();
+    expect(within(workspace).queryByText(/Payment Voucher/i)).not.toBeInTheDocument();
+
+    // Open Shipment Voucher Preview Dialog & trigger mutation
+    fireEvent.click(within(workspace).getByRole('button', { name: /Preview & Push Vouchers/i }));
+    const vchDialog = await screen.findByTestId('mock-tally-voucher-dialog');
+    expect(within(vchDialog).getByText('VoucherDialog:SHP-001')).toBeInTheDocument();
+    fireEvent.click(within(vchDialog).getByRole('button', { name: /Trigger Voucher Mutated/i }));
+    await waitFor(() => expect(shipmentWizardService.getWizardState).toHaveBeenCalledTimes(2));
+
+    // Open Single Expense Preview Dialog
+    fireEvent.click(within(workspace).getByRole('button', { name: /^Preview$/i }));
+    const expDialog = await screen.findByTestId('mock-tally-expense-dialog');
+    expect(within(expDialog).getByText('ExpenseDialog:EXP-1')).toBeInTheDocument();
+
+    // Select ready expense and open Batch Expense Preview Dialog
+    fireEvent.click(within(workspace).getByRole('checkbox', { name: /Select BILL-01/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Preview & Push Selected/i }));
+    const batchDialog = await screen.findByTestId('mock-tally-batch-dialog');
+    expect(within(batchDialog).getByText('BatchDialog:EXP-1')).toBeInTheDocument();
+  });
+
+  it('Step 7 (Tally Prime): shows guidance links to Step 4 & Step 6 when empty, and enforces tally.push RBAC', async () => {
+    vi.mocked(securityService.getMySession).mockResolvedValueOnce({
+      userId: 'USR-OP',
+      username: 'operator',
+      role: 'operator',
+      permissions: ['data.read', 'data.write'],
+    } as never);
+    const step7TallyState = buildWizardStateSHP001({ currentStepKey: 'tally_prime' });
+    vi.mocked(shipmentWizardService.getWizardState).mockResolvedValueOnce(step7TallyState);
+    vi.mocked(tallyService.getSettings).mockResolvedValueOnce({
+      livePushEnabled: true,
+      tallyCompanyName: 'Acme Imports Pvt Ltd',
+    } as never);
+    vi.mocked(tallyService.listEligibleShipments).mockResolvedValueOnce([]);
+    vi.mocked(tallyService.listEligibleExpenseInvoices).mockResolvedValueOnce([]);
+    vi.mocked(shipmentWizardService.setActiveStep).mockResolvedValue();
+
+    renderWizard('/shipment-wizard?shipmentId=SHP-001');
+    const workspace = await screen.findByRole('region', { name: /Active Milestone Workspace/i });
+
+    expect(await within(workspace).findByText(/Read-only Tally access/i)).toBeInTheDocument();
+    expect(
+      within(workspace).getByText(/Shipment not yet eligible for Tally Purchase\/BOE vouchers/i),
+    ).toBeInTheDocument();
+    expect(
+      within(workspace).getByText(/No expense bills recorded for this shipment/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(workspace).getByRole('button', { name: /Go to BOE Final Copy/i }));
+    await waitFor(() =>
+      expect(shipmentWizardService.setActiveStep).toHaveBeenCalledWith('SHP-001', 'boe_final_copy'),
+    );
   });
 });

@@ -24,7 +24,7 @@ import type {
   WizardExpenseRef,
   WizardInvoiceRef,
   WizardMilestoneSummary,
-  WizardPaymentRef,
+  WizardTallySummary,
 } from '../../bindings/github.com/janayuv/import-manager-next/backend/models/models.js';
 
 export type {
@@ -51,7 +51,7 @@ export type {
   WizardExpenseRef,
   WizardInvoiceRef,
   WizardMilestoneSummary,
-  WizardPaymentRef,
+  WizardTallySummary,
 };
 
 const ShipmentWizardBindings = wrapServiceBindings(RawShipmentWizardBindings);
@@ -63,6 +63,7 @@ export type WizardMilestoneKey =
   | 'boe_final_copy'
   | 'delivery_warehouse'
   | 'expenses'
+  | 'tally_prime'
   | 'freeze';
 
 export type WizardActivityStatus =
@@ -91,7 +92,7 @@ export const WIZARD_MILESTONES: readonly WizardMilestoneMeta[] = [
     key: 'received_invoice',
     stepNumber: 1,
     title: 'Received Invoice',
-    description: 'Supplier invoice header, commercial line items, and informational PO payment status.',
+    description: 'Supplier invoice header and commercial line items.',
   },
   {
     key: 'bl_awb',
@@ -124,10 +125,16 @@ export const WIZARD_MILESTONES: readonly WizardMilestoneMeta[] = [
     description: 'CHA, freight, liner, CFS, and warehouse expense bills synced to Landed Cost.',
   },
   {
-    key: 'freeze',
+    key: 'tally_prime',
     stepNumber: 7,
+    title: 'Tally Prime Push',
+    description: 'Preview, export XML, or push Purchase/BOE and Expense vouchers to Tally Prime.',
+  },
+  {
+    key: 'freeze',
+    stepNumber: 8,
     title: 'Freeze Shipment',
-    description: 'Review operational/customs readiness and lock the shipment ledger.',
+    description: 'Review operational, customs, expense, and Tally readiness and lock the shipment ledger.',
   },
 ] as const;
 
