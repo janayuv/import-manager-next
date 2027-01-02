@@ -2,6 +2,18 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.26.0] - 2027-01-02
+
+### Added
+- **Shipment Clearance & Closure Wizard — Step 7: Tally Prime Push (`shipment_wizard`, `StepTallyPrimePanel.tsx`, `ShipmentWizardPage.tsx`)**:
+  - Upgraded the wizard from 7 to 8 milestones by adding **Step 7: Tally Prime Push** before **Step 8: All Done — Freeze**.
+  - Added `StepTallyPrimePanel.tsx` reusing `TallyVoucherPreviewDialog`, `TallyExpensePreviewDialog`, and `TallyBatchExpensePreviewDialog` for shipment Purchase/BOE vouchers and Expense Bills/CHA Reimbursements (preserving cross-shipment CHA ordering, empty/ineligible guidance links to Step 4 & Step 6, and `tally.push` RBAC).
+  - Added live backend reconciliation in `shipment_wizard/service.go` for `TALLY_SHIPMENT_VOUCHERS` and `TALLY_EXPENSE_VOUCHERS` from `tally_voucher_logs` and `tally_expense_logs`, including automatic `BLOCKED` status & reasons on `UNKNOWN`/`INCIDENT` and Freeze Readiness integration.
+
+### Changed
+- **Removed Payment from Shipment Clearance & Closure Wizard**:
+  - Retired `SUPPLIER_PAYMENT` from canonical wizard activities (automatically soft-deleted for existing workflows) and removed the Step 1 `Supplier Payment (Informational)` card, `WizardPaymentRef` / supplier payment summary fields, and Tally Payment Vouchers from the wizard.
+
 ## [2.25.2] - 2027-01-02
 
 ### Fixed
