@@ -18,6 +18,13 @@ import * as sql$0 from "../../../../../../database/sql/models.js";
 import * as models$0 from "../../models/models.js";
 
 /**
+ * DeleteMonthlyExpenseExportEntry soft-deletes an optional Export Clearance entry.
+ */
+export function DeleteMonthlyExpenseExportEntry(id: string): $CancellablePromise<void> {
+    return $Call.ByID(115235327, id);
+}
+
+/**
  * ExportLandedCostCSV exports the 16-column Landed Cost CSV with formula-cell protection.
  */
 export function ExportLandedCostCSV(filter: models$0.LandedCostFilter): $CancellablePromise<string> {
@@ -41,11 +48,21 @@ export function GetLandedCostReport(filter: models$0.LandedCostFilter): $Cancell
 }
 
 /**
+ * GetMonthlyExpenseReport aggregates logistics expenses across a rolling multi-month window
+ * (Analysis view) and builds dynamic per-provider shipment-level breakdowns for the selected month.
+ */
+export function GetMonthlyExpenseReport(req: models$0.MonthlyExpenseReportRequest): $CancellablePromise<models$0.MonthlyExpenseReport> {
+    return $Call.ByID(1289957632, req).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GetMonthlyImportExcludedCategories returns the configured goods categories auto-excluded from payment approval reports.
  */
 export function GetMonthlyImportExcludedCategories(): $CancellablePromise<string[]> {
     return $Call.ByID(1926497485).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -56,7 +73,7 @@ export function GetMonthlyImportExcludedCategories(): $CancellablePromise<string
  */
 export function GetMonthlyImportReport(req: models$0.MonthlyImportReportRequest): $CancellablePromise<models$0.MonthlyImportReport> {
     return $Call.ByID(760836881, req).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType3($result);
     });
 }
 
@@ -65,8 +82,34 @@ export function GetMonthlyImportReport(req: models$0.MonthlyImportReportRequest)
  */
 export function GetPartPeriodAnalysis(req: models$0.PartPeriodAnalysisRequest): $CancellablePromise<models$0.PartPeriodAnalysisResult> {
     return $Call.ByID(645421639, req).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
+}
+
+/**
+ * ListMonthlyExpenseLedgerMappings returns all active expense types with their explicit override
+ * (empty string when unset) and a preview of the automatic keyword-classified ledger key.
+ */
+export function ListMonthlyExpenseLedgerMappings(): $CancellablePromise<models$0.MonthlyExpenseLedgerMapping[]> {
+    return $Call.ByID(4194148214).then(($result: any) => {
+        return $$createType6($result);
+    });
+}
+
+/**
+ * SaveMonthlyExpenseLedgerMappings upserts or clears explicit expense-type-to-ledger overrides atomically.
+ */
+export function SaveMonthlyExpenseLedgerMappings(req: models$0.SaveMonthlyExpenseLedgerMappingsRequest): $CancellablePromise<models$0.MonthlyExpenseLedgerMapping[]> {
+    return $Call.ByID(931258103, req).then(($result: any) => {
+        return $$createType6($result);
+    });
+}
+
+/**
+ * SaveMonthlyExpensePeriodMeta persists optional monthly Sales and per-ledger Analysis remarks.
+ */
+export function SaveMonthlyExpensePeriodMeta(req: models$0.SaveMonthlyExpensePeriodMetaRequest): $CancellablePromise<void> {
+    return $Call.ByID(3733633981, req);
 }
 
 /**
@@ -74,7 +117,7 @@ export function GetPartPeriodAnalysis(req: models$0.PartPeriodAnalysisRequest): 
  */
 export function SearchParts(query: string, limit: number): $CancellablePromise<models$0.PartLookupItem[]> {
     return $Call.ByID(2588885947, query, limit).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType8($result);
     });
 }
 
@@ -90,7 +133,7 @@ export function SetDB(db: sql$0.DB | null): $CancellablePromise<void> {
  */
 export function SetMonthlyImportExcludedCategories(categories: string[]): $CancellablePromise<string[]> {
     return $Call.ByID(3289765929, categories).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -99,7 +142,7 @@ export function SetMonthlyImportExcludedCategories(categories: string[]): $Cance
  */
 export function SetShipmentPaymentReportExclusion(req: models$0.SetShipmentPaymentReportExclusionRequest): $CancellablePromise<models$0.SetShipmentPaymentReportExclusionResult> {
     return $Call.ByID(1229696391, req).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType9($result);
     });
 }
 
@@ -109,16 +152,29 @@ export function SetShipmentPaymentReportExclusion(req: models$0.SetShipmentPayme
  */
 export function UpdateShipmentReportDescription(req: models$0.UpdateReportDescriptionRequest): $CancellablePromise<models$0.UpdateReportDescriptionResult> {
     return $Call.ByID(3383285020, req).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType10($result);
+    });
+}
+
+/**
+ * UpsertMonthlyExpenseExportEntry creates or updates an optional Export Clearance entry for a month.
+ */
+export function UpsertMonthlyExpenseExportEntry($in: models$0.MonthlyExpenseExportEntryInput): $CancellablePromise<models$0.MonthlyExpenseExportEntry> {
+    return $Call.ByID(1932595879, $in).then(($result: any) => {
+        return $$createType11($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = models$0.LandedCostReport.createFrom;
-const $$createType1 = $Create.Array($Create.Any);
-const $$createType2 = models$0.MonthlyImportReport.createFrom;
-const $$createType3 = models$0.PartPeriodAnalysisResult.createFrom;
-const $$createType4 = models$0.PartLookupItem.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = models$0.SetShipmentPaymentReportExclusionResult.createFrom;
-const $$createType7 = models$0.UpdateReportDescriptionResult.createFrom;
+const $$createType1 = models$0.MonthlyExpenseReport.createFrom;
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = models$0.MonthlyImportReport.createFrom;
+const $$createType4 = models$0.PartPeriodAnalysisResult.createFrom;
+const $$createType5 = models$0.MonthlyExpenseLedgerMapping.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = models$0.PartLookupItem.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = models$0.SetShipmentPaymentReportExclusionResult.createFrom;
+const $$createType10 = models$0.UpdateReportDescriptionResult.createFrom;
+const $$createType11 = models$0.MonthlyExpenseExportEntry.createFrom;

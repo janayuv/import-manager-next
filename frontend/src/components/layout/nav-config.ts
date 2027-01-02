@@ -114,6 +114,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/reports/landed-cost', label: 'Landed Cost Report', icon: PackageSearch },
       { to: '/part-analysis', label: 'Part Period Analysis', icon: History },
       { to: '/reports/monthly-imports', label: 'Monthly Import Report', icon: FileSpreadsheet, permission: 'data.read' },
+      { to: '/reports/monthly-expenses', label: 'Monthly Expense Report', icon: BarChart3, permission: 'data.read' },
     ],
   },
   {

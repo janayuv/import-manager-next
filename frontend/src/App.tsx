@@ -36,6 +36,7 @@ const ExpenseReportsPage = lazy(() => import('@/pages/ExpenseReportsPage').then(
 const LandedCostReportPage = lazy(() => import('@/pages/LandedCostReportPage').then((m) => ({ default: m.LandedCostReportPage })));
 const PartPeriodAnalysisPage = lazy(() => import('@/pages/PartPeriodAnalysisPage').then((m) => ({ default: m.PartPeriodAnalysisPage })));
 const MonthlyImportReportPage = lazy(() => import('@/pages/MonthlyImportReportPage').then((m) => ({ default: m.MonthlyImportReportPage })));
+const MonthlyExpenseReportPage = lazy(() => import('@/pages/MonthlyExpenseReportPage').then((m) => ({ default: m.MonthlyExpenseReportPage })));
 const DatabaseBackupsPage = lazy(() => import('@/pages/DatabaseBackupsPage').then((m) => ({ default: m.DatabaseBackupsPage })));
 const RecycleBinPage = lazy(() => import('@/pages/RecycleBinPage').then((m) => ({ default: m.RecycleBinPage })));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
@@ -248,6 +249,14 @@ function AuthenticatedRoutes() {
             element={
               <RequirePermission permission="data.read">
                 <MonthlyImportReportPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="reports/monthly-expenses"
+            element={
+              <RequirePermission permission="data.read">
+                <MonthlyExpenseReportPage />
               </RequirePermission>
             }
           />

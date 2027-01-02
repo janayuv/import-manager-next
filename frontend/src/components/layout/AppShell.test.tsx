@@ -154,6 +154,23 @@ describe('AppShell overdue insurance badge', () => {
     expect(link).toHaveAttribute('href', '/reports/monthly-imports');
   });
 
+  it('shows Monthly Expense Report link under Expenses & Reports pointing to /reports/monthly-expenses', async () => {
+    vi.mocked(insuranceService.getOverdueCount).mockResolvedValue(0);
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const groupBtn = await screen.findByRole('button', { name: /Expenses & Reports/i });
+    fireEvent.click(groupBtn);
+
+    const link = await screen.findByRole('menuitem', { name: /Monthly Expense Report/i });
+    expect(link).toHaveAttribute('href', '/reports/monthly-expenses');
+  });
+
   it('renders top menu bar without sidebar, supports hover-switch & Escape, Admin grouped sections, density toggle, and account menu', async () => {
     vi.mocked(insuranceService.getOverdueCount).mockResolvedValue(0);
     render(

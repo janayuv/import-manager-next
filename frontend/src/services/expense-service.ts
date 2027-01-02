@@ -22,6 +22,17 @@ import type {
   ExpenseTypeInput,
   LandedCostFilter,
   LandedCostReport,
+  MonthlyExpenseAnalysisRow,
+  MonthlyExpenseExportEntry,
+  MonthlyExpenseExportEntryInput,
+  MonthlyExpenseLedgerMapping,
+  MonthlyExpenseLedgerMappingItem,
+  MonthlyExpensePeriodCol,
+  MonthlyExpenseProviderRow,
+  MonthlyExpenseProviderSheet,
+  MonthlyExpenseReport,
+  MonthlyExpenseReportRequest,
+  MonthlyExpenseUnmappedType,
   MonthlyImportAnnexureRow,
   MonthlyImportCurrencyTotal,
   MonthlyImportExcludedRow,
@@ -39,6 +50,8 @@ import type {
   PartShipmentRow,
   PartTrendPoint,
   ResolvedTaxRates,
+  SaveMonthlyExpenseLedgerMappingsRequest,
+  SaveMonthlyExpensePeriodMetaRequest,
   ServiceProvider,
   ServiceProviderInput,
   SetShipmentPaymentReportExclusionRequest,
@@ -72,6 +85,17 @@ export type {
   ExpenseTypeInput,
   LandedCostFilter,
   LandedCostReport,
+  MonthlyExpenseAnalysisRow,
+  MonthlyExpenseExportEntry,
+  MonthlyExpenseExportEntryInput,
+  MonthlyExpenseLedgerMapping,
+  MonthlyExpenseLedgerMappingItem,
+  MonthlyExpensePeriodCol,
+  MonthlyExpenseProviderRow,
+  MonthlyExpenseProviderSheet,
+  MonthlyExpenseReport,
+  MonthlyExpenseReportRequest,
+  MonthlyExpenseUnmappedType,
   MonthlyImportAnnexureRow,
   MonthlyImportCurrencyTotal,
   MonthlyImportExcludedRow,
@@ -89,6 +113,8 @@ export type {
   PartShipmentRow,
   PartTrendPoint,
   ResolvedTaxRates,
+  SaveMonthlyExpenseLedgerMappingsRequest,
+  SaveMonthlyExpensePeriodMetaRequest,
   ServiceProvider,
   ServiceProviderInput,
   SetShipmentPaymentReportExclusionRequest,
@@ -284,5 +310,27 @@ export const reportsService = {
     req: SetShipmentPaymentReportExclusionRequest,
   ): Promise<SetShipmentPaymentReportExclusionResult> {
     return ReportBindings.SetShipmentPaymentReportExclusion(req);
+  },
+  getMonthlyExpenseReport(req: MonthlyExpenseReportRequest): Promise<MonthlyExpenseReport> {
+    return ReportBindings.GetMonthlyExpenseReport(req);
+  },
+  listMonthlyExpenseLedgerMappings(): Promise<MonthlyExpenseLedgerMapping[]> {
+    return ReportBindings.ListMonthlyExpenseLedgerMappings().then((r) => r ?? []);
+  },
+  saveMonthlyExpenseLedgerMappings(
+    req: SaveMonthlyExpenseLedgerMappingsRequest,
+  ): Promise<MonthlyExpenseLedgerMapping[]> {
+    return ReportBindings.SaveMonthlyExpenseLedgerMappings(req).then((r) => r ?? []);
+  },
+  saveMonthlyExpensePeriodMeta(req: SaveMonthlyExpensePeriodMetaRequest): Promise<void> {
+    return ReportBindings.SaveMonthlyExpensePeriodMeta(req);
+  },
+  upsertMonthlyExpenseExportEntry(
+    input: MonthlyExpenseExportEntryInput,
+  ): Promise<MonthlyExpenseExportEntry> {
+    return ReportBindings.UpsertMonthlyExpenseExportEntry(input);
+  },
+  deleteMonthlyExpenseExportEntry(id: string): Promise<void> {
+    return ReportBindings.DeleteMonthlyExpenseExportEntry(id);
   },
 };

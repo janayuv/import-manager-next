@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 45 {
-		t.Fatalf("expected 45 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 46 {
+		t.Fatalf("expected 46 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -52,9 +52,9 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		}
 	}
 
-	// Verify exact count: 206 tables, 1 view
-	if len(tables) != 206 {
-		t.Errorf("expected exactly 206 tables, got %d", len(tables))
+	// Verify exact count: 209 tables, 1 view
+	if len(tables) != 209 {
+		t.Errorf("expected exactly 209 tables, got %d", len(tables))
 	}
 	if len(views) != 1 || views[0] != "report_view" {
 		t.Errorf("expected exactly 1 view ('report_view'), got %v", views)
@@ -1292,8 +1292,8 @@ func TestMigration0045_BOECalculationsActiveUnique(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run (0045) failed: %v", err)
 	}
-	if res.CurrentVersion != 45 || res.AppliedCount < 1 {
-		t.Fatalf("expected CurrentVersion=45 and AppliedCount>=1, got %+v", res)
+	if res.CurrentVersion < 45 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion>=45 and AppliedCount>=1, got %+v", res)
 	}
 
 	var activeCount int
@@ -1325,5 +1325,70 @@ func TestMigration0045_BOECalculationsActiveUnique(t *testing.T) {
 		VALUES ('CALC-M45-DEL', 'SHP-M45-1', 'BOE-M45-1', 'M45 Supplier', 'INV-M45-1', 'Reconciled', '{}', '[]', '{}', '2026-12-15', 'admin')
 	`); err != nil {
 		t.Fatalf("expected soft-deleted row for SHP-M45-1 to succeed, got: %v", err)
+	}
+}
+
+func TestMigration0046_MonthlyExpenseReportSchema(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	res, err := migrations.Run(ctx, db, "2.28.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0046) failed: %v", err)
+	}
+	if res.CurrentVersion != 46 {
+		t.Fatalf("expected CurrentVersion=46, got %d", res.CurrentVersion)
+	}
+
+	// Seed an expense type
+	if _, err := db.ExecContext(ctx, `INSERT INTO expense_types (id, name) VALUES ('ET-M46', 'Test Freight')`); err != nil {
+		t.Fatalf("insert expense_types: %v", err)
+	}
+
+	// Invalid ledger_key must fail CHECK constraint
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO monthly_expense_ledger_mappings (expense_type_id, ledger_key, updated_at, updated_by)
+		VALUES ('ET-M46', 'INVALID', '2026-11-01T00:00:00Z', 'admin')
+	`); err == nil {
+		t.Fatalf("expected invalid ledger_key to fail CHECK constraint")
+	}
+
+	// Valid mapping succeeds
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO monthly_expense_ledger_mappings (expense_type_id, ledger_key, updated_at, updated_by)
+		VALUES ('ET-M46', 'AIR_FREIGHT', '2026-11-01T00:00:00Z', 'admin')
+	`); err != nil {
+		t.Fatalf("expected valid ledger mapping insert to succeed: %v", err)
+	}
+
+	// Delete protection trigger on expense_types must block deletion
+	if _, err := db.ExecContext(ctx, `DELETE FROM expense_types WHERE id = 'ET-M46'`); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY RESTRICTION") {
+		t.Fatalf("expected FOREIGN KEY RESTRICTION trigger error on deleting mapped expense_type, got: %v", err)
+	}
+
+	// Invalid month=13 must fail CHECK constraint on monthly_expense_period_meta
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO monthly_expense_period_meta (year, month, sales_paise, remarks_json, updated_at, updated_by)
+		VALUES (2026, 13, 1000, '{}', '2026-11-01T00:00:00Z', 'admin')
+	`); err == nil {
+		t.Fatalf("expected month=13 to fail CHECK constraint")
+	}
+
+	// Valid period meta & export entry succeed
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO monthly_expense_period_meta (year, month, sales_paise, remarks_json, updated_at, updated_by)
+		VALUES (2026, 11, 49100956100, '{"AIR_FREIGHT":"WTCA demand"}', '2026-11-01T00:00:00Z', 'admin')
+	`); err != nil {
+		t.Fatalf("insert period meta failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO monthly_expense_export_entries (id, year, month, supplier_name, invoice_no, material, forwarder_name, amount_paise, remarks, created_at, updated_at, updated_by)
+		VALUES ('EXP-M46-1', 2026, 11, 'INZI Controls', 'EXP-01', 'Samples', 'Movemax', 6416100, '', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', 'admin')
+	`); err != nil {
+		t.Fatalf("insert export entry failed: %v", err)
 	}
 }
