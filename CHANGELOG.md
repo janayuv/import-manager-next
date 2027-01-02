@@ -2,6 +2,12 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.28.1] - 2027-01-02
+
+### Fixed
+- **Bootstrap Migration Test (`bootstrap_test.go`)**:
+  - Updated `TestFullBootstrapAndShutdownWithSQLCipher` expected migration version and count from `45` to `46` to match Migration `0046_monthly_expense_report.sql`.
+
 ## [2.28.0] - 2027-01-02
 
 ### Added
