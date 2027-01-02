@@ -2,6 +2,18 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.25.2] - 2027-01-02
+
+### Fixed
+- **Prevent Duplicate Active BOE Duty Calculations (`0045_boe_calculations_active_unique.sql`, `boe_entry/service.go`, `recycle_bin/service.go`, `BOEEntryPage.tsx`)**:
+  - Added Migration `0045` to re-point attachments from older duplicate active `boe_calculations` rows to the surviving row per `shipment_id`, soft-delete duplicates (`deleted_by = 'migration_0045_dedup'`), and enforce a partial unique index `idx_boe_calculations_active_shipment` on `boe_calculations(shipment_id) WHERE deleted_at IS NULL`.
+  - Updated `SaveCalculation` to upsert into an existing active calculation for the same `shipment_id` whenever `params.ID` is omitted (both before RoDTEP checks and inside the save transaction).
+  - Synced `saved.id`, `saved.status`, and `saved.boeId` immediately into `BOEEntryPage` state after `saveCalculation` and added a `savingRef` double-submit guard so repeated saves update the existing record instead of creating duplicates.
+  - Added `boe_calculations` restore-conflict detection in `RecycleBin.InspectDeletedRecord` when an active calculation already exists for the shipment.
+- **Backup Schedule Timezone Error on Windows Production Builds (`backup/cron.go`, `DatabaseBackupsPage.tsx`)**:
+  - Imported `_ "time/tzdata"` in `backend/services/backup/cron.go` so Go's embedded IANA timezone database is bundled into `-trimpath` Windows production binaries, fixing `unknown time zone Asia/Kolkata` and `Asia/Calcutta` errors when creating or running backup schedules.
+  - Normalized legacy `Asia/Calcutta` browser/WebView2 timezone detection to `Asia/Kolkata` in `DatabaseBackupsPage.tsx` while preserving any existing schedule timezone in the selector.
+
 ## [2.25.1] - 2027-01-02
 
 ### Fixed
