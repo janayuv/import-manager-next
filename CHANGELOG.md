@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.28.0] - 2027-01-02
+
+### Added
+- **Monthly Expense Report (`/reports/monthly-expenses`)**:
+  - Added Migration `0046` (`monthly_expense_ledger_mappings`, `monthly_expense_period_meta`, `monthly_expense_export_entries`) with FK delete-protection trigger on `expense_types`.
+  - Added `GetMonthlyExpenseReport` on `reports.Service` with integer-paise aggregation across `gross`/`basic`/`net`, `invoice_date`/`delivery_date`, and `billing_party`/`service_provider` CHA attribution modes, rolling multi-month `Analysis` comparison, deterministic + customizable ledger mapping, optional monthly `Sales`/`Remarks`/`Export Clearance` inputs, and exact reconciliation verification.
+  - Added `MonthlyExpenseReportPage.tsx` with Recharts trend visualization, `Analysis` & dynamic per-provider breakdown tabs, `Ledger Mapping` dialog, `Optional Inputs` dialog, and formula-driven multi-sheet `.xlsx` export (`monthly-expense-export.ts`).
+
 ## [2.27.1] - 2027-01-02
 
 ### Changed
