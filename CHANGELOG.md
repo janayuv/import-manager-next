@@ -2,6 +2,14 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.25.1] - 2027-01-02
+
+### Fixed
+- **Notification Settings Persistence & UI Reliability (`NotificationContext.tsx`, `SettingsPage.tsx`, `ThemeContext.tsx`, `notification-sound.ts`, `index.css`)**:
+  - Fixed `SettingsPage.tsx` overwriting saved notification preferences with a stale mount-time snapshot when clicking **Save Settings** or changing **Theme Preset** / **Color Mode**.
+  - Serialized and coalesced `settingsService.saveProfile` writes in `NotificationContext.tsx` with synchronous ref updates and optimistic `ThemeContext` sync so rapid consecutive toggles (switches and category mutes) never revert each other, and protected read-only (`viewer`) local edits from being overwritten during session/profile hydration.
+  - Resumed suspended `AudioContext` instances in `playNotificationChime()` for reliable chime playback, increased dark-mode toast close-button CSS specificity over Sonner's runtime styles, and updated `frontend/e2e/wails-mocks.mjs` with stateful profile/notification mocks.
+
 ## [2.25.0] - 2027-01-02
 
 ### Added
