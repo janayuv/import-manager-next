@@ -219,14 +219,15 @@ describe('Stage 3 Auth & Shell', () => {
 
     await waitFor(() => {
       expect(securityService.authenticate).toHaveBeenCalledWith('admin', 'StrongPass1', false);
-      expect(screen.getByRole('button', { name: /Security & Diagnostics/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Admin/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Security & Diagnostics/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Admin/i }));
+    expect(screen.getByText('Security & Diagnostics')).toBeInTheDocument();
     expect(screen.getByText('Security Center')).toBeInTheDocument();
   });
 
-  it('toggles sidebar hide/unhide, expands/collapses categories, persists state, and switches Light/System/Dark mode', async () => {
+  it('navigates via top menu bar without sidebar, toggles compact density, persists state, and switches Light/System/Dark mode', async () => {
     window.localStorage.clear();
     vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
       needsSetup: false,
@@ -261,50 +262,45 @@ describe('Stage 3 Auth & Shell', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Hide sidebar' })).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
-    expect(screen.getByRole('complementary', { name: 'Sidebar' })).toHaveAttribute('data-collapsed', 'true');
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Shipments' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Sidebar' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }));
-    expect(screen.getByRole('complementary', { name: 'Sidebar' })).toHaveAttribute('data-collapsed', 'false');
-
-    // Dashboard is pinned; all 8 categories start collapsed
+    // Dashboard is pinned; top menu bar categories start closed
     expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument();
-    const expectedCategories = [
+    const expectedMenus = [
       'Import Shipment',
-      'Procurement & Payments',
+      'Procurement',
       'Customs',
       'Expenses & Reports',
       'Master Data',
-      'Data & System',
-      'Automation & Ops',
-      'Security & Diagnostics',
+      'Tally Prime',
+      'Admin',
     ];
-    for (const category of expectedCategories) {
-      expect(screen.getByRole('button', { name: new RegExp(category, 'i') })).toHaveAttribute('aria-expanded', 'false');
+    for (const menu of expectedMenus) {
+      expect(screen.getByRole('button', { name: new RegExp(menu, 'i') })).toHaveAttribute('aria-expanded', 'false');
     }
-    expect(screen.queryByRole('link', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
 
-    // Expanding Customs reveals its items and persists state
+    // Opening Customs reveals its items
     const customsToggle = screen.getByRole('button', { name: /Customs/i });
     fireEvent.click(customsToggle);
     expect(customsToggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'CEPA Savings Details' })).toBeInTheDocument();
-    expect(JSON.parse(window.localStorage.getItem('im_sidebar_expanded_groups') || '{}')).toMatchObject({
-      customs: true,
-    });
+    expect(screen.getByRole('menuitem', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'CEPA Savings Details' })).toBeInTheDocument();
 
-    // Collapsing Customs hides its items again
+    // Clicking Customs again closes its items
     fireEvent.click(customsToggle);
     expect(customsToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('link', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'RoDTEP Scrips' })).not.toBeInTheDocument();
+
+    // Density toggle persists im_ui_density
+    const densityBtn = screen.getByRole('button', { name: /Toggle compact density/i });
+    fireEvent.click(densityBtn);
+    const afterClick = document.documentElement.getAttribute('data-density');
+    expect(['compact', 'comfortable']).toContain(afterClick);
+    expect(window.localStorage.getItem('im_ui_density')).toBe(afterClick);
 
     fireEvent.click(screen.getByRole('button', { name: 'Dark mode' }));
     await waitFor(() => {
@@ -317,9 +313,9 @@ describe('Stage 3 Auth & Shell', () => {
     });
   });
 
-  it('auto-expands the active route category and handles corrupted sidebar storage safely', async () => {
+  it('highlights the active route menu and handles corrupted density storage safely', async () => {
     window.localStorage.clear();
-    window.localStorage.setItem('im_sidebar_expanded_groups', '{not-valid-json');
+    window.localStorage.setItem('im_ui_density', 'invalid-density-value');
     window.location.hash = '#/rodtep';
 
     vi.mocked(securityService.getAuthSetupStatus).mockResolvedValue({
@@ -355,10 +351,10 @@ describe('Stage 3 Auth & Shell', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Customs/i })).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('button', { name: /Customs/i })).toHaveAttribute('data-active', 'true');
     });
-    expect(screen.getByRole('link', { name: 'RoDTEP Scrips' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Import Shipment/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /Customs/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /Import Shipment/i })).toHaveAttribute('data-active', 'false');
   });
 
   it('supports Forgot password? reset using Google Authenticator when totpEnabled is true', async () => {
@@ -599,10 +595,11 @@ describe('Stage 3 Auth & Shell', () => {
       expect(screen.getByText('Security Center')).toBeInTheDocument();
     });
 
-    // Sign out manually via sidebar/header Sign Out button
-    const signOutButton = screen.getAllByRole('button', { name: /Sign Out/i })[0];
-    expect(signOutButton).toBeDefined();
-    fireEvent.click(signOutButton!);
+    // Sign out manually via Account menu in header
+    const accountMenuBtn = screen.getByRole('button', { name: /Account menu/i });
+    fireEvent.click(accountMenuBtn);
+    const signOutButton = screen.getByRole('menuitem', { name: /Sign Out/i });
+    fireEvent.click(signOutButton);
 
     await waitFor(() => {
       expect(screen.getByText('Desktop Sign-In')).toBeInTheDocument();
@@ -652,7 +649,8 @@ describe('Stage 3 Auth & Shell', () => {
     });
 
     vi.mocked(toast.dismiss).mockClear();
-    const targetLink = screen.getAllByRole('link', { name: /BOE Entry|Shipments/i })[0]!;
+    fireEvent.click(screen.getByRole('button', { name: /Import Shipment/i }));
+    const targetLink = screen.getByRole('menuitem', { name: /Shipments/i });
     fireEvent.click(targetLink);
 
     await waitFor(() => {

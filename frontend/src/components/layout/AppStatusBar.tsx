@@ -21,7 +21,7 @@ export function AppStatusBar({
       role="contentinfo"
       aria-label="Desktop status bar"
       className={cn(
-        'flex h-7 shrink-0 items-center justify-between border-t border-border bg-card/95 px-3 text-[11px] text-muted-foreground select-none backdrop-blur-xs',
+        'flex h-6 shrink-0 items-center justify-between border-t border-border bg-card/95 px-3 text-[11px] text-muted-foreground select-none backdrop-blur-xs',
         className,
       )}
     >

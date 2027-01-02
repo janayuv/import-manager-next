@@ -6,55 +6,27 @@ import { gmailAgentService } from '@/services/gmail-agent-service';
 import { insuranceService } from '@/services/insurance-service';
 import { GmailAgentBridge } from '@/components/gmail/GmailAgentBridge';
 import {
-  Activity,
-  AlertTriangle,
   ArrowUpCircle,
-  Award,
-  BadgePercent,
-  BarChart3,
   Bot,
-  Box,
-  Calculator,
   ChevronDown,
   ChevronRight,
-  Compass,
-  CreditCard,
-  Database,
-  FileCheck2,
-  FileSpreadsheet,
-  FileText,
   HelpCircle,
-  History,
-  KeyRound,
-  Landmark,
-  LayoutDashboard,
-  Link2,
-  ListChecks,
   LogOut,
-  Mail,
   Menu,
-  PackageSearch,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Receipt,
-  Scale,
+  Rows3,
   Search,
-  Send,
-  Settings,
-  Shield,
-  ShieldAlert,
-  Ship,
-  ShoppingBag,
-  SlidersHorizontal,
-  Trash2,
-  Truck,
-  Users,
-  Wand2,
-  Wrench,
+  User,
   X,
 } from 'lucide-react';
 import { ThemeModeToggle } from '@/components/layout/ThemeModeToggle';
+import { TopMenuBar } from '@/components/layout/TopMenuBar';
 import { AppStatusBar } from '@/components/layout/AppStatusBar';
+import {
+  isNavItemActive,
+  NAV_GROUPS,
+  PINNED_NAV_ITEMS,
+  type NavItem,
+} from '@/components/layout/nav-config';
 import { NotificationCenter } from '@/components/notifications/NotificationCenter';
 import { CommandPaletteDialog } from '@/components/system/CommandPaletteDialog';
 import { KeyboardShortcutsDialog } from '@/components/system/KeyboardShortcutsDialog';
@@ -72,141 +44,29 @@ import { emitAppAction, subscribeAppActions } from '@/lib/app-events';
 import { tallyService } from '@/services/tally-service';
 import { cn } from '@/lib/utils';
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-  permission?: string;
-  badgeKey?: 'gmailPending' | 'insuranceOverdue';
-}
+type UiDensity = 'comfortable' | 'compact';
 
-interface NavGroup {
-  id: string;
-  title: string;
-  desktopOnly?: boolean;
-  items: NavItem[];
-}
+const DENSITY_STORAGE_KEY = 'im_ui_density';
+const MOBILE_GROUPS_STORAGE_KEY = 'im_mobile_expanded_groups';
 
-const PINNED_NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-];
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    id: 'import-shipment',
-    title: 'Import Shipment',
-    items: [
-      {
-        to: '/gmail-agent',
-        label: 'Email AI Inbox',
-        icon: Mail,
-        permission: 'data.read',
-        badgeKey: 'gmailPending',
-      },
-      { to: '/shipments', label: 'Shipments', icon: Ship, badgeKey: 'insuranceOverdue' },
-      { to: '/shipment-wizard', label: 'Shipment Wizard', icon: ListChecks, permission: 'data.read' },
-      { to: '/transit-shipments', label: 'Transit Tracker', icon: Compass },
-      { to: '/invoices', label: 'Invoices', icon: FileText },
-      { to: '/invoice-wizard', label: 'Invoice Wizard', icon: Wand2 },
-    ],
-  },
-  {
-    id: 'procurement-payments',
-    title: 'Procurement & Payments',
-    items: [
-      { to: '/purchase-orders', label: 'Purchase Orders', icon: ShoppingBag },
-      { to: '/payments', label: 'Payments & Annexures', icon: CreditCard },
-      { to: '/advance-reconciliation', label: 'Advance & Material Tracker', icon: Scale },
-    ],
-  },
-  {
-    id: 'customs',
-    title: 'Customs',
-    items: [
-      { to: '/boe-entry', label: 'BOE Entry', icon: Calculator },
-      { to: '/boe', label: 'BOE Registry', icon: FileSpreadsheet },
-      { to: '/reconciled-boe', label: 'Reconciled BOEs', icon: FileCheck2 },
-      { to: '/cbic-rates', label: 'CBIC Rates', icon: Landmark },
-      { to: '/rodtep', label: 'RoDTEP Scrips', icon: Award },
-      { to: '/cepa-savings', label: 'CEPA Savings Details', icon: BadgePercent, permission: 'data.read' },
-    ],
-  },
-  {
-    id: 'expenses-reports',
-    title: 'Expenses & Reports',
-    items: [
-      { to: '/expenses', label: 'Expenses', icon: Receipt },
-      { to: '/expense-reports', label: 'Expense Reports', icon: BarChart3 },
-      { to: '/reports/landed-cost', label: 'Landed Cost Report', icon: PackageSearch },
-      { to: '/part-analysis', label: 'Part Period Analysis', icon: History },
-      { to: '/reports/monthly-imports', label: 'Monthly Import Report', icon: FileSpreadsheet, permission: 'data.read' },
-    ],
-  },
-  {
-    id: 'master-data',
-    title: 'Master Data',
-    items: [
-      { to: '/suppliers', label: 'Suppliers', icon: Users },
-      { to: '/items', label: 'Item Master', icon: Box },
-    ],
-  },
-  {
-    id: 'tally-prime',
-    title: 'Tally Prime',
-    desktopOnly: true,
-    items: [
-      { to: '/tally-push', label: 'Tally Voucher Push', icon: Send, permission: 'data.read' },
-      { to: '/tally-expenses', label: 'Expense Vouchers', icon: Receipt, permission: 'data.read' },
-      { to: '/tally-mapping', label: 'Tally Name Mapping', icon: Link2, permission: 'data.read' },
-    ],
-  },
-  {
-    id: 'data-system',
-    title: 'Data & System',
-    items: [
-      { to: '/database', label: 'Database & Backups', icon: Database, permission: 'backup.create' },
-      { to: '/recycle-bin', label: 'Recycle Bin', icon: Trash2, permission: 'recycle_bin.view' },
-      { to: '/settings', label: 'Settings', icon: Settings },
-    ],
-  },
-  {
-    id: 'automation-ops',
-    title: 'Automation & Ops',
-    items: [
-      { to: '/admin/operations-center', label: 'Operations Center', icon: Truck, permission: 'automation.ops_center' },
-      { to: '/admin/automation-center', label: 'Automation Center', icon: Bot, permission: 'automation.view' },
-      { to: '/admin/automation-rules', label: 'Automation Rules', icon: SlidersHorizontal, permission: 'automation.view' },
-    ],
-  },
-  {
-    id: 'security-diagnostics',
-    title: 'Security & Diagnostics',
-    items: [
-      { to: '/admin/security-center', label: 'Security Center', icon: Shield, permission: 'security.session_read' },
-      { to: '/admin/roles-permissions', label: 'Roles & Permissions', icon: KeyRound, permission: 'role.read' },
-      { to: '/admin/activity-log', label: 'Audit Trail', icon: History, permission: 'admin.activity_log' },
-      { to: '/admin/user-activity', label: 'User Activity', icon: Activity, permission: 'admin.user_activity' },
-      { to: '/admin/system-health', label: 'System Health', icon: ShieldAlert, permission: 'admin.system_health' },
-      { to: '/admin/system-tools', label: 'System Tools', icon: Wrench, permission: 'admin.system_tools' },
-      { to: '/admin/error-center', label: 'Error Center', icon: AlertTriangle, permission: 'admin.system_health' },
-    ],
-  },
-];
-
-const SIDEBAR_STORAGE_KEY = 'im_sidebar_hidden';
-const SIDEBAR_GROUPS_STORAGE_KEY = 'im_sidebar_expanded_groups';
-
-function readInitialSidebarHidden(): boolean {
+function readInitialDensity(): UiDensity {
   try {
-    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    const stored = window.localStorage.getItem(DENSITY_STORAGE_KEY);
+    if (stored === 'compact' || stored === 'comfortable') {
+      return stored;
+    }
   } catch {
-    return false;
+    // Ignore storage errors in restricted WebViews.
   }
+  if (typeof window !== 'undefined' && window.innerWidth <= 1440) {
+    return 'compact';
+  }
+  return 'comfortable';
 }
 
-function readInitialExpandedGroups(): Record<string, boolean> {
+function readInitialMobileExpandedGroups(): Record<string, boolean> {
   try {
-    const raw = window.localStorage.getItem(SIDEBAR_GROUPS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(MOBILE_GROUPS_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -224,21 +84,18 @@ function readInitialExpandedGroups(): Record<string, boolean> {
   }
 }
 
-function isNavItemActive(pathname: string, to: string): boolean {
-  if (to === '/') return pathname === '/';
-  return pathname === to || pathname.startsWith(`${to}/`);
-}
-
 export function AppShell() {
   const location = useLocation();
   const { session, setupStatus, hasPermission, logout } = useAuth();
   const { isSwitching } = useCompany();
   const [tallyPushWaiting, setTallyPushWaiting] = React.useState(false);
-  const [sidebarHidden, setSidebarHidden] = React.useState<boolean>(() => readInitialSidebarHidden());
+  const [density, setDensity] = React.useState<UiDensity>(() => readInitialDensity());
   const [expandedGroups, setExpandedGroups] = React.useState<Record<string, boolean>>(() =>
-    readInitialExpandedGroups(),
+    readInitialMobileExpandedGroups(),
   );
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const accountMenuRef = React.useRef<HTMLDivElement>(null);
   const [updateOpen, setUpdateOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [copilotOpen, setCopilotOpen] = React.useState(false);
@@ -253,18 +110,25 @@ export function AppShell() {
   const [insuranceOverdueCount, setInsuranceOverdueCount] = React.useState(0);
   const canReadData = hasPermission('data.read');
 
-  const toggleSidebar = React.useCallback((hidden: boolean) => {
-    setSidebarHidden(hidden);
-    try {
-      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(hidden));
-    } catch {
-      // Ignore storage errors in restricted WebViews.
-    }
+  const toggleDensity = React.useCallback((next?: UiDensity) => {
+    setDensity((prev) => {
+      const resolved = next ?? (prev === 'compact' ? 'comfortable' : 'compact');
+      try {
+        window.localStorage.setItem(DENSITY_STORAGE_KEY, resolved);
+      } catch {
+        // Ignore storage errors in restricted WebViews.
+      }
+      return resolved;
+    });
   }, []);
+
+  React.useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+  }, [density]);
 
   const persistExpandedGroups = React.useCallback((next: Record<string, boolean>) => {
     try {
-      window.localStorage.setItem(SIDEBAR_GROUPS_STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(MOBILE_GROUPS_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage errors in restricted WebViews.
     }
@@ -282,6 +146,8 @@ export function AppShell() {
   );
 
   React.useEffect(() => {
+    setAccountMenuOpen(false);
+    setMobileNavOpen(false);
     const activeGroup = NAV_GROUPS.find((group) =>
       group.items.some((item) => isNavItemActive(location.pathname, item.to)),
     );
@@ -293,6 +159,26 @@ export function AppShell() {
       return next;
     });
   }, [location.pathname, persistExpandedGroups]);
+
+  React.useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [accountMenuOpen]);
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -313,7 +199,7 @@ export function AppShell() {
         setCommandPaletteOpen((prev) => !prev);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        toggleSidebar(!sidebarHidden);
+        toggleDensity();
       } else if (
         !e.defaultPrevented &&
         !isInput &&
@@ -331,7 +217,7 @@ export function AppShell() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sidebarHidden, toggleSidebar]);
+  }, [toggleDensity]);
 
   React.useEffect(() => {
     return subscribeAppActions((action) => {
@@ -445,7 +331,7 @@ export function AppShell() {
     };
   }, [canReadData]);
 
-  const renderNavLink = (item: NavItem, collapsed: boolean, onNavigate?: () => void) => {
+  const renderMobileNavLink = (item: NavItem, onNavigate: () => void) => {
     const Icon = item.icon;
     return (
       <NavLink
@@ -457,8 +343,7 @@ export function AppShell() {
         onClick={onNavigate}
         className={({ isActive }) =>
           cn(
-            'ui-touch-target flex items-center rounded-md text-sm font-medium transition-colors',
-            collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-2.5 py-1.5',
+            'ui-touch-target flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors',
             isActive
               ? 'bg-primary text-primary-foreground shadow-2xs'
               : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
@@ -466,8 +351,8 @@ export function AppShell() {
         }
       >
         <Icon className="h-4 w-4 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
-        {!collapsed && <span className="truncate">{item.label}</span>}
-        {!collapsed && item.badgeKey === 'gmailPending' && gmailPendingCount > 0 && (
+        <span className="truncate">{item.label}</span>
+        {item.badgeKey === 'gmailPending' && gmailPendingCount > 0 && (
           <Badge
             variant="secondary"
             className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
@@ -476,7 +361,7 @@ export function AppShell() {
             {gmailPendingCount}
           </Badge>
         )}
-        {!collapsed && item.badgeKey === 'insuranceOverdue' && insuranceOverdueCount > 0 && (
+        {item.badgeKey === 'insuranceOverdue' && insuranceOverdueCount > 0 && (
           <Badge
             variant="destructive"
             className="ml-auto h-5 min-w-5 justify-center px-1.5 text-[10px] font-semibold"
@@ -490,7 +375,7 @@ export function AppShell() {
     );
   };
 
-  const renderNavGroups = (collapsed: boolean, navScope: 'desktop' | 'mobile', onNavigate?: () => void) => {
+  const renderMobileNavGroups = (onNavigate: () => void) => {
     const visiblePinned = PINNED_NAV_ITEMS.filter(
       (item) => !item.permission || hasPermission(item.permission),
     );
@@ -499,27 +384,18 @@ export function AppShell() {
       <>
         {visiblePinned.length > 0 && (
           <div className="space-y-1">
-            {visiblePinned.map((item) => renderNavLink(item, collapsed, onNavigate))}
+            {visiblePinned.map((item) => renderMobileNavLink(item, onNavigate))}
           </div>
         )}
         {NAV_GROUPS.map((group) => {
-          if (group.desktopOnly && navScope === 'mobile') return null;
+          if (group.desktopOnly) return null;
           const visibleItems = group.items.filter(
             (item) => !item.permission || hasPermission(item.permission),
           );
           if (visibleItems.length === 0) return null;
 
-          if (collapsed) {
-            return (
-              <div key={group.id} className="space-y-1">
-                <div className="mx-auto my-2 h-px w-8 bg-border" />
-                {visibleItems.map((item) => renderNavLink(item, true, onNavigate))}
-              </div>
-            );
-          }
-
           const isOpen = Boolean(expandedGroups[group.id]);
-          const panelId = `nav-group-${navScope}-${group.id}`;
+          const panelId = `nav-group-mobile-${group.id}`;
           const hasActiveItem = visibleItems.some((item) => isNavItemActive(location.pathname, item.to));
           const hasGmailPendingBadge =
             gmailPendingCount > 0 && visibleItems.some((item) => item.badgeKey === 'gmailPending');
@@ -570,7 +446,7 @@ export function AppShell() {
               </button>
               {isOpen && (
                 <div id={panelId} className="space-y-0.5 pl-1">
-                  {visibleItems.map((item) => renderNavLink(item, false, onNavigate))}
+                  {visibleItems.map((item) => renderMobileNavLink(item, onNavigate))}
                 </div>
               )}
             </div>
@@ -581,10 +457,15 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex min-h-screen md:h-screen md:overflow-hidden bg-background text-foreground">
+    <div className="flex min-h-screen md:h-screen md:overflow-hidden flex-col bg-background text-foreground">
       <GmailAgentBridge />
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden" role="dialog" aria-modal="true" aria-label="Mobile navigation">
+        <div
+          className="fixed inset-0 z-50 flex md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation"
+        >
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-xs"
             onClick={() => setMobileNavOpen(false)}
@@ -609,7 +490,7 @@ export function AppShell() {
               </Button>
             </div>
             <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-4" aria-label="Mobile navigation">
-              {renderNavGroups(false, 'mobile', () => setMobileNavOpen(false))}
+              {renderMobileNavGroups(() => setMobileNavOpen(false))}
             </nav>
             <div className="space-y-2 border-t border-border p-3">
               <div className="flex items-center justify-between gap-2">
@@ -627,157 +508,89 @@ export function AppShell() {
                   <span>Updates</span>
                 </Button>
               </div>
+              {session && (
+                <div className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{session.username}</p>
+                    <p className="truncate text-xs text-muted-foreground">{session.role}</p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 w-8 p-0"
+                    onClick={() => void logout()}
+                    title="Sign out"
+                    aria-label="Sign out"
+                  >
+                    <LogOut className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      <aside
-        aria-label="Sidebar"
-        data-collapsed={sidebarHidden}
-        className={cn(
-          'hidden md:flex shrink-0 flex-col border-r border-border bg-card transition-[width] duration-200',
-          sidebarHidden ? 'w-16' : 'w-64',
-        )}
-      >
-        <div className={cn('border-b border-border py-4', sidebarHidden ? 'px-2' : 'px-4')}>
-          {sidebarHidden ? (
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
-                onClick={() => toggleSidebar(false)}
-                title="Show sidebar"
-                aria-label="Show sidebar"
-              >
-                <PanelLeftOpen className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
-              </Button>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-base font-bold tracking-tight">Import Manager</span>
-                  <Badge variant="outline">Next</Badge>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 w-8 shrink-0 p-0 text-muted-foreground hover:text-foreground"
-                  onClick={() => toggleSidebar(true)}
-                  title="Hide sidebar"
-                  aria-label="Hide sidebar"
-                >
-                  <PanelLeftClose className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
-                </Button>
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground">Desktop Customs &amp; ERP</p>
-            </>
-          )}
-        </div>
+      {setupStatus?.recoveryMode && (
+        <StatusBanner
+          variant="warning"
+          className="rounded-none border-x-0 border-t-0 px-4 sm:px-6 py-2 text-xs"
+          title="Emergency Recovery Mode Active (--recovery)"
+          description="Use Sign-In Recovery Tools only for local administration recovery."
+          action={<Badge variant="warning">Recovery</Badge>}
+        />
+      )}
+      {isSwitching && tallyPushWaiting && (
+        <StatusBanner
+          variant="warning"
+          className="rounded-none border-x-0 border-t-0 px-4 sm:px-6 py-2 text-xs"
+          title="Waiting for Tally push to finish"
+          description="A live Tally voucher push is completing before switching company databases."
+        />
+      )}
 
-        <nav
-          className={cn('flex-1 overflow-y-auto py-4 space-y-2', sidebarHidden ? 'px-2' : 'px-3')}
-          aria-label="Primary navigation"
-        >
-          {renderNavGroups(sidebarHidden, 'desktop')}
-        </nav>
-
-        <div className={cn('space-y-2 border-t border-border', sidebarHidden ? 'p-2' : 'p-3')}>
-          <div className="flex flex-col items-center gap-2">
-            <ThemeModeToggle vertical={sidebarHidden} />
-            <Button
-              variant="outline"
-              size="sm"
-              className={sidebarHidden ? 'h-8 w-8 p-0' : 'h-8 w-full justify-center gap-1.5 px-2 text-xs'}
-              onClick={() => setUpdateOpen(true)}
-              title="Check for updates from GitHub"
-              aria-label="Check for updates"
-            >
-              <ArrowUpCircle className="h-4 w-4 shrink-0 text-primary" strokeWidth={ICON_STROKE_WIDTH} />
-              {!sidebarHidden && <span>Updates</span>}
-            </Button>
-          </div>
-          {session &&
-            (sidebarHidden ? (
-              <div className="flex justify-center">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 w-8 p-0"
-                  onClick={() => void logout()}
-                  title={`Sign out (${session.username})`}
-                  aria-label="Sign out"
-                >
-                  <LogOut className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
-                </Button>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{session.username}</p>
-                  <p className="truncate text-xs text-muted-foreground">{session.role}</p>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 w-8 p-0"
-                  onClick={() => void logout()}
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
-                </Button>
-              </div>
-            ))}
-        </div>
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        {setupStatus?.recoveryMode && (
-          <StatusBanner
-            variant="warning"
-            className="rounded-none border-x-0 border-t-0 px-4 sm:px-6 py-2 text-xs"
-            title="Emergency Recovery Mode Active (--recovery)"
-            description="Use Sign-In Recovery Tools only for local administration recovery."
-            action={<Badge variant="warning">Recovery</Badge>}
-          />
-        )}
-        {isSwitching && tallyPushWaiting && (
-          <StatusBanner
-            variant="warning"
-            className="rounded-none border-x-0 border-t-0 px-4 sm:px-6 py-2 text-xs"
-            title="Waiting for Tally push to finish"
-            description="A live Tally voucher push is completing before switching company databases."
-          />
-        )}
-
-        {/* Desktop & Tablet Quick Header & Command Trigger */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/60 px-3 sm:px-4 backdrop-blur-xs">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+      {/* Classic Desktop 2-Row Top Menu Header */}
+      <header className="relative z-30 shrink-0 border-b border-border bg-card/95 backdrop-blur-xs">
+        {/* Row 1: Utility & Workspace Bar */}
+        <div className="flex h-10 items-center justify-between gap-2 px-3">
+          <div className="flex min-w-0 items-center gap-2">
             <Button
               variant="ghost"
               size="icon"
-              className="md:hidden h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+              className="md:hidden h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
             >
               <Menu className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
             </Button>
+
+            <NavLink
+              to="/"
+              end
+              className="hidden sm:inline-flex items-center gap-1.5 shrink-0 text-sm font-bold tracking-tight text-foreground hover:text-primary transition-colors"
+            >
+              <span>Import Manager</span>
+              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                Next
+              </Badge>
+            </NavLink>
+
+            <span className="hidden sm:inline h-4 w-px bg-border" aria-hidden="true" />
+
             <CompanySwitcher />
+
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label="Open command palette"
-              className="h-8 gap-2 bg-background/80 px-2.5 sm:px-3 text-xs font-normal text-muted-foreground hover:text-foreground"
+              className="h-7 gap-1.5 bg-background/80 px-2 sm:px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground"
             >
               <Search className="h-3.5 w-3.5" strokeWidth={ICON_STROKE_WIDTH} />
-              <span className="hidden sm:inline">Search commands, shipments, parts...</span>
-              <span className="sm:hidden">Search...</span>
-              <kbd className="hidden sm:inline-flex h-4 items-center rounded border border-border bg-muted px-1.5 font-mono text-[10px]">
+              <span className="hidden lg:inline">Search commands, shipments, parts...</span>
+              <span className="hidden sm:inline lg:hidden">Search...</span>
+              <kbd className="hidden sm:inline-flex h-4 items-center rounded border border-border bg-muted px-1 font-mono text-[10px]">
                 Ctrl+K
               </kbd>
             </Button>
@@ -789,7 +602,7 @@ export function AppShell() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-2.5 text-xs font-medium text-primary hover:bg-primary/10"
+                className="h-7 gap-1.5 border-primary/30 bg-primary/5 px-2 text-xs font-medium text-primary hover:bg-primary/10"
                 onClick={() => setCopilotOpen(true)}
                 title="Ask Import Manager AI Copilot (Ctrl+Shift+K)"
                 aria-label="Ask AI Copilot"
@@ -798,33 +611,157 @@ export function AppShell() {
                 <span className="hidden sm:inline">Ask AI</span>
               </Button>
             )}
+
             <NotificationCenter />
+
             <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 text-muted-foreground hover:text-foreground"
-              onClick={() => setShortcutsOpen(true)}
-              title="Keyboard Shortcuts (?)"
-              aria-label="Keyboard Shortcuts"
+              type="button"
+              variant={density === 'compact' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="hidden md:inline-flex h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => toggleDensity()}
+              aria-label="Toggle compact density"
+              aria-pressed={density === 'compact'}
+              title={`Display density: ${density === 'compact' ? 'Compact' : 'Comfortable'} (Ctrl+B)`}
             >
-              <HelpCircle className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
+              <Rows3 className="h-3.5 w-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+              <span className="hidden xl:inline">
+                {density === 'compact' ? 'Compact' : 'Comfortable'}
+              </span>
             </Button>
+
+            <div className="hidden sm:block">
+              <ThemeModeToggle compact />
+            </div>
+
+            {session ? (
+              <div ref={accountMenuRef} className="relative">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2 text-xs font-medium"
+                  onClick={() => setAccountMenuOpen((prev) => !prev)}
+                  aria-label="Account menu"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                >
+                  <User className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={ICON_STROKE_WIDTH} />
+                  <span className="max-w-[100px] truncate">{session.username}</span>
+                  <ChevronDown
+                    className={cn(
+                      'h-3 w-3 text-muted-foreground transition-transform duration-150',
+                      accountMenuOpen && 'rotate-180',
+                    )}
+                    strokeWidth={ICON_STROKE_WIDTH}
+                  />
+                </Button>
+
+                {accountMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Account options"
+                    className="absolute right-0 top-full mt-1 z-50 w-56 rounded-md border border-border bg-card p-1.5 text-card-foreground shadow-lg"
+                  >
+                    <div className="border-b border-border/60 px-2.5 py-2 mb-1">
+                      <p className="truncate text-xs font-semibold text-foreground">
+                        {session.username}
+                      </p>
+                      <p className="truncate text-[11px] text-muted-foreground capitalize">
+                        {session.role}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setUpdateOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground/85 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                    >
+                      <ArrowUpCircle
+                        className="h-3.5 w-3.5 shrink-0 text-primary"
+                        strokeWidth={ICON_STROKE_WIDTH}
+                      />
+                      <span>Check for Updates</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setShortcutsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground/85 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                    >
+                      <HelpCircle
+                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                        strokeWidth={ICON_STROKE_WIDTH}
+                      />
+                      <span>Keyboard Shortcuts (?)</span>
+                    </button>
+                    <div className="my-1 h-px bg-border/60" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        void logout();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="h-3.5 w-3.5 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  onClick={() => setUpdateOpen(true)}
+                  title="Check for updates from GitHub"
+                  aria-label="Check for updates"
+                >
+                  <ArrowUpCircle className="h-4 w-4 text-primary" strokeWidth={ICON_STROKE_WIDTH} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  onClick={() => setShortcutsOpen(true)}
+                  title="Keyboard Shortcuts (?)"
+                  aria-label="Keyboard Shortcuts"
+                >
+                  <HelpCircle className="h-4 w-4" strokeWidth={ICON_STROKE_WIDTH} />
+                </Button>
+              </>
+            )}
           </div>
-        </header>
+        </div>
 
-        <main className="@container flex-1 overflow-y-auto [scrollbar-gutter:stable] p-4 sm:p-6">
-          <React.Suspense
-            fallback={<LoadingState label="Loading workspace module..." />}
-          >
-            <Outlet />
-          </React.Suspense>
-        </main>
-
-        <AppStatusBar
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
+        {/* Row 2: Desktop Module Menu Bar */}
+        <TopMenuBar
+          hasPermission={hasPermission}
+          gmailPendingCount={gmailPendingCount}
+          insuranceOverdueCount={insuranceOverdueCount}
         />
-      </div>
+      </header>
+
+      <main className="@container flex-1 overflow-y-auto [scrollbar-gutter:stable] px-3 py-3 sm:px-4 sm:py-3.5">
+        <React.Suspense fallback={<LoadingState label="Loading workspace module..." />}>
+          <Outlet />
+        </React.Suspense>
+      </main>
+
+      <AppStatusBar
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
 
       <CommandPaletteDialog
         open={commandPaletteOpen}

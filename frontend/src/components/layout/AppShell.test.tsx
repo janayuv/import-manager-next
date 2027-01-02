@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/components/layout/AppShell';
@@ -114,7 +114,7 @@ describe('AppShell overdue insurance badge', () => {
 
     fireEvent.click(importShipmentBtn);
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Shipments/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Shipments/i })).toBeInTheDocument();
       expect(screen.getByLabelText(/2 overdue insurance polic/i)).toHaveTextContent('2');
     });
 
@@ -150,7 +150,72 @@ describe('AppShell overdue insurance badge', () => {
     const groupBtn = await screen.findByRole('button', { name: /Expenses & Reports/i });
     fireEvent.click(groupBtn);
 
-    const link = await screen.findByRole('link', { name: /Monthly Import Report/i });
+    const link = await screen.findByRole('menuitem', { name: /Monthly Import Report/i });
     expect(link).toHaveAttribute('href', '/reports/monthly-imports');
+  });
+
+  it('renders top menu bar without sidebar, supports hover-switch & Escape, Admin grouped sections, density toggle, and account menu', async () => {
+    vi.mocked(insuranceService.getOverdueCount).mockResolvedValue(0);
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole('complementary', { name: 'Sidebar' })).not.toBeInTheDocument();
+    const nav = await screen.findByRole('navigation', { name: 'Primary navigation' });
+    expect(within(nav).getByRole('link', { name: 'Dashboard' })).toBeInTheDocument();
+
+    for (const menuLabel of [
+      'Import Shipment',
+      'Procurement',
+      'Customs',
+      'Expenses & Reports',
+      'Master Data',
+      'Tally Prime',
+      'Admin',
+    ]) {
+      expect(within(nav).getByRole('button', { name: new RegExp(menuLabel, 'i') })).toBeInTheDocument();
+    }
+
+    // Click Customs -> hover-switch to Master Data -> Escape closes
+    const customsBtn = within(nav).getByRole('button', { name: /Customs/i });
+    const masterDataBtn = within(nav).getByRole('button', { name: /Master Data/i });
+    fireEvent.click(customsBtn);
+    expect(customsBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(within(nav).getByRole('menuitem', { name: /BOE Entry/i })).toBeInTheDocument();
+
+    fireEvent.mouseEnter(masterDataBtn);
+    expect(masterDataBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(customsBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nav).getByRole('menuitem', { name: /Suppliers/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(masterDataBtn, { key: 'Escape' });
+    expect(masterDataBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Admin dropdown shows Data & System items (Settings is always visible)
+    const adminBtn = within(nav).getByRole('button', { name: /Admin/i });
+    fireEvent.click(adminBtn);
+    expect(within(nav).getByRole('menuitem', { name: /Settings/i })).toBeInTheDocument();
+
+    // Density toggle button & Ctrl+B
+    const densityBtn = screen.getByRole('button', { name: /Toggle compact density/i });
+    const initialDensity = document.documentElement.getAttribute('data-density');
+    fireEvent.click(densityBtn);
+    const toggledDensity = initialDensity === 'compact' ? 'comfortable' : 'compact';
+    expect(document.documentElement.getAttribute('data-density')).toBe(toggledDensity);
+    expect(window.localStorage.getItem('im_ui_density')).toBe(toggledDensity);
+
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    expect(document.documentElement.getAttribute('data-density')).toBe(initialDensity);
+
+    // Account menu opens with Updates, Shortcuts, and Sign Out
+    const accountBtn = screen.getByRole('button', { name: /Account menu/i });
+    fireEvent.click(accountBtn);
+    expect(screen.getByRole('menuitem', { name: /Check for Updates/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Sign Out/i })).toBeInTheDocument();
   });
 });

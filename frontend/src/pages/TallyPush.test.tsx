@@ -983,9 +983,10 @@ describe('TallyPushPage & TallyVoucherPreviewDialog', () => {
       </MemoryRouter>,
     );
 
-    const desktopSidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(desktopNav).getByRole('button', { name: /Tally Prime/i }));
     expect(
-      within(desktopSidebar).getByRole('link', { name: /Tally Voucher Push/i }),
+      within(desktopNav).getByRole('menuitem', { name: /Tally Voucher Push/i }),
     ).toHaveAttribute('href', '/tally-push');
 
     render(

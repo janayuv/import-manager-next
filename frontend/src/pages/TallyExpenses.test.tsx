@@ -296,9 +296,10 @@ describe('TallyExpensesPage & TallyExpensePreviewDialog', () => {
       </MemoryRouter>,
     );
 
-    const desktopSidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    fireEvent.click(within(desktopNav).getByRole('button', { name: /Tally Prime/i }));
     expect(
-      within(desktopSidebar).getByRole('link', { name: /Expense Vouchers/i }),
+      within(desktopNav).getByRole('menuitem', { name: /Expense Vouchers/i }),
     ).toHaveAttribute('href', '/tally-expenses');
 
     fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));

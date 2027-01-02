@@ -449,7 +449,7 @@ describe('GmailAgentBridge & Navigation', () => {
 
     fireEvent.click(importShipmentBtn);
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Email AI Inbox/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Email AI Inbox/i })).toBeInTheDocument();
       expect(screen.getByText('5')).toBeInTheDocument();
     });
   });

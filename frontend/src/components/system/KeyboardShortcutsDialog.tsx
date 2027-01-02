@@ -19,7 +19,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { key: 'Ctrl + K', description: 'Open spotlight Command Palette' },
       { key: 'Alt + Shift + N', description: 'Toggle Notification Center (Alerts & Activity)' },
       { key: '? or Ctrl + /', description: 'Open this Keyboard Shortcuts sheet' },
-      { key: 'Ctrl + B', description: 'Toggle / collapse sidebar navigation' },
+      { key: 'Ctrl + B', description: 'Toggle Compact / Comfortable laptop density' },
       { key: 'Esc', description: 'Close active modal, drawer, or dialog' },
     ],
   },

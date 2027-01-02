@@ -750,9 +750,11 @@ describe('TallyMappingPage', () => {
       </MemoryRouter>,
     );
 
-    const desktopSidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-    expect(within(desktopSidebar).getByRole('button', { name: /Tally Prime/i })).toBeInTheDocument();
-    expect(within(desktopSidebar).getByRole('link', { name: /Tally Name Mapping/i })).toHaveAttribute(
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const tallyBtn = within(desktopNav).getByRole('button', { name: /Tally Prime/i });
+    expect(tallyBtn).toBeInTheDocument();
+    fireEvent.click(tallyBtn);
+    expect(within(desktopNav).getByRole('menuitem', { name: /Tally Name Mapping/i })).toHaveAttribute(
       'href',
       '/tally-mapping',
     );
