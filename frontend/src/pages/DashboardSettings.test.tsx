@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { CompanyProvider } from '@/contexts/CompanyContext';
+import { NotificationProvider } from '@/contexts/NotificationContext';
+import { ThemeProvider } from '@/contexts/ThemeContext';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { dashboardService, settingsService } from '@/services/dashboard-settings-service';
@@ -31,6 +34,12 @@ vi.mock('@/services/security-service', () => ({
 vi.mock('@/services/dashboard-settings-service', () => ({
   dashboardService: {
     getOverview: vi.fn(),
+    getNotificationFeed: vi.fn().mockResolvedValue({
+      generatedAt: '',
+      criticalCount: 0,
+      totalCount: 0,
+      items: [],
+    }),
     invalidateCache: vi.fn(),
     rebuildDailySnapshot: vi.fn(),
   },
@@ -40,6 +49,17 @@ vi.mock('@/services/dashboard-settings-service', () => ({
     resetModuleDefaults: vi.fn(),
   },
   applyThemeProfile: vi.fn(),
+}));
+
+vi.mock('@/services/company-service', () => ({
+  companyService: {
+    listCompanies: vi.fn().mockResolvedValue([]),
+    getActiveCompany: vi.fn().mockResolvedValue({
+      id: 'comp_test',
+      name: 'Test Co',
+      shortCode: 'TST',
+    }),
+  },
 }));
 
 vi.mock('@/services/insurance-service', () => ({
@@ -273,5 +293,85 @@ describe('Stage 8: Real-Data Dashboard & Settings', () => {
     await waitFor(() =>
       expect(screen.getByText(/Per-Module Table Preferences \(16 Modules\)/i)).toBeInTheDocument()
     );
+  });
+
+  it('preserves notification settings when changing theme/mode and clicking Save Settings', async () => {
+    const mockProfile = {
+      schemaVersion: 1,
+      theme: 'default',
+      mode: 'light',
+      lineTotalDecimals: 2,
+      invoiceTotalDecimals: 2,
+      numberFormat: 'en-IN',
+      dateFormat: 'DD/MM/YYYY',
+      textFormat: 'preserve',
+      modules: {
+        shipment: {
+          visibleFields: [],
+          itemsPerPage: 10,
+          decimalPrecision: 2,
+          dateFormat: 'DD/MM/YYYY',
+          fieldCases: { shipmentType: 'uppercase' },
+        },
+      },
+      notifications: {
+        position: 'top-right',
+        quietMode: false,
+        soundEnabled: false,
+        showProgressBar: true,
+        compactMode: false,
+        mutedCategories: [] as string[],
+      },
+      updatedAt: '2026-11-19T10:00:00Z',
+    };
+
+    vi.mocked(settingsService.getProfile).mockResolvedValue(mockProfile);
+    vi.mocked(settingsService.saveProfile).mockImplementation(async (p) => p);
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <ThemeProvider>
+            <CompanyProvider>
+              <NotificationProvider>
+                <SettingsPage />
+              </NotificationProvider>
+            </CompanyProvider>
+          </ThemeProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const quietSwitch = await screen.findByRole('switch', { name: 'Quiet Mode' });
+    const soundSwitch = screen.getByRole('switch', { name: 'Alert Sound Chime' });
+    const tallyChip = screen.getByRole('button', { name: 'Tally Prime' });
+
+    fireEvent.click(quietSwitch);
+    fireEvent.click(soundSwitch);
+    fireEvent.click(tallyChip);
+
+    await waitFor(() => {
+      expect(quietSwitch).toHaveAttribute('aria-checked', 'true');
+      expect(soundSwitch).toHaveAttribute('aria-checked', 'true');
+      expect(tallyChip).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    // Save Settings must include the updated notification preferences
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+
+    await waitFor(() => {
+      const lastCall = vi.mocked(settingsService.saveProfile).mock.calls.at(-1)?.[0];
+      expect(lastCall?.notifications).toEqual(
+        expect.objectContaining({
+          quietMode: true,
+          soundEnabled: true,
+          mutedCategories: ['tally'],
+        }),
+      );
+    });
+
+    expect(quietSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(soundSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(tallyChip).toHaveAttribute('aria-pressed', 'false');
   });
 });

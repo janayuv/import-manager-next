@@ -30,6 +30,9 @@ export function playNotificationChime(
 
   try {
     const ctx = new Ctor();
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      void ctx.resume().catch(() => {});
+    }
     lastChimeAt = nowMs;
     const t0 = ctx.currentTime;
 
@@ -53,7 +56,7 @@ export function playNotificationChime(
     if (typeof ctx.close === 'function') {
       setTimeout(() => {
         void ctx.close().catch(() => {});
-      }, 450);
+      }, 600);
     }
     return true;
   } catch {

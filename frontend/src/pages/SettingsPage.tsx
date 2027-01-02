@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useAuth } from '@/contexts/AuthContext';
+import { useOptionalNotifications } from '@/contexts/NotificationContext';
 import { useOptionalTheme } from '@/contexts/ThemeContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { CreateCompanyModal } from '@/components/company/CreateCompanyModal';
@@ -104,6 +105,7 @@ function normalizeOpenCoverConfig(cfg?: Partial<OpenCoverConfig> | null): OpenCo
 
 export function SettingsPage() {
   const { hasPermission } = useAuth();
+  const notifCtx = useOptionalNotifications();
   const themeCtx = useOptionalTheme();
   const syncTheme = themeCtx?.syncTheme;
   const canWrite = hasPermission('data.write');
@@ -190,14 +192,22 @@ export function SettingsPage() {
   };
 
   React.useEffect(() => {
+    let active = true;
     void settingsService
       .getProfile()
       .then((p) => {
+        if (!active) return;
         setProfile(p);
         applyThemeProfile(p);
         syncTheme?.(p);
       })
-      .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+      .catch((err) => {
+        if (!active) return;
+        toast.error(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      active = false;
+    };
   }, [syncTheme]);
 
   const loadInsuranceConfig = React.useCallback(async (isMounted?: () => boolean) => {
@@ -264,7 +274,12 @@ export function SettingsPage() {
       if (sanitizedModules.boe) {
         sanitizedModules.boeSummary = { ...sanitizedModules.boe };
       }
-      const toSave = { ...profile, modules: sanitizedModules };
+      const latestNotifications = notifCtx?.preferences ?? themeCtx?.profile?.notifications;
+      const toSave: AppSettingsProfile = {
+        ...profile,
+        modules: sanitizedModules,
+        ...(latestNotifications !== undefined ? { notifications: latestNotifications } : {}),
+      };
       const saved = await settingsService.saveProfile(toSave);
       setProfile(saved);
       applyThemeProfile(saved);
@@ -469,7 +484,7 @@ export function SettingsPage() {
                   const next = { ...profile, theme: v };
                   setProfile(next);
                   applyThemeProfile(next);
-                  themeCtx?.syncTheme(next);
+                  themeCtx?.syncTheme({ theme: v });
                 }}
               >
                 <SelectTrigger aria-label="Theme Preset">
@@ -489,7 +504,7 @@ export function SettingsPage() {
                   const next = { ...profile, mode: v };
                   setProfile(next);
                   applyThemeProfile(next);
-                  themeCtx?.syncTheme(next);
+                  themeCtx?.syncTheme({ mode: v });
                 }}
               >
                 <SelectTrigger aria-label="Color Mode">

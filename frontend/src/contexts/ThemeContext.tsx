@@ -160,7 +160,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setProfileState((prev) => {
       const merged = { ...(prev ?? {}), ...next } as AppSettingsProfile;
       profileRef.current = merged;
-      writeCachedProfile(merged);
+      if (merged.theme && merged.mode) {
+        writeCachedProfile(merged);
+      }
       return merged;
     });
   }, []);

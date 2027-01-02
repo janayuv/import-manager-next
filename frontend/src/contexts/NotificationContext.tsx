@@ -148,6 +148,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const activityKeyRef = React.useRef<string | null>(activityKey);
   activityKeyRef.current = activityKey;
+  const prefsKeyRef = React.useRef<string | null>(prefsKey);
+  prefsKeyRef.current = prefsKey;
+  const themeCtxRef = React.useRef(themeCtx);
+  themeCtxRef.current = themeCtx;
+  const prevPrefsKeyRef = React.useRef<string | null>(prefsKey);
+  const pendingSaveCountRef = React.useRef(0);
+  const saveSeqRef = React.useRef(0);
+  const saveChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  const localPrefsDirtyRef = React.useRef(false);
 
   const seenFingerprintsRef = React.useRef<Set<string>>(new Set());
   const feedLoadedOnceRef = React.useRef(false);
@@ -165,26 +174,49 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   // Hydrate preferences from local cache first, then reconcile with SQLCipher profile
   React.useEffect(() => {
+    if (prevPrefsKeyRef.current !== null && prevPrefsKeyRef.current !== prefsKey) {
+      localPrefsDirtyRef.current = false;
+      pendingSaveCountRef.current = 0;
+    }
+    prevPrefsKeyRef.current = prefsKey;
+
+    if (pendingSaveCountRef.current > 0) {
+      return;
+    }
+
+    if (localPrefsDirtyRef.current && !canWrite) {
+      if (prefsKey) {
+        writeJsonStorage(prefsKey, prefsRef.current);
+      }
+      return;
+    }
+
     const localRaw = readJsonStorage<Partial<NotificationPreferences> | null>(prefsKey, null);
     const dbNotif = themeCtx?.profile?.notifications;
 
     if (canWrite && dbNotif) {
       const normalized = normalizeNotificationPreferences(dbNotif);
+      prefsRef.current = normalized;
       setPreferences(normalized);
       writeJsonStorage(prefsKey, normalized);
       return;
     }
 
     if (localRaw) {
-      setPreferences(normalizeNotificationPreferences(localRaw));
+      const normalized = normalizeNotificationPreferences(localRaw);
+      prefsRef.current = normalized;
+      setPreferences(normalized);
       return;
     }
 
     if (dbNotif) {
-      setPreferences(normalizeNotificationPreferences(dbNotif));
+      const normalized = normalizeNotificationPreferences(dbNotif);
+      prefsRef.current = normalized;
+      setPreferences(normalized);
       return;
     }
 
+    prefsRef.current = DEFAULT_NOTIFICATION_PREFERENCES;
     setPreferences(DEFAULT_NOTIFICATION_PREFERENCES);
   }, [prefsKey, canWrite, themeCtx?.profile?.notifications]);
 
@@ -213,6 +245,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       recentTitleSigRef.current.clear();
       feedLoadedOnceRef.current = false;
       seenFingerprintsRef.current.clear();
+      pendingSaveCountRef.current = 0;
+      saveSeqRef.current += 1;
+      localPrefsDirtyRef.current = false;
+      prefsRef.current = DEFAULT_NOTIFICATION_PREFERENCES;
+      setPreferences(DEFAULT_NOTIFICATION_PREFERENCES);
     });
   }, []);
 
@@ -528,32 +565,74 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         ...prefsRef.current,
         ...patch,
       });
+      prefsRef.current = next;
+      localPrefsDirtyRef.current = true;
       setPreferences(next);
-      writeJsonStorage(prefsKey, next);
+      writeJsonStorage(prefsKeyRef.current, next);
+
+      if (canWrite && themeCtxRef.current?.profile) {
+        themeCtxRef.current.syncTheme({ notifications: next });
+      }
 
       if (!session || !canWrite || typeof settingsService?.saveProfile !== 'function') {
         return;
       }
 
-      try {
-        const baseProfile =
-          themeCtx?.profile ??
-          (typeof settingsService.getProfile === 'function'
-            ? await settingsService.getProfile()
-            : null);
-        if (!baseProfile) return;
-        const saved = await settingsService.saveProfile({
-          ...baseProfile,
-          notifications: next,
-        });
-        if (saved) {
-          themeCtx?.syncTheme(saved);
+      pendingSaveCountRef.current += 1;
+      const mySeq = ++saveSeqRef.current;
+
+      const runSave = async () => {
+        try {
+          if (mySeq !== saveSeqRef.current) {
+            return;
+          }
+
+          const latestToPersist = prefsRef.current;
+          const baseProfile =
+            themeCtxRef.current?.profile ??
+            (typeof settingsService.getProfile === 'function'
+              ? await settingsService.getProfile()
+              : null);
+          if (!baseProfile) return;
+
+          const payload = {
+            schemaVersion: baseProfile.schemaVersion || 1,
+            theme: baseProfile.theme === 'steel' ? 'steel' : 'default',
+            mode:
+              baseProfile.mode === 'light' ||
+              baseProfile.mode === 'dark' ||
+              baseProfile.mode === 'system'
+                ? baseProfile.mode
+                : 'system',
+            lineTotalDecimals: baseProfile.lineTotalDecimals === 0 ? 0 : 2,
+            invoiceTotalDecimals: baseProfile.invoiceTotalDecimals === 0 ? 0 : 2,
+            numberFormat: baseProfile.numberFormat || 'en-IN',
+            dateFormat: baseProfile.dateFormat || 'DD/MM/YYYY',
+            textFormat: baseProfile.textFormat || 'preserve',
+            modules: baseProfile.modules ?? {},
+            updatedAt: baseProfile.updatedAt ?? '',
+            notifications: latestToPersist,
+          };
+
+          const saved = await settingsService.saveProfile(payload);
+          if (mySeq === saveSeqRef.current && saved && saved.theme && saved.mode) {
+            themeCtxRef.current?.syncTheme(saved);
+          }
+        } catch (err) {
+          console.warn('Failed to persist notification preferences:', err);
+        } finally {
+          pendingSaveCountRef.current = Math.max(0, pendingSaveCountRef.current - 1);
+          if (pendingSaveCountRef.current === 0) {
+            localPrefsDirtyRef.current = false;
+          }
         }
-      } catch {
-        // Keep local preference update even if backend save is unavailable.
-      }
+      };
+
+      const queued = saveChainRef.current.then(runSave, runSave);
+      saveChainRef.current = queued;
+      await queued;
     },
-    [prefsKey, session, canWrite, themeCtx],
+    [session, canWrite],
   );
 
   const toggleQuietMode = React.useCallback(async () => {

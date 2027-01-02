@@ -387,5 +387,81 @@ describe('NotificationContext', () => {
     });
     expect(settingsService.saveProfile).not.toHaveBeenCalled();
     expect(viewerCtx.preferences.compactMode).toBe(true);
+    await waitFor(() => {
+      expect(window.localStorage.getItem('im_notif_prefs_v1:viewer1')).toContain('"compactMode":true');
+    });
+  });
+
+  it('coalesces rapid consecutive preference toggles without reverting earlier changes', async () => {
+    let resolveSave!: (value: typeof baseProfile) => void;
+    let callCount = 0;
+    vi.mocked(settingsService.saveProfile).mockImplementation((p) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveSave = resolve as (value: typeof baseProfile) => void;
+        });
+      }
+      return Promise.resolve(p as typeof baseProfile);
+    });
+
+    let latestCtx!: ReturnType<typeof useNotifications>;
+    renderWithProviders((ctx) => {
+      latestCtx = ctx;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('visible-alerts')).toHaveTextContent('2');
+    });
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    let p3!: Promise<void>;
+    let p4!: Promise<void>;
+    let p5!: Promise<void>;
+
+    act(() => {
+      p1 = latestCtx.updatePreferences({ quietMode: true });
+      p2 = latestCtx.updatePreferences({ soundEnabled: true });
+      p3 = latestCtx.updatePreferences({ compactMode: true });
+      p4 = latestCtx.toggleMutedCategory('shipments');
+      p5 = latestCtx.toggleMutedCategory('tally');
+    });
+
+    // Wait for the coalesced saveProfile call to be invoked with all 5 changes
+    await waitFor(() => {
+      expect(settingsService.saveProfile).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      resolveSave({
+        ...baseProfile,
+        notifications: {
+          ...baseProfile.notifications,
+          quietMode: true,
+          soundEnabled: true,
+          compactMode: true,
+          mutedCategories: ['shipments', 'tally'],
+        },
+      });
+      await Promise.all([p1, p2, p3, p4, p5]);
+    });
+
+    expect(latestCtx.preferences.quietMode).toBe(true);
+    expect(latestCtx.preferences.soundEnabled).toBe(true);
+    expect(latestCtx.preferences.compactMode).toBe(true);
+    expect(latestCtx.preferences.mutedCategories).toEqual(['shipments', 'tally']);
+
+    const lastCall = vi.mocked(settingsService.saveProfile).mock.calls.at(-1)?.[0];
+    expect(lastCall?.notifications).toEqual(
+      expect.objectContaining({
+        quietMode: true,
+        soundEnabled: true,
+        compactMode: true,
+        mutedCategories: ['shipments', 'tally'],
+      }),
+    );
+    expect(window.localStorage.getItem('im_notif_prefs_v1:admin')).toContain('"soundEnabled":true');
+    expect(window.localStorage.getItem('im_notif_prefs_v1:admin')).toContain('"tally"');
   });
 });
