@@ -456,3 +456,59 @@ func TestTallyForeignKeysReturnStructuredDependencyBlocks(t *testing.T) {
 		t.Fatalf("expected tally_supplier_mappings.supplier_id in supplier purge dependencies, got %+v", supPurge.Dependencies)
 	}
 }
+
+func TestInspectDeletedBOECalculationDetectsShipmentConflict(t *testing.T) {
+	rt := setupRecycleEnv(t)
+	db := rt.DB.DB()
+
+	sup, err := rt.Suppliers.Create(models.SupplierInput{
+		SupplierName: "Conflict Vendor",
+		Country:      "Korea",
+		Email:        "conflict@vendor.kr",
+		IsActive:     true,
+	})
+	if err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	shp, err := rt.Shipments.Create(models.ShipmentInput{
+		SupplierID:      sup.ID,
+		InvoiceNumber:   "INV-CONFLICT-1",
+		InvoiceDate:     "2026-12-10",
+		GoodsCategory:   "Parts",
+		InvoiceValue:    1000,
+		InvoiceCurrency: "USD",
+		Incoterm:        "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('BOEC-ACT-1', ?, 'Conflict Vendor', 'INV-CONFLICT-1', 'Reconciled', '{}', '[]', '{}')`, shp.ID); err != nil {
+		t.Fatalf("insert active calc: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO boe_calculations (id, shipment_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json, deleted_at, deleted_by)
+		VALUES ('BOEC-DEL-1', ?, 'Conflict Vendor', 'INV-CONFLICT-1', 'Reconciled', '{}', '[]', '{}', '2026-12-14T10:00:00Z', 'admin')`, shp.ID); err != nil {
+		t.Fatalf("insert deleted calc: %v", err)
+	}
+
+	inspected, err := rt.RecycleBin.InspectDeletedRecord("boe_calculations", "BOEC-DEL-1")
+	if err != nil {
+		t.Fatalf("InspectDeletedRecord failed: %v", err)
+	}
+	if inspected.CanRestoreDirect {
+		t.Fatalf("expected CanRestoreDirect=false when active calculation exists for shipment")
+	}
+	foundConflict := false
+	for _, c := range inspected.Conflicts {
+		if c.Constraint == "shipment_id" && c.ConflictingID == "BOEC-ACT-1" {
+			foundConflict = true
+			break
+		}
+	}
+	if !foundConflict {
+		t.Fatalf("expected shipment_id conflict with BOEC-ACT-1, got %+v", inspected.Conflicts)
+	}
+}

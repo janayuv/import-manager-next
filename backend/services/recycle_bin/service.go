@@ -1742,6 +1742,16 @@ func (s *Service) detectRestoreConflictsForTarget(ctx context.Context, tableName
 				})
 			}
 		}
+	case "boe_calculations":
+		var shipID string
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(shipment_id, '') FROM boe_calculations WHERE id = ?`, recordID).Scan(&shipID); err == nil && strings.TrimSpace(shipID) != "" {
+			var cid, cInv string
+			if err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(invoice_number, '') FROM boe_calculations WHERE shipment_id = ? AND id != ? AND deleted_at IS NULL LIMIT 1`, shipID, recordID).Scan(&cid, &cInv); err == nil {
+				conflicts = append(conflicts, models.RecycleBinConflict{
+					TableName: tableName, RecordID: recordID, Constraint: "shipment_id", ConflictingID: cid, ConflictingSummary: fmt.Sprintf("Shipment %s (%s) already has an active BOE calculation", shipID, cInv),
+				})
+			}
+		}
 	case "expense_invoices":
 		var spID, invNo string
 		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(service_provider_id, ''), COALESCE(invoice_no, '') FROM expense_invoices WHERE id = ?`, recordID).Scan(&spID, &invNo); err == nil && strings.TrimSpace(invNo) != "" {

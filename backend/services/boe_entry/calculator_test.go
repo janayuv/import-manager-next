@@ -983,3 +983,74 @@ func TestCalculateDuties_AirFreight20PercentFOBCapAndDeemed20(t *testing.T) {
 		t.Fatalf("expected deemed 20%% air freight 8009, got %+v", resDeemed)
 	}
 }
+
+func TestSaveCalculationUpsertsActiveShipmentWithoutDuplicates(t *testing.T) {
+	tmp := t.TempDir()
+	mgr, err := connection.OpenEncrypted(filepath.Join(tmp, "boe_upsert.db"), "test-key-32-chars-minimum-123456")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+	db := mgr.DB()
+
+	if _, err := migrations.Run(context.Background(), db, "1.0.0", nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	auditSvc := audit.NewService(db)
+	secSvc := security.NewService(db, false, auditSvc)
+	if _, err := secSvc.CompleteAdminSetup("admin", "StrongPass1!"); err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+
+	supSvc := supplier.NewService(db, secSvc, auditSvc)
+	sup, _ := supSvc.Create(models.SupplierInput{SupplierName: "INZI Controls", Country: "Korea", IsActive: true})
+
+	itemSvc := item_master.NewService(db, secSvc, auditSvc, tmp)
+	it, _ := itemSvc.Create(models.ItemInput{
+		PartNumber: "INZI-10", ItemDescription: "Valve", Unit: "PCS", Currency: "USD",
+		UnitPrice: 100, HSNCode: "8481", SupplierID: sup.ID, IsActive: true, BCD: "7.5", SWS: "10", IGST: "18",
+	})
+
+	shipSvc := shipment.NewService(db, secSvc, auditSvc)
+	sh, err := shipSvc.Create(models.ShipmentInput{
+		SupplierID: sup.ID, InvoiceNumber: "ICKK-010", InvoiceDate: "2026-12-10",
+		GoodsCategory: "Auto Parts", InvoiceValue: 1000, InvoiceCurrency: "USD", Incoterm: "CIF",
+	})
+	if err != nil {
+		t.Fatalf("create shipment: %v", err)
+	}
+
+	wiz := invoice_wizard.NewService(db, secSvc, auditSvc)
+	if _, err := wiz.SaveInvoice(models.SaveInvoiceRequest{
+		ShipmentID: sh.ID, Finalize: true, LineTotalDecimals: 2, InvoiceTotalDecimals: 2,
+		Lines: []models.InvoiceLineInput{{ItemID: it.ID, Quantity: 10, UnitPrice: 100, DutyPercent: 7.5, SWSPercent: 10, IGSTPercent: 18}},
+	}); err != nil {
+		t.Fatalf("finalize invoice: %v", err)
+	}
+
+	entrySvc := boe_entry.NewService(db, secSvc, auditSvc)
+	ctx, err := entrySvc.LoadShipmentContext(sh.ID)
+	if err != nil {
+		t.Fatalf("load ctx: %v", err)
+	}
+	ctx.Params.ID = ""
+	saved1, err := entrySvc.SaveCalculation(ctx.Params)
+	if err != nil {
+		t.Fatalf("first SaveCalculation failed: %v", err)
+	}
+
+	// Second call with empty ID (simulating stale frontend state) must update the existing active row.
+	ctx.Params.ID = ""
+	saved2, err := entrySvc.SaveCalculation(ctx.Params)
+	if err != nil {
+		t.Fatalf("second SaveCalculation failed: %v", err)
+	}
+	if saved2.ID != saved1.ID {
+		t.Fatalf("expected second save to reuse ID %q, got %q", saved1.ID, saved2.ID)
+	}
+
+	var activeCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM boe_calculations WHERE shipment_id = ? AND deleted_at IS NULL`, sh.ID).Scan(&activeCount); err != nil || activeCount != 1 {
+		t.Fatalf("expected 1 active boe_calculations row, got %d (err=%v)", activeCount, err)
+	}
+}

@@ -117,6 +117,7 @@ export function BOEEntryPage() {
   const [overrideCsv, setOverrideCsv] = React.useState('');
   const overrideFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const savingRef = React.useRef(false);
   const [showOriginBreakdown, setShowOriginBreakdown] = React.useState(false);
   const [itemSearch, setItemSearch] = React.useState('');
   const [insuranceRateOptions, setInsuranceRateOptions] = React.useState<LookupOption[]>([
@@ -447,10 +448,17 @@ export function BOEEntryPage() {
   };
 
   const handleSave = async () => {
-    if (!params) return;
+    if (!params || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    const wasUpdate = Boolean(params.id);
     try {
       const saved = await boeEntryService.saveCalculation(params);
+      setParams((prev) =>
+        prev && prev.shipmentId === params.shipmentId
+          ? { ...prev, id: saved.id, status: saved.status, boeId: saved.boeId ?? '' }
+          : prev,
+      );
       if (pendingAttachment) {
         try {
           await boeService.saveAttachmentBase64(
@@ -465,11 +473,12 @@ export function BOEEntryPage() {
         }
         setPendingAttachment(null);
       }
-      toast.success(`${params.id ? 'Updated' : 'Saved'} BOE calculation (${saved.status})`);
+      toast.success(`${wasUpdate ? 'Updated' : 'Saved'} BOE calculation (${saved.status})`);
       await loadData(params.shipmentId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -483,9 +492,17 @@ export function BOEEntryPage() {
   ) => {
     await recompute(nextParams);
     if (options.saveImmediately) {
+      if (savingRef.current) return;
+      savingRef.current = true;
       setSaving(true);
+      const wasUpdate = Boolean(nextParams.id);
       try {
         const saved = await boeEntryService.saveCalculation(nextParams);
+        setParams((prev) =>
+          prev && prev.shipmentId === nextParams.shipmentId
+            ? { ...prev, id: saved.id, status: saved.status, boeId: saved.boeId ?? '' }
+            : prev,
+        );
         if (options.attachment) {
           try {
             await boeService.saveAttachmentBase64(
@@ -500,9 +517,10 @@ export function BOEEntryPage() {
           }
         }
         setPendingAttachment(null);
-        toast.success(`BOE PDF applied and calculation ${nextParams.id ? 'updated' : 'saved'} (${saved.status})`);
+        toast.success(`BOE PDF applied and calculation ${wasUpdate ? 'updated' : 'saved'} (${saved.status})`);
         await loadData(nextParams.shipmentId);
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     } else {

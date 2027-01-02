@@ -703,6 +703,18 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, errors.New("save blocked: one or more line items have boeBcdRate > actualBcdRate")
 	}
 
+	hasExplicitID := strings.TrimSpace(params.ID) != ""
+	if !hasExplicitID {
+		var existingCalcID string
+		if qErr := s.db.QueryRow(`
+			SELECT id FROM boe_calculations
+			WHERE shipment_id = ? AND deleted_at IS NULL
+			ORDER BY created_at DESC, id DESC LIMIT 1`, sh.ID,
+		).Scan(&existingCalcID); qErr == nil && strings.TrimSpace(existingCalcID) != "" {
+			params.ID = existingCalcID
+		}
+	}
+
 	// Blocker 1b: explicit RoDTEP scrip-part entries (per-part Gross BCD cap, master scrip, live balance)
 	if len(params.RoDTEPEntries) > 0 {
 		if err := s.applyScripChecks(&result, params); err != nil {
@@ -761,6 +773,12 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 	params.BOEID = boeID
 	params.Status = reconStatus
 
+	calcID := strings.TrimSpace(params.ID)
+	if calcID == "" {
+		calcID = "BOEC-" + strings.ToUpper(uuid.NewString()[:8])
+	}
+	params.ID = calcID
+
 	formBlob, err := json.Marshal(params)
 	if err != nil {
 		return models.BOECalculationSummary{}, err
@@ -777,13 +795,28 @@ func (s *Service) SaveCalculation(params models.BOECalcParams) (models.BOECalcul
 		return models.BOECalculationSummary{}, fmt.Errorf("BOE JSON payload exceeds 1 MB limit (%d bytes)", len(formBlob)+len(itemsBlob)+len(resBlob))
 	}
 
-	calcID := strings.TrimSpace(params.ID)
-	if calcID == "" {
-		calcID = "BOEC-" + strings.ToUpper(uuid.NewString()[:8])
-	}
 	recoveryID := "REC-" + strings.ToUpper(uuid.NewString()[:8])
 
 	err = transactions.WithinTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if !hasExplicitID {
+			var txExistingID string
+			if qErr := tx.QueryRow(`
+				SELECT id FROM boe_calculations
+				WHERE shipment_id = ? AND deleted_at IS NULL
+				ORDER BY created_at DESC, id DESC LIMIT 1`, sh.ID,
+			).Scan(&txExistingID); qErr == nil && strings.TrimSpace(txExistingID) != "" && txExistingID != calcID {
+				calcID = txExistingID
+				params.ID = calcID
+				reMarshaled, mErr := json.Marshal(params)
+				if mErr != nil {
+					return mErr
+				}
+				formBlob = reMarshaled
+				if len(formBlob)+len(itemsBlob)+len(resBlob) > MaxBOEPayloadBytes {
+					return fmt.Errorf("BOE JSON payload exceeds 1 MB limit (%d bytes)", len(formBlob)+len(itemsBlob)+len(resBlob))
+				}
+			}
+		}
 		if _, rErr := tx.Exec(`
 			INSERT INTO boe_write_recovery (id, boe_calculation_id, operation, status)
 			VALUES (?, ?, 'SAVE_BOE_CALCULATION', 'PENDING')`,

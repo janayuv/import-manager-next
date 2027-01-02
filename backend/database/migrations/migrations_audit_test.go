@@ -23,8 +23,8 @@ func TestReconciledAuthoritativeTableInventory(t *testing.T) {
 		t.Fatalf("migrations.Run failed: %v", err)
 	}
 
-	if res.CurrentVersion != 44 {
-		t.Fatalf("expected 44 applied migrations, got %d", res.CurrentVersion)
+	if res.CurrentVersion != 45 {
+		t.Fatalf("expected 45 applied migrations, got %d", res.CurrentVersion)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -1209,8 +1209,8 @@ func TestMigration0044_PaymentsPhase4Schema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Run (0044) failed: %v", err)
 	}
-	if res.CurrentVersion != 44 {
-		t.Fatalf("expected CurrentVersion 44, got %d", res.CurrentVersion)
+	if res.CurrentVersion < 44 {
+		t.Fatalf("expected CurrentVersion >= 44, got %d", res.CurrentVersion)
 	}
 
 	// Verify shipments FEMA columns
@@ -1244,5 +1244,86 @@ func TestMigration0044_PaymentsPhase4Schema(t *testing.T) {
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='idx_tally_payment_active_push'`).Scan(&hasIdx)
 	if hasTable != 1 || hasIdx != 1 {
 		t.Fatalf("expected tally_payment_logs table and idx_tally_payment_active_push index, got table=%d idx=%d", hasTable, hasIdx)
+	}
+}
+
+func TestMigration0045_BOECalculationsActiveUnique(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	allMigs, err := migrations.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("LoadEmbedded failed: %v", err)
+	}
+	var pre45 []migrations.Migration
+	for _, m := range allMigs {
+		if m.Version <= 44 {
+			pre45 = append(pre45, m)
+		}
+	}
+	if _, err := migrations.RunWithMigrations(ctx, db, "2.26.0", pre45, nil); err != nil {
+		t.Fatalf("apply migrations 1..44: %v", err)
+	}
+
+	stmts := []string{
+		`INSERT INTO suppliers (id, supplier_name, country, email, phone, is_active) VALUES ('SUP-M45', 'M45 Supplier', 'KR', 'm45@sup.kr', '+821234', 1)`,
+		`INSERT INTO shipments (id, supplier_id, invoice_number, invoice_date, goods_category, invoice_value, invoice_currency, incoterm, shipment_mode, shipment_type, status)
+		 VALUES ('SHP-M45-1', 'SUP-M45', 'INV-M45-1', '2026-12-10', 'Parts', 1000, 'USD', 'CIF', 'SEA', 'STANDARD', 'customs-clearance')`,
+		`INSERT INTO boe_details (id, be_number, be_date, location, total_assessment_value, duty_amount, duty_paid)
+		 VALUES ('BOE-M45-1', 'BE-M45-001', '2026-12-13', 'INMAA4', 100000, 15000, 15000)`,
+		`INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json, created_at)
+		 VALUES ('CALC-M45-DUP', 'SHP-M45-1', 'BOE-M45-1', 'M45 Supplier', 'INV-M45-1', 'Reconciled', '{}', '[]', '{}', '2026-12-13 10:00:00')`,
+		`INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json, created_at)
+		 VALUES ('CALC-M45-KEEP', 'SHP-M45-1', 'BOE-M45-1', 'M45 Supplier', 'INV-M45-1', 'Reconciled', '{}', '[]', '{}', '2026-12-14 10:00:00')`,
+		`INSERT INTO boe_attachments (id, boe_calculation_id, boe_id, doc_category, file_name, file_path)
+		 VALUES ('ATT-M45-1', 'CALC-M45-DUP', 'BOE-M45-1', 'FINAL_COPY', 'boe.pdf', 'boe/CALC-M45-DUP/boe.pdf')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed statement failed (%s): %v", stmt, err)
+		}
+	}
+
+	res, err := migrations.Run(ctx, db, "2.27.0", nil)
+	if err != nil {
+		t.Fatalf("migrations.Run (0045) failed: %v", err)
+	}
+	if res.CurrentVersion != 45 || res.AppliedCount < 1 {
+		t.Fatalf("expected CurrentVersion=45 and AppliedCount>=1, got %+v", res)
+	}
+
+	var activeCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM boe_calculations WHERE shipment_id = 'SHP-M45-1' AND deleted_at IS NULL`).Scan(&activeCount); err != nil || activeCount != 1 {
+		t.Fatalf("expected 1 active calculation for SHP-M45-1, got %d (err=%v)", activeCount, err)
+	}
+
+	var deletedBy string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(deleted_by, '') FROM boe_calculations WHERE id = 'CALC-M45-DUP'`).Scan(&deletedBy); err != nil || deletedBy != "migration_0045_dedup" {
+		t.Fatalf("expected CALC-M45-DUP deleted_by='migration_0045_dedup', got %q (err=%v)", deletedBy, err)
+	}
+
+	var attCalcID string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(boe_calculation_id, '') FROM boe_attachments WHERE id = 'ATT-M45-1'`).Scan(&attCalcID); err != nil || attCalcID != "CALC-M45-KEEP" {
+		t.Fatalf("expected attachment re-pointed to CALC-M45-KEEP, got %q (err=%v)", attCalcID, err)
+	}
+
+	// Active duplicate insert must fail unique index
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json)
+		VALUES ('CALC-M45-BAD', 'SHP-M45-1', 'BOE-M45-1', 'M45 Supplier', 'INV-M45-1', 'Reconciled', '{}', '[]', '{}')
+	`); err == nil {
+		t.Fatalf("expected second active boe_calculations row for SHP-M45-1 to fail unique index")
+	}
+
+	// Soft-deleted row for same shipment is allowed
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO boe_calculations (id, shipment_id, boe_id, supplier_name, invoice_number, status, form_values_json, item_inputs_json, calculation_result_json, deleted_at, deleted_by)
+		VALUES ('CALC-M45-DEL', 'SHP-M45-1', 'BOE-M45-1', 'M45 Supplier', 'INV-M45-1', 'Reconciled', '{}', '[]', '{}', '2026-12-15', 'admin')
+	`); err != nil {
+		t.Fatalf("expected soft-deleted row for SHP-M45-1 to succeed, got: %v", err)
 	}
 }

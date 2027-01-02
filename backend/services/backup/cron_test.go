@@ -71,3 +71,28 @@ func TestCronNextRunAndTimezoneEvaluation(t *testing.T) {
 		t.Fatal("expected error for invalid timezone")
 	}
 }
+
+func TestCronLegacyAndCommonTimezones(t *testing.T) {
+	base := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	wantIST := time.Date(2026, 11, 29, 20, 30, 0, 0, time.UTC)
+
+	if err := backup.ValidateCronAndTimezone("0 2 * * *", "Asia/Calcutta"); err != nil {
+		t.Fatalf("ValidateCronAndTimezone Asia/Calcutta failed: %v", err)
+	}
+	nextCalcutta, err := backup.NextRunAfter("0 2 * * *", "Asia/Calcutta", base)
+	if err != nil {
+		t.Fatalf("NextRunAfter Asia/Calcutta failed: %v", err)
+	}
+	if !nextCalcutta.Equal(wantIST) {
+		t.Fatalf("Asia/Calcutta expected %v, got %v", wantIST, nextCalcutta)
+	}
+
+	for _, tz := range []string{"Asia/Kolkata", "Asia/Dubai", "America/New_York"} {
+		if err := backup.ValidateCronAndTimezone("0 2 * * *", tz); err != nil {
+			t.Fatalf("ValidateCronAndTimezone %s failed: %v", tz, err)
+		}
+		if _, err := backup.NextRunAfter("0 2 * * *", tz, base); err != nil {
+			t.Fatalf("NextRunAfter %s failed: %v", tz, err)
+		}
+	}
+}

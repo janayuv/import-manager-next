@@ -94,7 +94,9 @@ const COMMON_TIMEZONES = [
 function detectDefaultTimezone(): string {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return tz || 'Asia/Kolkata';
+    if (!tz) return 'Asia/Kolkata';
+    if (tz.toLowerCase() === 'asia/calcutta') return 'Asia/Kolkata';
+    return tz;
   } catch {
     return 'UTC';
   }
@@ -1884,7 +1886,7 @@ export function DatabaseBackupsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {Array.from(new Set([detectDefaultTimezone(), ...COMMON_TIMEZONES])).map((tz) => (
+                      {Array.from(new Set([detectDefaultTimezone(), schedTimeZone, ...COMMON_TIMEZONES].filter(Boolean))).map((tz) => (
                         <SelectItem key={tz} value={tz}>
                           {tz}
                         </SelectItem>

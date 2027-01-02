@@ -1986,4 +1986,122 @@ describe('Stage 6: BOE Registry & Duty Calculation Engine', () => {
       expect(shipmentCombobox).toHaveTextContent(/KWC-2002/i);
     });
   });
+
+  it('syncs returned calculation id after first Save Calculation so second click updates instead of creating duplicate', async () => {
+    vi.mocked(boeService.list).mockResolvedValue([]);
+    vi.mocked(boeSummaryService.list).mockResolvedValue([]);
+    vi.mocked(shipmentService.list).mockResolvedValue({
+      items: [
+        {
+          id: 'SHP-010',
+          supplierId: 'sup-1',
+          supplierName: 'INZI Controls Co Limited',
+          invoiceNumber: 'ICKK-ICAN261117',
+          invoiceDate: '2026-12-10',
+          goodsCategory: 'Parts',
+          invoiceValue: 1000,
+          invoiceCurrency: 'USD',
+          incoterm: 'CIF',
+          shipmentMode: 'Sea',
+          shipmentType: 'FCL',
+          status: 'in-transit',
+          isFrozen: false,
+        } as never,
+      ],
+      totalCount: 1,
+      page: 1,
+      pageSize: 500,
+    });
+
+    vi.mocked(boeEntryService.loadShipmentContext).mockResolvedValue({
+      shipment: {
+        id: 'SHP-010',
+        supplierId: 'sup-1',
+        supplierName: 'INZI Controls Co Limited',
+        invoiceNumber: 'ICKK-ICAN261117',
+        invoiceDate: '2026-12-10',
+        goodsCategory: 'Parts',
+        invoiceValue: 1000,
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        shipmentMode: 'Sea',
+        shipmentType: 'FCL',
+        status: 'in-transit',
+        isFrozen: false,
+      } as never,
+      params: {
+        id: '',
+        shipmentId: 'SHP-010',
+        boeId: '',
+        supplierName: 'INZI Controls Co Limited',
+        invoiceNumber: 'ICKK-ICAN261117',
+        invoiceCurrency: 'USD',
+        incoterm: 'CIF',
+        status: 'Awaiting BOE Data',
+        exchangeRate: 84,
+        freightCost: 0,
+        exwCost: 0,
+        insuranceMode: 'included',
+        insuranceRate: 0,
+        actualInsurance: 0,
+        interest: 0,
+        tradeAgreement: '',
+        lineItems: [],
+      } as unknown as BOECalcParams,
+      result: {
+        items: [],
+        totalInvoiceValue: 1000,
+        totalValueInr: 84000,
+        totalFreight: 0,
+        totalExw: 0,
+        totalInsurance: 0,
+        totalAssessableValue: 84000,
+        bcdTotal: 0,
+        swsTotal: 0,
+        igstTotal: 0,
+        interest: 0,
+        customsDutyTotal: 0,
+        hasBlockingBcdOverride: false,
+        cifZeroLocked: false,
+        payloadBytes: 128,
+        payloadWarning: false,
+      } as unknown as BOECalculationResult,
+      hasSaved: false,
+    });
+
+    vi.mocked(boeEntryService.saveCalculation).mockResolvedValue({
+      id: 'BOEC-SHP10',
+      shipmentId: 'SHP-010',
+      boeId: '',
+      beNumber: '',
+      beDate: '',
+      supplierName: 'INZI Controls Co Limited',
+      invoiceNumber: 'ICKK-ICAN261117',
+      status: 'Awaiting BOE Data',
+      customsDutyTotal: 0,
+      dutyPaid: 0,
+      assessableTotal: 84000,
+      createdAt: '',
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <BOEEntryPage />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const saveBtn = await screen.findByRole('button', { name: /Save Calculation/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(boeEntryService.saveCalculation).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(boeEntryService.saveCalculation).mock.calls[0]?.[0]?.id).toBe('');
+
+    const updateBtn = await screen.findByRole('button', { name: /Update Calculation/i });
+    fireEvent.click(updateBtn);
+
+    await waitFor(() => expect(boeEntryService.saveCalculation).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(boeEntryService.saveCalculation).mock.calls[1]?.[0]?.id).toBe('BOEC-SHP10');
+  });
 });
