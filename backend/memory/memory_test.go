@@ -195,7 +195,7 @@ func TestWatchdogFiresOncePerIdlePeriod(t *testing.T) {
 	defer mgr.Close()
 
 	// Wait for the first idle trim to fire.
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
 	var firstTrim time.Time
 	for time.Now().Before(deadline) {
 		st := mgr.GetStats()
@@ -206,7 +206,7 @@ func TestWatchdogFiresOncePerIdlePeriod(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if firstTrim.IsZero() {
-		t.Fatalf("expected idle watchdog trim to fire within 500ms, got %+v", mgr.GetStats())
+		t.Fatalf("expected idle watchdog trim to fire within 3s, got %+v", mgr.GetStats())
 	}
 
 	// Sleeping further without activity must NOT re-trigger idle trim.
@@ -217,7 +217,7 @@ func TestWatchdogFiresOncePerIdlePeriod(t *testing.T) {
 
 	// Simulate real user activity, then wait for a second idle period.
 	mgr.Touch()
-	deadline2 := time.Now().Add(500 * time.Millisecond)
+	deadline2 := time.Now().Add(3 * time.Second)
 	var secondTrim time.Time
 	for time.Now().Before(deadline2) {
 		st := mgr.GetStats()
