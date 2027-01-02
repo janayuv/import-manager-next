@@ -2,6 +2,13 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.27.1] - 2027-01-02
+
+### Changed
+- **Expense Lines Grid (`ExpenseLinesGrid.tsx`, `AmountCalculatorPopover.tsx`, `ExpensesPage.tsx`)**:
+  - Removed the per-line `Remarks` column and input from the expense lines entry grid (while keeping Invoice Remarks and backend `remarks` compatibility intact).
+  - Removed the `Apply + Note` calculator popover button that wrote into line remarks, and moved the `Enter` on last row shortcut to the `TDS %` input.
+
 ## [2.27.0] - 2027-01-02
 
 ### Added
