@@ -2,6 +2,18 @@
 
 All notable changes to **Import Manager** are documented in this file.
 
+## [2.27.0] - 2027-01-02
+
+### Added
+- **Classic Desktop 2-Row Top Menu Bar (`TopMenuBar.tsx`, `nav-config.ts`, `AppShell.tsx`)**:
+  - Replaced the permanent `256px` left sidebar with a 2-row desktop header (`40px` utility bar + `36px` module menu bar) to recover full horizontal width for wide ERP tables and multi-field forms on laptop screens, while retaining the slide-over drawer on mobile (`< 768px`).
+  - Added hover-switch dropdowns, keyboard navigation (`Escape`, `ArrowLeft`/`ArrowRight`, `ArrowUp`/`ArrowDown`), permission-filtered multi-column `Admin` menu (*Data & System*, *Automation & Ops*, *Security & Diagnostics*), live Email AI & Overdue Insurance badge rollup on `Import Shipment`, and a header Account menu (`Updates`, `Shortcuts`, `Sign Out`).
+- **Laptop Compact Density Mode (`AppShell.tsx`, `index.css`)**:
+  - Added a `Compact` / `Comfortable` density toggle (`Ctrl+B`, persisted in `localStorage` under `im_ui_density` and defaulting to `compact` on viewports `<= 1440px`) that tightens `<main>` padding, table cell padding, inputs, and `.ui-page-stack` spacing.
+
+### Changed
+- Tightened `<main>` workspace padding, slimmed `AppStatusBar` to `h-6`, and updated the `Ctrl + B` shortcut description in `KeyboardShortcutsDialog.tsx`.
+
 ## [2.26.0] - 2027-01-02
 
 ### Added
